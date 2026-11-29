@@ -6,7 +6,7 @@
    * Color wheel, palette and recent colors, shared by the SVG drawing and visual document
    * editors. It renders inline items for a `.tool-stream`, so the parent's layout applies.
    */
-  let { value, palette, recent = [], ink = false, inkPreview = '#202733', onchange, onpalettechange }: {
+  let { value, palette, recent = [], ink = false, inkPreview = '#202733', glide = false, onchange, onpalettechange }: {
     /** The current color; undefined chooses ink when `ink` is offered. */
     value: string | undefined;
     palette: readonly string[];
@@ -17,25 +17,27 @@
     inkPreview?: string;
     onchange: (color: string | undefined) => void;
     onpalettechange: (palette: string[]) => void;
+    /** Keyflow menu glide: gliding over the wheel and swatches previews colors; releasing on one keeps it and closes the menu. */
+    glide?: boolean;
   } = $props();
   const shown = $derived(value ?? inkPreview);
 </script>
 
-<ColorWheel value={shown} size={132} onchange={(color) => onchange(color)} />
+<ColorWheel value={shown} size={132} {glide} onchange={(color) => onchange(color)} />
 <span class="stream-break" aria-hidden="true"></span>
 <span class="stream-label">palette</span>
 {#if ink}
-  <span class="swatch-control ink-swatch" class:chosen={value === undefined}><Control onclick={() => onchange(undefined)} aria-label="use ink color (follows theme)" aria-pressed={value === undefined}><span class="swatch" aria-hidden="true"></span></Control></span>
+  <span class="swatch-control ink-swatch" class:chosen={value === undefined}><Control {glide} terminal={glide} onclick={() => onchange(undefined)} aria-label="use ink color (follows theme)" aria-pressed={value === undefined}><span class="swatch" aria-hidden="true"></span></Control></span>
 {/if}
 {#each palette as swatch (swatch)}
-  <span class="swatch-control" class:chosen={value === swatch} style:--swatch={swatch}><Control onclick={() => onchange(swatch)} aria-label={`use color ${swatch}`} aria-pressed={value === swatch}><span class="swatch" aria-hidden="true"></span></Control></span>
+  <span class="swatch-control" class:chosen={value === swatch} style:--swatch={swatch}><Control {glide} terminal={glide} onclick={() => onchange(swatch)} aria-label={`use color ${swatch}`} aria-pressed={value === swatch}><span class="swatch" aria-hidden="true"></span></Control></span>
 {/each}
 {#if value !== undefined && !palette.includes(value)}<Control onclick={() => onpalettechange([...palette, value!])} aria-label="add current color to palette">+</Control>{/if}
 {#if value !== undefined && palette.includes(value)}<Control onclick={() => onpalettechange(palette.filter((item) => item !== value))} aria-label="remove current color from palette">−</Control>{/if}
 {#if recent.length}
   <span class="stream-label">recent</span>
   {#each recent as color (color)}
-    <span class="swatch-control small" class:chosen={value === color} style:--swatch={color}><Control onclick={() => onchange(color)} aria-label={`use recent color ${color}`}><span class="swatch" aria-hidden="true"></span></Control></span>
+    <span class="swatch-control small" class:chosen={value === color} style:--swatch={color}><Control {glide} terminal={glide} onclick={() => onchange(color)} aria-label={`use recent color ${color}`}><span class="swatch" aria-hidden="true"></span></Control></span>
   {/each}
 {/if}
 

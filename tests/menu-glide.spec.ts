@@ -1,0 +1,118 @@
+import { test, expect, type Page, type Locator } from '@playwright/test';
+import { rasterPoint } from './raster-helpers';
+
+// Keyflow menu glide in the drawing toolbar: press a tool, keep holding, glide over settings
+// (each one applies) and release on one to keep it and close the menu.
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+type Editor = { state: { color: string; brush: string; tool: string }; brushSize(kind: string): number; activeLayer: { id: string }; layers: unknown[]; transform?: unknown };
+async function createVisual(page: Page, name: string) {
+  await page.goto('/'); await button(page, 'app settings').click(); await button(page, 'create new file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill(name);
+  await button(page, 'create visual document').click();
+  await page.getByLabel('width in pixels').fill('400'); await page.getByLabel('height in pixels').fill('200');
+  await button(page, 'create canvas').click();
+  await page.locator('.file-navigation-row').filter({ has: button(page, `${name}.visual`) }).locator('[data-action="open"] button').click();
+  const canvas = page.getByRole('img', { name: `drawing canvas for ${name}.visual` });
+  await expect(canvas.locator('canvas.visual-canvas')).toBeVisible();
+  return canvas;
+}
+const editor = <T>(canvas: Locator, read: (editor: Editor) => T) =>
+  canvas.evaluate((node, source) => (new Function('editor', `return (${source})(editor)`))((node as unknown as { visualEditor: Editor }).visualEditor), read.toString()) as Promise<T>;
+const center = async (locator: Locator) => { const box = (await locator.boundingBox())!; return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; };
+async function press(page: Page, locator: Locator) { const at = await center(locator); await page.mouse.move(at.x, at.y); await page.mouse.down(); }
+async function glideTo(page: Page, locator: Locator) { const at = await center(locator); await page.mouse.move(at.x, at.y, { steps: 10 }); }
+const brushMenuOpen = (page: Page) => page.getByRole('slider', { name: 'pen size', exact: true });
+
+test('brush: glide over palette swatches previews them, releasing on one keeps it and closes the menu', async ({ page }) => {
+  const canvas = await createVisual(page, 'glide-color');
+  await press(page, button(page, 'brush'));
+  await expect(brushMenuOpen(page)).toBeVisible();
+  const swatches = page.getByRole('button', { name: /^use color #/ });
+  const first = (await swatches.nth(0).getAttribute('aria-label'))!.slice(10);
+  const second = (await swatches.nth(1).getAttribute('aria-label'))!.slice(10);
+  await glideTo(page, swatches.nth(0));
+  await expect.poll(() => editor(canvas, (e) => e.state.color)).toBe(first);
+  await glideTo(page, swatches.nth(1));
+  await expect.poll(() => editor(canvas, (e) => e.state.color)).toBe(second);
+  await page.mouse.up();
+  await expect(brushMenuOpen(page)).toHaveCount(0);
+  expect(await editor(canvas, (e) => e.state.color)).toBe(second);
+  // A plain click on the tool still opens the menu and keeps it open, and clicks inside keep it open too.
+  await button(page, 'brush').click();
+  await expect(brushMenuOpen(page)).toBeVisible();
+  await swatches.nth(0).click();
+  await expect(brushMenuOpen(page)).toBeVisible();
+  expect(await editor(canvas, (e) => e.state.color)).toBe(first);
+});
+
+test('brush: releasing on a brush type picks it; pen size binds to its thumb', async ({ page }) => {
+  const canvas = await createVisual(page, 'glide-brush');
+  await press(page, button(page, 'brush'));
+  await glideTo(page, button(page, 'Basic-1'));
+  await page.mouse.up();
+  await expect(brushMenuOpen(page)).toHaveCount(0);
+  expect(await editor(canvas, (e) => e.state.brush)).toContain('basic-1');
+
+  const before = await editor(canvas, (e) => e.brushSize('brush'));
+  await press(page, button(page, 'brush'));
+  const slider = page.getByRole('slider', { name: 'pen size', exact: true });
+  const box = (await slider.boundingBox())!;
+  const thumb = (await slider.locator('.thumb').boundingBox())!;
+  const y = box.y + box.height / 2, x = thumb.x + thumb.width / 2;
+  // Arrive at the thumb from below (not through other controls), then drag it right.
+  await page.mouse.move(x, y + 30, { steps: 4 });
+  await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.move(box.x + box.width * 0.6, y + 8, { steps: 8 });
+  await page.mouse.up();
+  await expect(brushMenuOpen(page)).toHaveCount(0);
+  expect(await editor(canvas, (e) => e.brushSize('brush'))).not.toBe(before);
+});
+
+test('brush: gliding into the color wheel picks a color, and releasing there closes the menu', async ({ page }) => {
+  const canvas = await createVisual(page, 'glide-wheel');
+  const before = await editor(canvas, (e) => e.state.color);
+  await press(page, button(page, 'brush'));
+  const wheel = page.getByRole('slider', { name: /^color wheel/ });
+  const box = (await wheel.boundingBox())!;
+  await page.mouse.move(box.x + box.width + 30, box.y + box.height / 2, { steps: 6 });
+  // Enter through the ring (hue), then into the triangle (saturation/value).
+  await page.mouse.move(box.x + box.width / 2 + 4, box.y + box.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await expect(brushMenuOpen(page)).toHaveCount(0);
+  expect(await editor(canvas, (e) => e.state.color)).not.toBe(before);
+});
+
+test('layer: glide opens the layer list and releasing on a layer selects it and closes the menu', async ({ page }) => {
+  const canvas = await createVisual(page, 'glide-layer');
+  await button(page, 'layer').click();
+  await button(page, 'add layer').click();
+  await page.keyboard.press('Escape');
+  const top = await editor(canvas, (e) => e.activeLayer.id);
+  await press(page, button(page, 'layer'));
+  await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toBeVisible();
+  await glideTo(page, page.locator('[data-choice="active layer"] .subkeyframe-trigger'));
+  const options = page.locator('[data-choice="active layer"] [data-choice-option]');
+  await expect(options).toHaveCount(2);
+  await glideTo(page, options.nth(1));
+  await page.mouse.up();
+  await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toHaveCount(0);
+  expect(await editor(canvas, (e) => e.activeLayer.id)).not.toBe(top);
+});
+
+test('transform: press Transform and glide onto the rotate thumb to rotate', async ({ page }) => {
+  const canvas = await createVisual(page, 'glide-transform');
+  const from = await rasterPoint(canvas, 150, 100), to = await rasterPoint(canvas, 250, 100);
+  await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(to.x, to.y, { steps: 6 }); await page.mouse.up();
+  await press(page, button(page, 'transform'));
+  const slider = page.getByRole('slider', { name: 'rotate', exact: true });
+  await expect(slider).toBeVisible();
+  const box = (await slider.boundingBox())!;
+  const thumb = (await slider.locator('.thumb').boundingBox())!;
+  const y = box.y + box.height / 2, x = thumb.x + thumb.width / 2;
+  await page.mouse.move(x, y + 30, { steps: 4 });
+  await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.move(x + box.width * 0.25, y, { steps: 8 });
+  await page.mouse.up();
+  await expect(slider).toHaveAttribute('aria-valuenow', /^[1-9]/);
+  await expect(button(page, 'transform')).toHaveAttribute('aria-pressed', 'true');
+});

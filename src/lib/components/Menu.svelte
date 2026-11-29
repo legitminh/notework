@@ -4,7 +4,7 @@
   import { shortcutScope } from '../shortcut-scope.svelte';
 
   let { label, children, items = [], disabled = false, open = $bindable(false), showTrigger = true,
-    backLabel = 'back', itemDisplay, onopen, onclose }: {
+    backLabel = 'back', itemDisplay, onopen, onclose, glide = false }: {
     label: string;
     children?: Snippet<[SubKeyframeContext]>;
     items?: readonly SubKeyframeItem[];
@@ -15,6 +15,8 @@
     itemDisplay?: Snippet<[SubKeyframeItem, SubKeyframeContext]>;
     onopen?: () => void;
     onclose?: () => void;
+    /** Keyflow menu glide for the trigger: a held press opens the menu by gliding onto it. */
+    glide?: boolean;
   } = $props();
   let host = $state<HTMLDivElement>();
   const available = $derived(!shortcutScope.dialog || !!host && shortcutScope.dialog.contains(host));
@@ -66,7 +68,7 @@
 <div class="menu" bind:this={host}>
   <SubKeyframe {label} {items} {showTrigger} {backLabel} {children} {itemDisplay} bind:open disabled={disabled || !available}
     enterTrigger={showTrigger ? undefined : null}
-    {onopen}
+    {onopen} {glide}
     {onclose} />
 </div>
 

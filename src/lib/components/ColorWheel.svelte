@@ -1,7 +1,12 @@
 <script lang="ts">
-  import { HorizontalSlider, NumberBox, TextBox } from '@legitminh/keyflow';
+  import { HorizontalSlider, NumberBox, TextBox, get_input_frame, glide as glideAction, glide_enters_circle, type GlidePoint } from '@legitminh/keyflow';
   import Control from './Control.svelte';
-  let { value, onchange, size = 184 }: { value: string; onchange: (hex: string) => void; size?: number } = $props();
+  let { value, onchange, size = 184, glide = false }: {
+    value: string; onchange: (hex: string) => void; size?: number;
+    /** Keyflow menu glide: a held press binds to the wheel when it slides onto it, and its sliders and mode switch join the glide. */
+    glide?: boolean;
+  } = $props();
+  const frame = get_input_frame();
 
   type HSV = [number, number, number];
   const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
@@ -73,13 +78,31 @@
     const h = clamp(wh, 0, 1), w = clamp(ww, 0, 1 - h), v = clamp(h + w, 0, 1);
     return [v ? clamp(h / v, 0, 1) : 0, v];
   }
-  function pick(event: PointerEvent, start = false) {
-    const rect = wheel.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top;
+  function pick(event: PointerEvent | GlidePoint, start = false, follow = false) {
+    const rect = wheel.getBoundingClientRect();
+    const [px, py] = 'clientX' in event ? [event.clientX, event.clientY] : [event.x, event.y];
+    const x = px - rect.left, y = py - rect.top;
     const distance = Math.hypot(x - SIZE / 2, y - SIZE / 2);
-    if (start) dragging = distance >= INNER - 2 && distance <= OUTER + 4 ? 'ring' : distance < INNER ? 'triangle' : undefined;
+    // A glide follows the cursor between the ring and the triangle; a direct drag keeps the part it started on.
+    if (start || follow) dragging = distance >= INNER - 2 ? 'ring' : 'triangle';
+    if (start && distance > OUTER + 4) dragging = undefined;
     if (dragging === 'ring') commit([(Math.atan2(y - SIZE / 2, x - SIZE / 2) * 180 / Math.PI + 450) % 360, hsv[1], hsv[2]]);
     else if (dragging === 'triangle') { const [sat, val] = svFromWeights(weights([x, y], corners(hsv[0]))); commit([hsv[0], sat, val]); }
   }
+  // Menu glide: bind when a held press slides onto the wheel; let go once it leaves the wheel.
+  function wheelCenter() { const rect = wheel.getBoundingClientRect(); return { x: rect.left + SIZE / 2, y: rect.top + SIZE / 2 }; }
+  const glideOptions = $derived({ glide, terminal: glide, frame,
+    bind: (from: GlidePoint, to: GlidePoint) => {
+      if (dragging || !glide_enters_circle(from, to, wheelCenter(), OUTER)) return false;
+      return true;
+    },
+    drag: (point: GlidePoint) => {
+      const center = wheelCenter();
+      if (Math.hypot(point.x - center.x, point.y - center.y) > OUTER + 16) return false;
+      pick(point, false, true);
+      return true;
+    },
+    unbind: () => { dragging = undefined; } });
   // Paint ring + triangle into one canvas; repainted only when the hue or size changes.
   $effect(() => {
     const hue = hsv[0], canvas = surface, dpr = Math.max(1, Math.min(3, globalThis.devicePixelRatio || 1));
@@ -114,6 +137,7 @@
 
 <div class="color-wheel-panel">
   <div class="wheel" bind:this={wheel} style:width={`${SIZE}px`} style:height={`${SIZE}px`} role="slider" tabindex="0"
+    use:glideAction={glideOptions}
     aria-label="color wheel: hue ring and saturation/value triangle" aria-valuetext={`hue ${Math.round(hsv[0])}, saturation ${Math.round(hsv[1] * 100)}%, value ${Math.round(hsv[2] * 100)}%`} aria-valuenow={Math.round(hsv[0])}
     onpointerdown={(event) => { wheel.setPointerCapture(event.pointerId); pick(event, true); }}
     onpointermove={(event) => { if (dragging) pick(event); }}
@@ -133,20 +157,20 @@
   </div>
   <!-- To the right of the wheel: one horizontal stream of mode, channel values, sliders and hex. -->
   <div class="channels">
-    <Control onclick={() => mode = 'hsv'} aria-pressed={mode === 'hsv'}>HSV</Control>
-    <Control onclick={() => mode = 'rgb'} aria-pressed={mode === 'rgb'}>RGB</Control>
+    <Control onclick={() => mode = 'hsv'} aria-pressed={mode === 'hsv'} {glide}>HSV</Control>
+    <Control onclick={() => mode = 'rgb'} aria-pressed={mode === 'rgb'} {glide}>RGB</Control>
     <span class="swatch current" style:background={value} aria-hidden="true"></span>
     {#if mode === 'hsv'}
       <span class="pair"><span class="channel">H</span><NumberBox value={Math.round(hsv[0])} min={0} max={359} step={1} width="4ch" label="hue value" onchange={(hue: number) => commit([hue, hsv[1], hsv[2]])} /></span>
-      <HorizontalSlider value={Math.round(hsv[0])} min={0} max={359} step={1} speed={120} label="hue" onchange={(hue: number) => commit([hue, hsv[1], hsv[2]])} />
+      <HorizontalSlider {glide} terminal={glide} value={Math.round(hsv[0])} min={0} max={359} step={1} speed={120} label="hue" onchange={(hue: number) => commit([hue, hsv[1], hsv[2]])} />
       <span class="pair"><span class="channel">S</span><NumberBox value={Math.round(hsv[1] * 100)} min={0} max={100} step={1} width="4ch" label="saturation value" onchange={(sat: number) => commit([hsv[0], sat / 100, hsv[2]])} /></span>
-      <HorizontalSlider value={Math.round(hsv[1] * 100)} min={0} max={100} step={1} speed={50} label="saturation" onchange={(sat: number) => commit([hsv[0], sat / 100, hsv[2]])} />
+      <HorizontalSlider {glide} terminal={glide} value={Math.round(hsv[1] * 100)} min={0} max={100} step={1} speed={50} label="saturation" onchange={(sat: number) => commit([hsv[0], sat / 100, hsv[2]])} />
       <span class="pair"><span class="channel">V</span><NumberBox value={Math.round(hsv[2] * 100)} min={0} max={100} step={1} width="4ch" label="value value" onchange={(val: number) => commit([hsv[0], hsv[1], val / 100])} /></span>
-      <HorizontalSlider value={Math.round(hsv[2] * 100)} min={0} max={100} step={1} speed={50} label="value" onchange={(val: number) => commit([hsv[0], hsv[1], val / 100])} />
+      <HorizontalSlider {glide} terminal={glide} value={Math.round(hsv[2] * 100)} min={0} max={100} step={1} speed={50} label="value" onchange={(val: number) => commit([hsv[0], hsv[1], val / 100])} />
     {:else}
       {#each ['red', 'green', 'blue'] as channel, index (channel)}
         <span class="pair"><span class="channel">{channel[0].toUpperCase()}</span><NumberBox value={rgb[index]} min={0} max={255} step={1} width="4ch" label={`${channel} value`} onchange={(next: number) => setRgb(index, next)} /></span>
-        <HorizontalSlider value={rgb[index]} min={0} max={255} step={1} speed={120} label={channel} onchange={(next: number) => setRgb(index, next)} />
+        <HorizontalSlider {glide} terminal={glide} value={rgb[index]} min={0} max={255} step={1} speed={120} label={channel} onchange={(next: number) => setRgb(index, next)} />
       {/each}
     {/if}
     <span class="pair"><span class="channel">hex</span>

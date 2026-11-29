@@ -67,6 +67,10 @@
   const color = $derived(read(stateVersion, editor.state.color));
   const paletteColors = $derived(read(stateVersion, [...editor.doc.config.palette]));
   const recentColors = $derived(read(stateVersion, [...editor.state.recentColors]));
+  // Brush and eraser menus keep their order while open: choosing a brush or color (also by a menu
+  // glide passing over it) must not reshuffle the controls under the cursor. They re-sort on reopen.
+  let openPalette = $state<string[]>([]), openRecent = $state<string[]>([]);
+  function freezeMenuOrder() { openPalette = [...palette]; openRecent = [...recentColors]; }
   const canUndo = $derived(read(revision, selectionVersion, editor.canUndo)), canRedo = $derived(read(revision, selectionVersion, editor.canRedo));
   const zoomText = $derived(read(viewVersion, `${Math.round(view.zoom * 10000) / 100}%`));
   const statusText = $derived(saving ? 'saving drawing…' : waitingForPermission ? 'autosave is waiting for write permission; exit to save' : dirty ? 'unsaved drawing changes'
@@ -495,33 +499,33 @@
   <div class="tool-stream">
     {#if kind === 'brush'}
       <span class="pair"><span class="stream-label">pen size</span><NumberBox bind:value={penSize} min={1} max={300} step={1} width="4ch" label="pen size value" /></span>
-      <HorizontalSlider bind:value={penSize} min={1} max={300} step={1} speed={40} label="pen size" />
+      <HorizontalSlider glide terminal bind:value={penSize} min={1} max={300} step={1} speed={40} label="pen size" />
       <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={penOpacity} min={1} max={100} step={1} width="4ch" label="brush opacity value" format={(value) => `${value}%`} /></span>
-      <HorizontalSlider bind:value={penOpacity} min={1} max={100} step={1} speed={50} label="brush opacity" />
+      <HorizontalSlider glide terminal bind:value={penOpacity} min={1} max={100} step={1} speed={50} label="brush opacity" />
       <span class="stream-break" aria-hidden="true"></span>
-      <ColorPalette value={color} palette={paletteColors} recent={recentColors} onchange={(value) => { if (value) editor.setState({ color: value }); }}
+      <ColorPalette glide value={color} palette={paletteColors} recent={openRecent} onchange={(value) => { if (value) editor.setState({ color: value }); }}
         onpalettechange={(palette) => editor.setConfig({ palette })} />
     {:else}
       <span class="pair"><span class="stream-label">eraser size</span><NumberBox bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
-      <HorizontalSlider bind:value={eraserSize} min={1} max={500} step={1} speed={60} label="eraser size" />
+      <HorizontalSlider glide terminal bind:value={eraserSize} min={1} max={500} step={1} speed={60} label="eraser size" />
     {/if}
     <span class="stream-break" aria-hidden="true"></span>
     <span class="stream-label">{kind === 'brush' ? 'brush type' : 'eraser type'}: <strong class="current-brush">{shortName(brush)}</strong></span>
-    {#each brushes.filter(({ brush: item }) => kind === 'eraser' ? item.eraser : !item.eraser).sort((a, b) => Number(palette.includes(b.reference)) - Number(palette.includes(a.reference)) || a.brush.name.localeCompare(b.brush.name, undefined, { numeric: true })) as item (item.reference)}
-      <Control onclick={() => chooseBrush(kind, item.reference)} aria-pressed={item.reference === reference}>{shortName(item.brush)}</Control>
+    {#each brushes.filter(({ brush: item }) => kind === 'eraser' ? item.eraser : !item.eraser).sort((a, b) => Number(openPalette.includes(b.reference)) - Number(openPalette.includes(a.reference)) || a.brush.name.localeCompare(b.brush.name, undefined, { numeric: true })) as item (item.reference)}
+      <Control glide terminal onclick={() => chooseBrush(kind, item.reference)} aria-pressed={item.reference === reference}>{shortName(item.brush)}</Control>
     {/each}
     {#if library}
       <Control onclick={() => { importKind = kind; brushImport?.click(); }} disabled={brushBusy}>import brush…</Control>
       {#if reference && !reference.startsWith('builtin:')}<Control onclick={() => { void saveBrushFile(kind); }} disabled={brushBusy || !brushEdited}>save brush file</Control>{/if}
     {/if}
     <!-- A nested Keyflow input frame: its trigger and every setting inside are keyboard-routed. -->
-    <SubKeyframe label={`configure ${shortName(brush)}`} class="brush-config-menu" closeOnOutside={false}>
+    <SubKeyframe label={`configure ${shortName(brush)}`} class="brush-config-menu" closeOnOutside={false} glide>
       {#snippet children()}
         <div class="tool-stream">
           {#each brushSettings as setting (setting.key)}
             <span class="pair"><span class="stream-label">{setting.label}</span><NumberBox value={Math.round(setting.get(brush))} min={setting.min} max={setting.max} step={1} width="4ch" label={`${shortName(brush)} ${setting.label.toLowerCase()} value`}
               format={(value) => `${value}${setting.unit}`} onchange={(next: number) => editBrush(kind, setting.set(next))} /></span>
-            <HorizontalSlider value={Math.round(setting.get(brush))} min={setting.min} max={setting.max} step={1} speed={setting.speed} label={`${shortName(brush)} ${setting.label.toLowerCase()}`}
+            <HorizontalSlider glide terminal value={Math.round(setting.get(brush))} min={setting.min} max={setting.max} step={1} speed={setting.speed} label={`${shortName(brush)} ${setting.label.toLowerCase()}`}
               onchange={(next: number) => editBrush(kind, setting.set(next))} />
           {/each}
           <Control onclick={() => editBrush(kind, { sizePressure: !brush.sizePressure })} aria-pressed={brush.sizePressure}>pressure → size</Control>
@@ -533,20 +537,22 @@
   </div>
 {/snippet}
 
+<!-- A menu glide can release the scale slider anywhere; settle the relative nudge then too. -->
+<svelte:window onpointerup={() => { if (transformTool && scaleStep !== 0) settleScale(); }} />
 <div class="visual-bar drawing-bar">
   <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label="drawing toolbar" tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === viewport}>
     <span class="visual-title" class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
     <Control onclick={() => { usingTools = true; void editorMenu?.enter(); }} aria-label="editor" title="editor settings"><ToolIcon name="settings" /></Control>
     {#if onExit}<Control registered={false} onclick={() => { void save(true); }} disabled={saving || publishing}>exit</Control>{/if}
-    <Control onclick={() => { void chooseTool('brush'); }} aria-pressed={tool === 'brush'} aria-label="brush" title={`brush · ${shortName(currentBrush)}`}><ToolIcon name="brush" /></Control>
-    <Control onclick={() => { void chooseTool('eraser'); }} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
+    <Control glide onclick={() => { void chooseTool('brush'); }} aria-pressed={tool === 'brush'} aria-label="brush" title={`brush · ${shortName(currentBrush)}`}><ToolIcon name="brush" /></Control>
+    <Control glide onclick={() => { void chooseTool('eraser'); }} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
-    <Control onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
+    <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
     {#if transformTool}
-      <span class="transform-slider"><span class="menu-label">rotate {rotation}°</span><HorizontalSlider bind:value={rotation} min={-180} max={180} step={1} speed={90} label="rotate" /></span>
+      <span class="transform-slider"><span class="menu-label">rotate {rotation}°</span><HorizontalSlider glide terminal bind:value={rotation} min={-180} max={180} step={1} speed={90} label="rotate" /></span>
       <span class="transform-slider" role="presentation" onpointerup={settleScale} onkeyup={settleScale} onpointercancel={settleScale}>
-        <span class="menu-label">scale ×{(2 ** scaleStep).toFixed(2)}</span><HorizontalSlider bind:value={scaleStep} min={-1} max={1} step={0.01} speed={1} label="scale" />
+        <span class="menu-label">scale ×{(2 ** scaleStep).toFixed(2)}</span><HorizontalSlider glide terminal bind:value={scaleStep} min={-1} max={1} step={0.01} speed={1} label="scale" />
       </span>
       <Control onclick={() => { void toggleAllCanvas(); }} aria-pressed={allCanvas}>all canvas</Control>
     {:else if selection}
@@ -560,7 +566,7 @@
     {/if}
     <Control onclick={undo} disabled={!canUndo || saving || publishing} aria-label="undo" title="undo (Ctrl+Z)"><ToolIcon name="undo" /></Control>
     <Control onclick={redo} disabled={!canRedo || saving || publishing} aria-label="redo" title="redo (Ctrl+Shift+Z)"><ToolIcon name="redo" /></Control>
-    {#if layered}<Control onclick={() => { usingTools = true; void layerMenu?.enter(); }} aria-label="layer" title={layerTitle ? `layers · ${layerTitle}` : 'layers'}><ToolIcon name="layer" /></Control>{/if}
+    {#if layered}<Control glide onclick={() => { usingTools = true; void layerMenu?.enter(); }} aria-label="layer" title={layerTitle ? `layers · ${layerTitle}` : 'layers'}><ToolIcon name="layer" /></Control>{/if}
     {#if onExport}<Control onclick={() => onExport?.()} disabled={saving || publishing} aria-label="export"><ToolIcon name="export" /></Control>{/if}
     <span class="visually-hidden" role="status">{statusText}{notice ? ` · ${notice}` : ''}</span>
   </div>
@@ -581,17 +587,17 @@
       </div>
     {/snippet}
   </SubKeyframe>
-  <SubKeyframe label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
+  <SubKeyframe label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('brush')}{/snippet}
   </SubKeyframe>
-  <SubKeyframe label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
+  <SubKeyframe label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
   </SubKeyframe>
   {#if layered}
     <SubKeyframe label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onclose={resumeEditing} disabled={publishing}>
       {#snippet children()}
         <div class="tool-stream">
-            <ChoiceMenu label="active layer" value={String([...layers].reverse().findIndex((item) => item.id === activeLayer?.id))} disabled={publishing}
+            <ChoiceMenu glide label="active layer" value={String([...layers].reverse().findIndex((item) => item.id === activeLayer?.id))} disabled={publishing}
               choices={[...layers].reverse().map((item, index) => ({ id: String(index), label: `${item.entry.name ?? item.entry.file}${documentMode ? ` · ${kindLabel(item.entry.kind)}` : ''}${item.missing ? ' (missing)' : ''}${item.entry.visible ? '' : ' (hidden)'}` }))}
               onchange={(index) => layerAction(() => editor.setActiveLayer([...layers].reverse()[Number(index)].id))} />
             <Control onclick={() => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`))} disabled={layers.length >= 100}>add layer</Control>
@@ -602,7 +608,7 @@
             <Control onclick={() => layerAction(() => activeLayer && editor.moveLayer(activeLayer.id, -1))} disabled={layers[0]?.id === activeLayer?.id}>lower layer</Control>
           {#if activeLayer}
             <span class="pair"><span class="stream-label">layer opacity</span><NumberBox bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
-            <HorizontalSlider bind:value={layerOpacity} min={0} max={100} step={1} speed={50} label="layer opacity" />
+            <HorizontalSlider glide terminal bind:value={layerOpacity} min={0} max={100} step={1} speed={50} label="layer opacity" />
             {#if documentMode}
               <span class="stream-label">name</span>
               <TextBox singleLine value={activeLayer.entry.name ?? ''} label="layer name" placeholder="unnamed"

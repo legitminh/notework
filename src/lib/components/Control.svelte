@@ -3,12 +3,16 @@
   import { Button, ButtonPositional, StaticButton, type Shortcut } from '@legitminh/keyflow';
   import { shortcutScope } from '../shortcut-scope.svelte';
 
-  let { children, onclick, disabled = false, keys, registered = true, class: className = '', 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed, title }: {
+  let { children, onclick, disabled = false, keys, registered = true, glide = false, terminal = false, class: className = '', 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed, title }: {
     children?: Snippet;
     onclick: () => void;
     disabled?: boolean;
     keys?: Shortcut;
     registered?: boolean;
+    /** Keyflow menu glide: trigger when a held press glides onto it; the menu stays open. */
+    glide?: boolean;
+    /** Keyflow menu terminal: releasing a glide on it triggers it and closes the menu. */
+    terminal?: boolean;
     class?: string;
     'aria-label'?: string;
     'aria-keyshortcuts'?: string;
@@ -59,12 +63,12 @@
 
 <span class={`control ${className}`} bind:this={host}>
   {#if keys}
-    <StaticButton {keys} {registered} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</StaticButton>
+    <StaticButton {keys} {registered} {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</StaticButton>
   {:else if host?.closest('dialog')}
-    <Button {registered} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</Button>
+    <Button {registered} {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</Button>
   {:else if !registered}
-    <Button {registered} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</Button>
+    <Button {registered} {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</Button>
   {:else}
-    <ButtonPositional disabled={disabled || !available} on_close={onclick}>{@render children?.()}</ButtonPositional>
+    <ButtonPositional {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</ButtonPositional>
   {/if}
 </span>
