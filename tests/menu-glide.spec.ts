@@ -116,3 +116,34 @@ test('transform: press Transform and glide onto the rotate thumb to rotate', asy
   await expect(slider).toHaveAttribute('aria-valuenow', /^[1-9]/);
   await expect(button(page, 'transform')).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('pressing and dragging across toolbar and menu controls never selects their text', async ({ page }) => {
+  await createVisual(page, 'glide-select');
+  const selected = () => page.evaluate(() => String(window.getSelection()));
+  // A slow drag across the toolbar, then across the open brush menu, with and without a glide.
+  const lasso = await center(button(page, 'lasso')), undo = await center(button(page, 'undo'));
+  await page.mouse.move(lasso.x, lasso.y); await page.mouse.down(); await page.mouse.move(undo.x, undo.y, { steps: 10 }); await page.mouse.up();
+  expect(await selected()).toBe('');
+  await button(page, 'brush').click();
+  const label = page.locator('.drawing-menu .stream-label').first();
+  const from = await center(label), to = await center(button(page, 'Basic-1'));
+  await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(to.x, to.y, { steps: 10 }); await page.mouse.up();
+  await button(page, 'Basic-1').dblclick();
+  expect(await selected()).toBe('');
+});
+
+test('recent colors list only colors that were drawn with', async ({ page }) => {
+  const canvas = await createVisual(page, 'glide-recent');
+  await press(page, button(page, 'brush'));
+  const swatches = page.getByRole('button', { name: /^use color #/ });
+  await glideTo(page, swatches.nth(3));
+  await glideTo(page, swatches.nth(5));
+  await page.mouse.up();
+  expect(await editor(canvas, (e) => (e.state as unknown as { recentColors: string[] }).recentColors)).toEqual([]);
+  const color = await editor(canvas, (e) => e.state.color);
+  const a = await rasterPoint(canvas, 100, 100), b = await rasterPoint(canvas, 200, 100);
+  await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 6 }); await page.mouse.up();
+  await expect.poll(() => editor(canvas, (e) => (e.state as unknown as { recentColors: string[] }).recentColors)).toEqual([color]);
+  await button(page, 'brush').click();
+  await expect(page.getByRole('button', { name: /^use recent color #/ })).toHaveCount(1);
+});

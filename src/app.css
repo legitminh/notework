@@ -130,6 +130,10 @@ html.editor-locked, html.editor-locked body { overflow: hidden; overscroll-behav
 .drawing-controls { flex-wrap: wrap; }
 /* Pressed tools and choices (active tool, current brush type, toggled settings) are filled, so the current one is clear. */
 .drawing-controls button[aria-pressed="true"], .drawing-menu button[aria-pressed="true"] { background: var(--primary); color: var(--background); }
+/* Pressing, holding or gliding over a control selects it, never its text (also no touch callout).
+   Toolbars and drawing menus are controls throughout; text fields inside them stay selectable. */
+button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.drawing-bar :is(input, textarea, [contenteditable="true"]) { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 .drawing-canvas { cursor: crosshair; touch-action: none; user-select: none; }
 .drawing-canvas.eraser { cursor: cell; }
 .drawing-surface { font-family: var(--font-mono); line-height: normal; }
