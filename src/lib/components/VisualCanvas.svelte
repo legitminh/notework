@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { get_input_frame, active_input_frame, min_box, SubKeyframe, HorizontalSlider, BoundedText, TextBox, NumberBox, type SubKeyframeController } from '@legitminh/keyflow';
-  import { CanvasRenderer, InputController, ViewTransform, fromPointerEvent, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
+  import { CanvasRenderer, InputController, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
     type VisualEditor, type Brush, type Rect, type Quad } from 'visual.editor';
   import Control from './Control.svelte';
@@ -209,8 +209,7 @@
       syncInputOptions();
     }
     const rect = viewport.getBoundingClientRect();
-    const samples = phase === 'move' ? event.getCoalescedEvents?.() ?? [] : [];
-    for (const sample of samples.length ? samples : [event]) input.handle(fromPointerEvent(sample, rect, phase));
+    for (const sample of fromPointerEvents(event, rect, phase)) input.handle(sample);
     if (phase !== 'move') pendingHandle = undefined;
   }
 
