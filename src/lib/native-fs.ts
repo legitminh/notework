@@ -24,6 +24,12 @@ async function call<T>(command: string, args?: unknown, options?: { headers?: Re
   }
 }
 
+let vimModeRevision = 0;
+
+/** Tell the macOS shell which physical commands the focused Vim editor currently owns. */
+export const setNativeVimAtextual = (active: boolean, entry = 0) =>
+  isNativeApp() ? call<void>('vim_atextual', { active, entry, revision: ++vimModeRevision }) : Promise.resolve();
+
 export interface NativePlace { name: string; path: string }
 export interface NativeEntry { name: string; path: string; kind: 'file' | 'directory'; text: boolean }
 interface NativeStat { kind: 'file' | 'directory'; size: number; modified: number }
@@ -157,3 +163,7 @@ export function reviveNative<T>(value: T): T {
 
 /** One GitHub device-flow login request, sent by the app because GitHub's login pages refuse browser requests. Returns GitHub's JSON. */
 export const githubLogin = (step: 'code' | 'token', params: Record<string, string>) => call<string>('github_login', { step, params });
+/** Open a GitHub login page in the system browser. The app accepts only https://github.com/login/ pages. */
+export const openGitHubLogin = (url: string) => call<void>('github_open', { url });
+/** Bring the Notework window to the front, such as after GitHub approves a login. */
+export const focusApp = () => call<void>('app_focus');

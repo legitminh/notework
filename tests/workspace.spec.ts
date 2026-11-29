@@ -32,6 +32,9 @@ async function insertDrawing(page: Page) {
   await toolbar(page, 'brush').click();
   await page.getByRole('dialog', { name: 'choose drawing format' }).getByRole('button', { name: 'SVG', exact: true }).click();
   await page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
+  // Exit intentionally puts the cursor at the end of the page directive so it
+  // can be edited. Move off that line when a test needs the rendered preview.
+  await page.keyboard.press('ArrowDown');
 }
 
 async function startCreate(page: Page, location: 'home' | 'folder' = 'home') {
@@ -810,7 +813,7 @@ test('new notes have OPFS URIs, code-style tabs/brackets, save on exit, and relo
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
   await page.keyboard.type('nested');
-  await page.keyboard.press('Control+Escape');
+  await toolbar(page, 'exit').click();
   await expect(button(page, 'open')).toBeVisible();
   await button(page, '..').click();
   await expect(button(page, 'ideas.txt')).toBeVisible();
@@ -879,12 +882,16 @@ test('editor toolbar stays in view: only the area below it scrolls and page zoom
   await expect(page.locator('main.editing-view')).toHaveCSS('touch-action', 'pan-x pan-y');
   expect(await meta()).toContain('maximum-scale=1');
   await toolbar(page, 'exit').click();
-  expect(await meta()).toBe(original);
+  await expect.poll(meta).toBe(original);
   await expect(page.locator('html')).not.toHaveClass(/editor-locked/);
 });
 
 test('optional Vim mode persists, handles normal commands, and saves with :w', async ({ page }) => {
   await button(page, 'app settings').click(); await button(page, 'text editor').click();
+  await expect(button(page, 'navigate with physical key: on')).toBeVisible();
+  await button(page, 'navigate with physical key: on').click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('notework:vim-navigate-physical'))).toBe('false');
+  await button(page, 'navigate with physical key: off').click();
   const setting = button(page, 'Vim mode: off');
   await setting.scrollIntoViewIfNeeded();
   const shortcut = setting.locator('.pending_route');
@@ -902,12 +909,12 @@ test('optional Vim mode persists, handles normal commands, and saves with :w', a
   await expect(editor).toHaveText('keep me');
   await page.keyboard.press('Control+f');
   await expect(page.locator('.cm-search')).toHaveCount(0);
-  await page.keyboard.type(':w');
+  await page.keyboard.press('Shift+;'); await page.keyboard.type('w');
   await page.keyboard.press('Enter');
   await expect(page.getByText('saved in native storage', { exact: true })).toBeVisible();
   await toolbar(page, 'find and replace').click();
   await expect(page.locator('.cm-search')).toBeVisible();
-  await page.keyboard.press('Control+Escape');
+  await toolbar(page, 'exit').click();
   await expect(button(page, 'open')).toBeVisible();
   await page.reload();
   await button(page, 'vim.txt').click();
@@ -919,18 +926,18 @@ test('optional Vim mode persists, handles normal commands, and saves with :w', a
   await page.keyboard.press('Enter');
   await expect(editor.locator('.cm-line').last()).toHaveText('[[vim sibling.txt]]');
   await page.keyboard.press('Escape');
-  await page.keyboard.type(':w');
+  await page.keyboard.press('Shift+;'); await page.keyboard.type('w');
   await page.keyboard.press('Enter');
   await expect(page.getByText('saved in native storage', { exact: true })).toBeVisible();
   await toolbar(page, 'exit').click();
   await expect(button(page, 'vim sibling.txt')).toBeVisible();
 });
 
-test('editor toolbar omits Save, isolates navigation, and supports find, replace, and saving exit', async ({ page }) => {
+test('editor toolbar omits Save, isolates navigation, and provides a regular saving exit button', async ({ page }) => {
   await createNote(page, 'toolbar.txt');
   await expect(page.getByRole('navigation', { name: 'state navigation' })).toHaveCount(0);
   await expect(toolbar(page, 'Save')).toHaveCount(0);
-  for (const [name, shortcut] of [['exit', 'Ctrl+Esc'], ['find and replace', 'Ctrl+F']]) {
+  for (const [name, shortcut] of [['find and replace', 'Ctrl+F']]) {
     const control = toolbar(page, name);
     const hint = control.getByText(shortcut, { exact: true });
     await expect(hint).toBeHidden();
@@ -949,6 +956,10 @@ test('editor toolbar omits Save, isolates navigation, and supports find, replace
   await page.keyboard.press('Control+s');
   await expect(page.getByText('saved in native storage', { exact: true })).toBeVisible();
   await page.keyboard.press('Control+Escape');
+  await expect(page.getByRole('textbox', { name: 'edit toolbar.txt' })).toBeVisible();
+  await expect(toolbar(page, 'exit')).not.toHaveAttribute('aria-keyshortcuts');
+  await expect(toolbar(page, 'exit').locator('.pending_route')).toHaveCount(0);
+  await toolbar(page, 'exit').click();
   await expect(button(page, 'open')).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'toolbar.txt' })).toBeVisible();
@@ -1015,6 +1026,75 @@ test('Vim Escape returns Insert and Visual to Normal, and leaves Normal for tool
   await expect(editor).toBeFocused();
   await page.keyboard.type('ggdd');
   await expect(editor).toHaveText('second line');
+});
+
+test('Vim physical navigation keeps commands stable and character targets symbolic', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('notework:vim-mode', 'true'));
+  await page.reload();
+  await createNote(page, 'international.txt');
+  const editor = page.getByRole('textbox', { name: 'edit international.txt' });
+  const physical = (key: string, code: string, shiftKey = false) => editor.dispatchEvent('keydown', { key, code, shiftKey, bubbles: true, cancelable: true });
+
+  // A non-Latin symbol on the physical I position still enters Insert mode.
+  await physical('ш', 'KeyI');
+  await page.keyboard.insertText('aêb');
+  await page.keyboard.press('Escape');
+  await expect(editor).toHaveText('aêb');
+
+  // 0 and f are physical commands, while ê is the committed symbolic target.
+  await physical('à', 'Digit0');
+  await physical('а', 'KeyF');
+  await physical('ê', 'KeyE');
+  await physical('ч', 'KeyX');
+  await expect(editor).toHaveText('ab');
+
+  // An input method may mark a command key as composing. Normal mode still
+  // consumes the physical command and cancels its text-producing default.
+  const commandWasCanceled = await editor.evaluate((element) => !element.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'j', code: 'KeyJ', isComposing: true, bubbles: true, cancelable: true
+  })));
+  expect(commandWasCanceled).toBe(true);
+  await expect(editor).toHaveText('ab');
+
+  // The macOS shell sees the hardware key before an input method such as siêu việt.
+  // Its native event must execute the physical command without committing đ/j text.
+  const native = (keyCode: number) => editor.evaluate((_element, code) => document.dispatchEvent(new CustomEvent('notework-native-keydown', {
+    detail: { keyCode: code, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, capsLock: false, repeat: false }
+  })), keyCode);
+  await native(38); // physical J
+  await native(2);  // physical D
+  await native(2);  // physical D
+  await expect(editor).toHaveText('');
+
+  // A direct Insert command releases the following symbolic input, while the
+  // same physical I remains a text-object prefix after an operator.
+  await native(34); // physical I
+  await page.keyboard.insertText('word');
+  await page.keyboard.press('Escape');
+  await native(2);  // physical D
+  await native(34); // physical I
+  await native(13); // physical W
+  await expect(editor).toHaveText('');
+
+  // Search text remains symbolic after the physical Slash command.
+  await physical('.', 'Slash');
+  const prompt = page.locator('.cm-vim-panel input');
+  await expect(prompt).toBeFocused();
+  await page.keyboard.insertText('ê');
+  await expect(prompt).toHaveValue('ê');
+  await page.keyboard.press('Escape');
+
+  // Ex command words are atextual too, so physical :w works across layouts.
+  await physical('Ж', 'Semicolon', true);
+  await expect(prompt).toBeFocused();
+  await prompt.dispatchEvent('keydown', { key: 'ц', code: 'KeyW', bubbles: true, cancelable: true });
+  await expect(prompt).toHaveValue('w');
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('saved in browser storage', { exact: true })).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('group', { name: 'editor toolbar' })).toBeFocused();
+  expect(errors.get(page)).toEqual([]);
 });
 
 for (const action of ['click', 'tap'] as const) {
@@ -3370,8 +3450,8 @@ test('search menu and all four shortcuts select folder or whole-graph scope case
   await button(page, 'Documents/').click(); await button(page, 'Adobe/').click();
   await page.keyboard.down('Meta');
   const hints = page.getByLabel('Command and Control shortcuts');
-  await expect(hints).toContainText('F · Search text in folder children');
-  await expect(hints).toContainText('P · Search file in folder children');
+  await expect(hints).toContainText('F · search text in folder children');
+  await expect(hints).toContainText('P · search file in folder children');
   await expect(hints).toContainText('Shift+F · search text in all files');
   await expect(hints).toContainText('Shift+P · search file in all files');
   await page.keyboard.up('Meta');

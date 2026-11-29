@@ -45,6 +45,7 @@
   import { GitHubApiError, type GitHubConnection } from '../lib/github/api';
   import { setGitHubRecovery } from '../lib/github/recovery';
   import { clearRepository } from '../lib/github/storage';
+  import { finishRedirectLogin } from '../lib/github/app';
   import { loadWorkspace, saveWorkspace } from '../lib/persistence';
   import { supportsBrowserDocuments, storageInfo, storageError } from '../lib/browser-documents';
   import { canDeleteResource, deleteResource } from '../lib/delete-resource';
@@ -144,6 +145,7 @@
   let prettyFontSize = $state(true);
   let prettyMargin = $state(true);
   let vimMode = $state(false);
+  let vimNavigatePhysical = $state(true);
   let stylusOnly = $state(false);
   let autosaveSeconds = $state(DEFAULT_AUTOSAVE_SECONDS);
   let pdfMargins = $state(defaultPdfMargins());
@@ -255,6 +257,8 @@
     catch { /* Use the default when storage is unavailable. */ }
     try { vimMode = localStorage.getItem('notework:vim-mode') === 'true'; }
     catch { /* Use the default when storage is unavailable. */ }
+    try { vimNavigatePhysical = localStorage.getItem('notework:vim-navigate-physical') !== 'false'; }
+    catch { /* Physical Vim navigation is the default when storage is unavailable. */ }
     try { stylusOnly = localStorage.getItem('notework:stylus-only') === 'true'; }
     catch { /* Finger drawing remains available when storage is unavailable. */ }
     try {
@@ -273,6 +277,11 @@
     appStorage = isNativeApp() || supportsBrowserDocuments();
     if (appStorage) void updateStorage();
     void (async () => {
+      // Returning from GitHub's login page: start finishing the login before the address loses its code.
+      // GitHub's app install page also returns here (setup URL) after repositories are allowed.
+      const githubInstalled = new URLSearchParams(location.search).has('setup_action');
+      const githubReturn = isNativeApp() ? Promise.resolve({ account: undefined }) : finishRedirectLogin()
+        .then((account) => ({ account, error: undefined as unknown }), (error: unknown) => ({ account: undefined, error }));
       try { workspace = new Workspace(await loadWorkspace()); }
       catch { storageMessage = 'browser storage is unavailable. connections and settings will last only for this tab.'; }
       const synced = await Promise.allSettled(workspace.data.sources.map((item) => workspace.github(item.id)?.sync()));
@@ -286,6 +295,10 @@
       await refresh();
       await goto(location.pathname, { state: { notework: ROOT }, shallow: true, replace: true, reset: false });
       loading = false;
+      // Show the repositories to link after a GitHub login, or why it failed.
+      const returned = await githubReturn;
+      if ('error' in returned && returned.error) githubError = returned.error;
+      if (returned.account || githubInstalled || ('error' in returned && returned.error)) await showGitHubSettings();
       await sync.restore();
     })();
     const poll = () => { if (!document.hidden && !loading && !picking && !busy) void refresh(); };
@@ -901,7 +914,7 @@
             <StandaloneDrawing initialPoint={previewLocation?.id === id && previewLocation.location.kind === 'drawing' ? previewLocation.location.point : undefined} bind:this={activeEditor} {pdfMargins} {stylusOnly} autosaveMs={autosaveSeconds * 1000} {workspace} node={current} onExit={exitEditor} onMissing={() => { void unavailableCurrent(id, 'missing'); }}
               onRawText={isVisualName(current.name) ? () => { rawTextId = id; } : undefined} />
           {:else}
-            <TextEditor initialLocation={previewLocation?.id === id ? previewLocation.location : undefined} bind:this={activeEditor} {showLineNumbers} {showLineIndex} {workspace} node={current} {wrapLines} {prettyFontSize} {prettyMargin} {vimMode} {stylusOnly} {pdfMargins} autosaveMs={autosaveSeconds * 1000} onExit={exitEditor}
+            <TextEditor initialLocation={previewLocation?.id === id ? previewLocation.location : undefined} bind:this={activeEditor} {showLineNumbers} {showLineIndex} {workspace} node={current} {wrapLines} {prettyFontSize} {prettyMargin} {vimMode} {vimNavigatePhysical} {stylusOnly} {pdfMargins} autosaveMs={autosaveSeconds * 1000} onExit={exitEditor}
               onMissing={() => { void unavailableCurrent(id, 'missing'); }} onOpenLink={openLinkedFile}
               onVisualEditor={rawTextId === id ? () => { rawTextId = undefined; } : undefined} />
           {/if}
@@ -1164,6 +1177,11 @@
           vimMode = !vimMode;
           saveAppearancePreference('notework:vim-mode', vimMode);
         }} />
+        <Action label={`navigate with physical key: ${vimNavigatePhysical ? 'on' : 'off'}`} onSelect={() => {
+          vimNavigatePhysical = !vimNavigatePhysical;
+          saveAppearancePreference('notework:vim-navigate-physical', vimNavigatePhysical);
+        }} />
+        <p class="muted">on by default. Vim commands follow their familiar physical key positions; inserted text, searches, and character targets such as f + ê use committed text from the active language or input method.</p>
         <Action label={`wrap long lines: ${wrapLines ? 'on' : 'off'}`} onSelect={() => {
           wrapLines = !wrapLines;
           saveAppearancePreference('notework:wrap-lines', wrapLines);

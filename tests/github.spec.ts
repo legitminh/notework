@@ -579,7 +579,7 @@ test('Vim :w saves a browser draft without publishing', async ({ page }) => {
   await page.keyboard.press('A');
   await page.keyboard.insertText(' plus Vim edits');
   await page.keyboard.press('Escape');
-  await page.keyboard.type(':w');
+  await page.keyboard.press('Shift+;'); await page.keyboard.type('w');
   await page.keyboard.press('Enter');
   await expect(page.getByText(/draft saved in this browser/)).toBeVisible();
   await expect.poll(() => repo.messages).toEqual([]);
@@ -1117,4 +1117,68 @@ test('root removal aborts an in-flight sync read and does not recreate its queue
       const request = db.transaction('data').objectStore('data').getAllKeys(); request.onsuccess = () => { db.close(); resolve(request.result); };
     });
   })).toEqual([]);
+});
+
+test('GitHub login redirects back through the relay, links chosen repositories with Keyflow buttons, and is remembered', async ({ page }) => {
+  await github(page, { 'note.txt': 'Original' });
+  const relay = 'https://notework-github-login.totallylegitperson-example.workers.dev';
+  const json = (body: unknown) => ({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) });
+  let challenge = '';
+  await page.route(/^https:\/\/github\.com\/login\/oauth\/authorize\?/, (route) => {
+    const url = new URL(route.request().url());
+    expect(url.searchParams.get('client_id')).toBe('Iv23liQC2jMk0ctskelI');
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    challenge = url.searchParams.get('code_challenge')!;
+    // GitHub sends the person back to the app's callback URL with a one-time code.
+    return route.fulfill({ status: 302, headers: { Location: `http://127.0.0.1:5173/?code=one-time&state=${url.searchParams.get('state')}` } });
+  });
+  let exchange = new URLSearchParams();
+  await page.route(`${relay}/login/oauth/access_token`, (route) => {
+    exchange = new URLSearchParams(route.request().postData() ?? '');
+    return route.fulfill(json({ access_token: 'test-token', token_type: 'bearer' }));
+  });
+  await page.route('https://api.github.com/user', (route) => route.fulfill(json({ login: 'octo' })));
+  await page.route(/^https:\/\/api\.github\.com\/user\/installations\?/, (route) => route.fulfill(json({ installations: [{ id: 7 }] })));
+  await page.route(/^https:\/\/api\.github\.com\/user\/installations\/7\/repositories/, (route) => route.fulfill(json({ total_count: 2, repositories: [
+    { name: 'notebook', owner: { login: 'example' }, default_branch: 'main', private: true, archived: false, permissions: { push: true } },
+    { name: 'archive', owner: { login: 'example' }, default_branch: 'main', private: false, archived: true, permissions: { push: true } }
+  ] })));
+
+  await page.goto('/');
+  await action(page, 'app settings').click(); await action(page, 'link resource').click();
+  await action(page, 'GitHub').click();
+  await expect(page.getByLabel('personal access token', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'log in with GitHub', exact: true }).click();
+
+  // Back in Notework, on the GitHub screen, with the code gone from the address bar.
+  await expect(page.getByText('logged in as octo')).toBeVisible();
+  expect(page.url()).toBe('http://127.0.0.1:5173/');
+  expect(exchange.get('code')).toBe('one-time');
+  expect(createHash('sha256').update(exchange.get('code_verifier')!).digest('base64url')).toBe(challenge);
+
+  await expect(page.getByRole('button', { name: 'example/archive · read-only', exact: true })).toBeDisabled();
+  const notebook = page.getByRole('button', { name: 'example/notebook · private', exact: true });
+  await notebook.click();
+  await expect(notebook).toHaveAttribute('aria-pressed', 'true');
+  await expect(notebook.locator('.pending_route')).toHaveCount(1);
+  await page.getByRole('button', { name: 'link repository', exact: true }).click();
+  await expect(action(page, 'notebook/')).toBeEnabled();
+
+  await page.reload();
+  await action(page, 'app settings').click(); await action(page, 'link resource').click();
+  await action(page, 'GitHub').click();
+  await expect(page.getByText('logged in as octo')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'example/notebook · private · linked', exact: true })).toBeDisabled();
+});
+
+test('a GitHub login return that this tab did not start is refused', async ({ page }) => {
+  await page.goto('/?code=stolen&state=forged');
+  await expect(page.getByText('this GitHub login did not start here or has expired. log in again.')).toBeVisible();
+  expect(page.url()).toBe('http://127.0.0.1:5173/');
+});
+
+test('returning from the GitHub app install page opens the GitHub screen', async ({ page }) => {
+  await page.goto('/?installation_id=7&setup_action=update');
+  await expect(page.getByRole('heading', { name: 'GitHub', exact: true })).toBeVisible();
+  expect(page.url()).toBe('http://127.0.0.1:5173/');
 });
