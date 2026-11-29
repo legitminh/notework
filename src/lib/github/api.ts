@@ -1,3 +1,4 @@
+import { APP_TOKEN, accountToken, GitHubLoginExpired } from './app';
 export interface GitHubConnection { owner: string; repo: string; branch: string }
 export interface GitEntry { path: string; sha: string; mode: string; type: 'tree' | 'blob' | 'commit'; size?: number }
 export interface GitSnapshot { head: string; tree: string; entries: GitEntry[] }
@@ -33,6 +34,13 @@ export class GitHubApi {
   private nextPoll = 0;
   constructor(readonly connection: GitHubConnection, private readonly token: string, private readonly repositoryId: string) {}
 
+  /** A personal access token, or the GitHub login's current token (renewed when needed). */
+  private credential(stale?: string) {
+    return this.token === APP_TOKEN ? accountToken(stale).catch((error) => {
+      throw error instanceof GitHubLoginExpired ? new GitHubApiError(401, 'use the GitHub login', this.repositoryId) : error;
+    }) : Promise.resolve(this.token);
+  }
+
   async request<T>(path: string, action: string, method = 'GET', body?: unknown, conditional = false): Promise<T> {
     const { owner, repo } = this.connection;
     return this.fetchJson(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${path}`, action, method, body, conditional);
@@ -42,19 +50,25 @@ export class GitHubApi {
     this.lifetime.signal.throwIfAborted();
     if (Date.now() < this.blockedUntil) throw new GitHubApiError(429, action, this.repositoryId, this.blockedUntil);
     const cached = conditional ? this.conditional.get(url) : undefined;
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method, redirect: 'error', cache: 'no-store', credentials: 'omit',
-        headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${this.token}`,
-          'X-GitHub-Api-Version': '2026-03-10', ...(body ? { 'Content-Type': 'application/json' } : {}),
-          ...(cached ? { 'If-None-Match': cached.etag } : {}) },
-        body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(15000)])
-      });
-    } catch {
-      throw new Error('could not reach GitHub. check your connection and try again.');
-    }
+    const send = async (token: string) => {
+      try {
+        return await fetch(url, {
+          method, redirect: 'error', cache: 'no-store', credentials: 'omit',
+          headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`,
+            'X-GitHub-Api-Version': '2026-03-10', ...(body ? { 'Content-Type': 'application/json' } : {}),
+            ...(cached ? { 'If-None-Match': cached.etag } : {}) },
+          body: body ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(15000)])
+        });
+      } catch {
+        throw new Error('could not reach GitHub. check your connection and try again.');
+      }
+    };
+    const token = await this.credential();
+    this.lifetime.signal.throwIfAborted();
+    let response = await send(token);
+    // GitHub refused the login's token: renew it once and resend. A 401 means nothing was applied.
+    if (response.status === 401 && this.token === APP_TOKEN) response = await send(await this.credential(token));
     this.lifetime.signal.throwIfAborted();
     const reset = Number(response.headers.get('x-ratelimit-reset')) * 1000;
     if (response.headers.get('x-ratelimit-remaining') === '0') this.blockedUntil = Math.max(Date.now() + 60_000, Number.isFinite(reset) ? reset : 0);

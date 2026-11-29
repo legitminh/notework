@@ -1,7 +1,9 @@
 //! GitHub login for the native app. GitHub's device-flow endpoints refuse browser
 //! (CORS) requests, so the page asks Rust to send them. Only these two GitHub URLs
-//! can be reached, only public values (client ID, device code) are sent, and the
-//! JSON reply goes back to the page unchanged.
+//! and the login relay can be reached, and the JSON reply goes back to the page
+//! unchanged. Renewing an expiring token needs the GitHub App's client secret, which
+//! only the relay holds, so `refresh` goes through the relay (src/lib/github/app.ts).
+const REFRESH_URL: &str = "https://notework-github-login.totallylegitperson-example.workers.dev/login/oauth/access_token";
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -10,9 +12,10 @@ pub async fn github_login(step: String, params: HashMap<String, String>) -> Resu
     let url = match step.as_str() {
         "code" => "https://github.com/login/device/code",
         "token" => "https://github.com/login/oauth/access_token",
+        "refresh" => REFRESH_URL,
         _ => return Err("TypeError: unknown GitHub login step.".into()),
     };
-    const ALLOWED: [&str; 3] = ["client_id", "device_code", "grant_type"];
+    const ALLOWED: [&str; 4] = ["client_id", "device_code", "grant_type", "refresh_token"];
     if params.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
         return Err("TypeError: unexpected GitHub login field.".into());
     }

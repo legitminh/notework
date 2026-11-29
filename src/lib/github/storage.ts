@@ -141,5 +141,6 @@ export async function updateSyncJobs(id: string, update: (jobs: GitHubSyncJob[])
 }
 
 /** The GitHub App login, shared by every repository linked through it. */
-export const readAccount = () => get<{ token: string; login: string }>('account');
-export const storeAccount = (account?: { token: string; login: string }) => put('account', account);
+type Account = { token: string; login: string; expiresAt?: number; refreshToken?: string };
+export const readAccount = () => get<Account>('account');
+export const storeAccount = (account?: Account) => put('account', account);

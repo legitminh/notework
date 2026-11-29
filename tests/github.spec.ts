@@ -1133,9 +1133,16 @@ test('GitHub login redirects back through the relay, links chosen repositories w
     return route.fulfill({ status: 302, headers: { Location: `http://127.0.0.1:5173/?code=one-time&state=${url.searchParams.get('state')}` } });
   });
   let exchange = new URLSearchParams();
+  const refreshes: URLSearchParams[] = [];
   await page.route(`${relay}/login/oauth/access_token`, (route) => {
-    exchange = new URLSearchParams(route.request().postData() ?? '');
-    return route.fulfill(json({ access_token: 'test-token', token_type: 'bearer' }));
+    const form = new URLSearchParams(route.request().postData() ?? '');
+    // The first token is about to expire, so Notework renews it before listing repositories.
+    if (form.get('grant_type') === 'refresh_token') {
+      refreshes.push(form);
+      return route.fulfill(json({ access_token: 'test-token', expires_in: 28800, refresh_token: 'refresh-2', token_type: 'bearer' }));
+    }
+    exchange = form;
+    return route.fulfill(json({ access_token: 'first-token', expires_in: 30, refresh_token: 'refresh-1', token_type: 'bearer' }));
   });
   await page.route('https://api.github.com/user', (route) => route.fulfill(json({ login: 'octo' })));
   await page.route(/^https:\/\/api\.github\.com\/user\/installations\?/, (route) => route.fulfill(json({ installations: [{ id: 7 }] })));
@@ -1155,6 +1162,8 @@ test('GitHub login redirects back through the relay, links chosen repositories w
   expect(page.url()).toBe('http://127.0.0.1:5173/');
   expect(exchange.get('code')).toBe('one-time');
   expect(createHash('sha256').update(exchange.get('code_verifier')!).digest('base64url')).toBe(challenge);
+  await expect(page.getByRole('button', { name: 'example/notebook · private', exact: true })).toBeVisible();
+  expect(refreshes.map((form) => form.get('refresh_token'))).toEqual(['refresh-1']);
 
   await expect(page.getByRole('button', { name: 'example/archive · read-only', exact: true })).toBeDisabled();
   const notebook = page.getByRole('button', { name: 'example/notebook · private', exact: true });
@@ -1181,4 +1190,25 @@ test('returning from the GitHub app install page opens the GitHub screen', async
   await page.goto('/?installation_id=7&setup_action=update');
   await expect(page.getByRole('heading', { name: 'GitHub', exact: true })).toBeVisible();
   expect(page.url()).toBe('http://127.0.0.1:5173/');
+});
+
+test('a GitHub login GitHub no longer accepts offers to log in again instead of an empty list', async ({ page }) => {
+  const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) });
+  await page.route(/^https:\/\/api\.github\.com\/user\/installations/, (route) => route.fulfill(json({ message: 'Bad credentials' }, 401)));
+  await page.goto('/');
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('notework-github', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('data');
+    request.onsuccess = () => {
+      const tx = request.result.transaction('data', 'readwrite');
+      tx.objectStore('data').put({ token: 'revoked', login: 'octo' }, 'account');
+      tx.oncomplete = () => { request.result.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  }));
+  await action(page, 'app settings').click(); await action(page, 'link resource').click();
+  await action(page, 'GitHub').click();
+  await expect(page.getByText('the GitHub login expired or was revoked. log in with GitHub again.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'log in with GitHub', exact: true })).toBeVisible();
+  await expect(page.getByText('logged in as octo')).toHaveCount(0);
 });

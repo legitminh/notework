@@ -19,7 +19,14 @@ export const GITHUB_APP = {
   relay: 'https://notework-github-login.totallylegitperson-example.workers.dev'
 };
 
-export interface GitHubAccount { token: string; login: string }
+/** `expiresAt` and `refreshToken` are set when the app issues expiring tokens (8 hours, renewable for 6 months). */
+export interface GitHubAccount { token: string; login: string; expiresAt?: number; refreshToken?: string }
+type TokenReply = { access_token?: string; expires_in?: number; refresh_token?: string; error?: string; interval?: number };
+/** Stored in place of a repository's token: use the GitHub login's current token. */
+export const APP_TOKEN = 'notework:github-app';
+export class GitHubLoginExpired extends Error {
+  constructor() { super('the GitHub login expired or was revoked. log in with GitHub again.'); }
+}
 export interface DeviceCode { device_code: string; user_code: string; verification_uri: string; interval: number; expires_in: number }
 export interface AccessibleRepository { owner: string; repo: string; branch: string; private: boolean; canPush: boolean }
 
@@ -33,11 +40,12 @@ export function githubLoginUnavailable() {
 export const installUrl = () => GITHUB_APP.slug
   ? `https://github.com/apps/${encodeURIComponent(GITHUB_APP.slug)}/installations/new` : 'https://github.com/settings/installations';
 
-type Step = 'code' | 'token';
+type Step = 'code' | 'token' | 'refresh';
 async function loginRequest<T>(step: Step, params: Record<string, string>): Promise<T> {
   if (isNativeApp()) {
     return JSON.parse(await githubLogin(step, params)) as T;
   }
+  // Renewing a token needs the client secret, so the native app also renews through the relay.
   const path = step === 'code' ? '/login/device/code' : '/login/oauth/access_token';
   let response: Response;
   try {
@@ -78,19 +86,49 @@ export async function finishRedirectLogin(): Promise<GitHubAccount | undefined> 
   try { saved = JSON.parse(sessionStorage.getItem(LOGIN_KEY) ?? '{}'); sessionStorage.removeItem(LOGIN_KEY); } catch { /* Treated as unknown below. */ }
   if (saved.state !== state || !saved.verifier) throw new Error('this GitHub login did not start here or has expired. log in again.');
   if (denied) throw new Error('the GitHub login was cancelled on GitHub.');
-  const result = await loginRequest<{ access_token?: string; error?: string }>('token', {
+  const result = await loginRequest<TokenReply>('token', {
     client_id: GITHUB_APP.clientId, code: code!, code_verifier: saved.verifier
   });
   if (!result.access_token) throw new Error(result.error === 'incorrect_client_credentials'
     ? 'the login relay is missing the GitHub App client secret.' : 'GitHub did not finish the login. log in again.');
-  return saveAccount(result.access_token);
+  return saveAccount(result);
 }
 
-async function saveAccount(token: string) {
-  const login = (await githubGet<{ login: string }>('/user', token)).login;
-  const account = { token, login };
+const withExpiry = (reply: TokenReply, login: string): GitHubAccount => ({
+  token: reply.access_token!, login,
+  ...(reply.expires_in ? { expiresAt: Date.now() + reply.expires_in * 1000 } : {}),
+  ...(reply.refresh_token ? { refreshToken: reply.refresh_token } : {})
+});
+
+async function saveAccount(reply: TokenReply) {
+  const login = (await githubGet<{ login: string }>('/user', reply.access_token!)).login;
+  const account = withExpiry(reply, login);
   await storeAccount(account);
   return account;
+}
+
+// GitHub rotates the refresh token on each renewal, so only one tab may renew at a time.
+const exclusive = <T>(task: () => Promise<T>) => navigator.locks ? navigator.locks.request('notework:github-account', task) as Promise<T> : task();
+
+/** The login's token, renewed first when it has expired or `stale` (the token GitHub just refused) is still current. */
+export function accountToken(stale?: string) {
+  return exclusive(async () => {
+    const account = await readAccount();
+    if (!account) throw new GitHubLoginExpired();
+    const expired = account.expiresAt !== undefined && Date.now() > account.expiresAt - 60_000;
+    if (!expired && account.token !== stale) return account.token;
+    if (!account.refreshToken) { await storeAccount(undefined); throw new GitHubLoginExpired(); }
+    const reply = await loginRequest<TokenReply>('refresh', {
+      client_id: GITHUB_APP.clientId, grant_type: 'refresh_token', refresh_token: account.refreshToken
+    });
+    if (!reply.access_token) {
+      // An unusable refresh token means the login is over; a relay or network problem is not.
+      if (reply.error === 'bad_refresh_token' || reply.error === 'unauthorized') { await storeAccount(undefined); throw new GitHubLoginExpired(); }
+      throw new Error('GitHub could not renew the login. try again.');
+    }
+    await storeAccount(withExpiry(reply, account.login));
+    return reply.access_token;
+  });
 }
 
 /** Copy text from a click handler even when the text arrives later (Safari and WebKit allow this form). */
@@ -128,12 +166,12 @@ export async function finishDeviceLogin(code: DeviceCode, signal: AbortSignal): 
   const deadline = Date.now() + code.expires_in * 1000;
   while (Date.now() < deadline) {
     await wait(interval * 1000, signal);
-    const result = await loginRequest<{ access_token?: string; error?: string; interval?: number }>('token', {
+    const result = await loginRequest<TokenReply>('token', {
       client_id: GITHUB_APP.clientId, device_code: code.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code'
     });
     signal.throwIfAborted();
     if (result.access_token) {
-      const account = await saveAccount(result.access_token);
+      const account = await saveAccount(result);
       if (isNativeApp()) void focusApp().catch(() => {});
       return account;
     }
@@ -149,7 +187,21 @@ export async function finishDeviceLogin(code: DeviceCode, signal: AbortSignal): 
 export const savedAccount = () => readAccount().catch(() => undefined);
 export const forgetAccount = () => storeAccount(undefined);
 
-async function githubGet<T>(path: string, token: string): Promise<T> {
+async function githubGet<T>(path: string, token?: string): Promise<T> {
+  if (token) return githubRequest<T>(path, token);
+  const current = await accountToken();
+  try { return await githubRequest<T>(path, current); }
+  catch (error) {
+    if (!(error instanceof GitHubLoginExpired)) throw error;
+    // Renew once and retry. GitHub can revoke a token before its stated expiry.
+    return githubRequest<T>(path, await accountToken(current)).catch(async (again) => {
+      if (again instanceof GitHubLoginExpired) await storeAccount(undefined);
+      throw again;
+    });
+  }
+}
+
+async function githubRequest<T>(path: string, token: string): Promise<T> {
   let response: Response;
   try {
     response = await fetch('https://api.github.com' + path, {
@@ -158,22 +210,22 @@ async function githubGet<T>(path: string, token: string): Promise<T> {
       signal: AbortSignal.timeout(15000)
     });
   } catch { throw new Error('could not reach GitHub. check your connection and try again.'); }
-  if (response.status === 401) throw new Error('the GitHub login expired or was revoked. log in again.');
+  if (response.status === 401) throw new GitHubLoginExpired();
   if (!response.ok) throw new Error(`GitHub could not list your repositories (HTTP ${response.status}). try again.`);
   return await response.json() as T;
 }
 
 /** Repositories the person allowed the app to reach, across every account it is installed on. */
-export async function accessibleRepositories(token: string) {
+export async function accessibleRepositories() {
   const repositories: AccessibleRepository[] = [];
   type Installations = { installations: { id: number }[] };
   type Repositories = { total_count: number; repositories: { name: string; owner: { login: string }; default_branch: string;
     private: boolean; archived: boolean; permissions?: { push?: boolean } }[] };
   for (let page = 1; ; page++) {
-    const { installations } = await githubGet<Installations>(`/user/installations?per_page=100&page=${page}`, token);
+    const { installations } = await githubGet<Installations>(`/user/installations?per_page=100&page=${page}`);
     for (const { id } of installations) {
       for (let repoPage = 1; ; repoPage++) {
-        const result = await githubGet<Repositories>(`/user/installations/${id}/repositories?per_page=100&page=${repoPage}`, token);
+        const result = await githubGet<Repositories>(`/user/installations/${id}/repositories?per_page=100&page=${repoPage}`);
         for (const item of result.repositories) repositories.push({ owner: item.owner.login, repo: item.name, branch: item.default_branch,
           private: item.private, canPush: !item.archived && item.permissions?.push !== false });
         if (result.repositories.length < 100) break;

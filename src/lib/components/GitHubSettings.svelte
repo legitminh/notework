@@ -6,7 +6,7 @@
   import type { Source } from '../workspace';
   import { isNativeApp } from '../native-fs';
   import { accessibleRepositories, copyLater, finishDeviceLogin, forgetAccount, githubLoginUnavailable, installUrl, openDeviceLogin, savedAccount,
-    startDeviceLogin, startRedirectLogin, type AccessibleRepository, type DeviceCode, type GitHubAccount } from '../github/app';
+    startDeviceLogin, startRedirectLogin, APP_TOKEN, GitHubLoginExpired, type AccessibleRepository, type DeviceCode, type GitHubAccount } from '../github/app';
 
   let { sources, busy, error, onConnect, onLink, onUpdate, onDisconnect }: {
     sources: Source[]; busy: boolean; error: unknown;
@@ -38,8 +38,12 @@
   async function loadRepositories() {
     if (!account) return;
     working = true; loginError = undefined;
-    try { repositories = await accessibleRepositories(account.token); }
-    catch (cause) { loginError = cause; }
+    try { repositories = await accessibleRepositories(); }
+    catch (cause) {
+      loginError = cause;
+      // The saved login is gone; offer to log in again instead of a list that can't load.
+      if (cause instanceof GitHubLoginExpired) { account = undefined; repositories = undefined; chosen = []; }
+    }
     finally { working = false; }
   }
 
@@ -80,7 +84,8 @@
   async function link() {
     if (!account || !repositories || busy) return;
     const selection = repositories.filter((item) => chosen.includes(keyOf(item)));
-    if (await onLink(selection, account.token)) chosen = [];
+    // Linked repositories use the login's token, so a renewed login keeps them syncing.
+    if (await onLink(selection, APP_TOKEN)) chosen = [];
   }
 
   let repository = $state('');

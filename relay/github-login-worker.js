@@ -15,7 +15,7 @@
 
 const routes = {
   '/login/device/code': ['client_id'],
-  '/login/oauth/access_token': ['client_id', 'device_code', 'grant_type', 'code', 'code_verifier']
+  '/login/oauth/access_token': ['client_id', 'device_code', 'grant_type', 'code', 'code_verifier', 'refresh_token']
 };
 
 export default {
@@ -29,21 +29,26 @@ export default {
       'Access-Control-Max-Age': '86400',
       Vary: 'Origin'
     } : null;
-    if (!cors) return new Response('origin not allowed', { status: 403 });
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+    // The native app sends no Origin; it only renews tokens here. Browsers always send one.
+    if (!cors && origin) return new Response('origin not allowed', { status: 403 });
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors ?? {} });
 
     const path = new URL(request.url).pathname;
     const fields = routes[path];
-    if (request.method !== 'POST' || !fields) return new Response('not found', { status: 404, headers: cors });
+    if (request.method !== 'POST' || !fields) return new Response('not found', { status: 404, headers: cors ?? {} });
 
     const input = new URLSearchParams(await request.text());
-    if (input.get('client_id') !== env.CLIENT_ID) return new Response('unknown client', { status: 403, headers: cors });
+    if (input.get('client_id') !== env.CLIENT_ID) return new Response('unknown client', { status: 403, headers: cors ?? {} });
     const body = new URLSearchParams();
     for (const field of fields) if (input.has(field)) body.set(field, input.get(field));
     if (body.has('code')) {
-      if (!body.get('code_verifier')) return new Response('missing code_verifier', { status: 400, headers: cors });
+      if (!body.get('code_verifier')) return new Response('missing code_verifier', { status: 400, headers: cors ?? {} });
       if (env.CLIENT_SECRET) body.set('client_secret', env.CLIENT_SECRET);
-    }
+    } else if (body.get('grant_type') === 'refresh_token') {
+      // Expiring tokens (8 hours) are renewed with a refresh token, which also needs the secret.
+      if (!body.get('refresh_token')) return new Response('missing refresh_token', { status: 400, headers: cors ?? {} });
+      if (env.CLIENT_SECRET) body.set('client_secret', env.CLIENT_SECRET);
+    } else if (!origin) return new Response('not found', { status: 404 });
 
     const reply = await fetch('https://github.com' + path, {
       method: 'POST', redirect: 'manual',
@@ -52,7 +57,7 @@ export default {
     });
     return new Response(await reply.text(), {
       status: reply.status,
-      headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+      headers: { ...(cors ?? {}), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
     });
   }
 };
