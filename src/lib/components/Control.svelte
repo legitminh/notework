@@ -3,7 +3,7 @@
   import { Button, ButtonPositional, StaticButton, type Shortcut } from '@legitminh/keyflow';
   import { shortcutScope } from '../shortcut-scope.svelte';
 
-  let { children, onclick, disabled = false, keys, registered = true, class: className = '', 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed }: {
+  let { children, onclick, disabled = false, keys, registered = true, class: className = '', 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed, title }: {
     children?: Snippet;
     onclick: () => void;
     disabled?: boolean;
@@ -13,6 +13,8 @@
     'aria-label'?: string;
     'aria-keyshortcuts'?: string;
     'aria-pressed'?: boolean;
+    /** Hover tooltip; icon-only controls default it to their aria-label. */
+    title?: string;
   } = $props();
   let host = $state<HTMLSpanElement>();
   const available = $derived.by(() => {
@@ -25,8 +27,8 @@
   // the actual button while Keyflow handles disabled state and registration.
   $effect(() => {
     const element = host;
-    const attributes = { 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed };
-    void available; void disabled; void keys; void registered;
+    const attributes = { 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed, title };
+    void available; void disabled; void keys; void registered; void title;
     let active = true;
     let observer: MutationObserver | undefined;
     void tick().then(() => {
@@ -39,8 +41,10 @@
         content.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
         const name = ariaLabel ?? content.textContent?.trim();
         if (name) button.setAttribute('aria-label', name);
+        const tooltip = title ?? (ariaLabel && !content.textContent?.trim() ? ariaLabel : undefined);
+        if (tooltip) button.setAttribute('title', tooltip); else button.removeAttribute('title');
         for (const [name, value] of Object.entries(attributes)) {
-          if (name === 'aria-label') continue;
+          if (name === 'aria-label' || name === 'title') continue;
           if (value === undefined) button.removeAttribute(name);
           else button.setAttribute(name, String(value));
         }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { SubKeyframe, HorizontalSlider, NumberBox, active_input_frame, get_input_frame, type SubKeyframeController } from '@legitminh/keyflow';
+  import ToolIcon from './ToolIcon.svelte';
   import Control from './Control.svelte';
   import ColorPalette from './ColorPalette.svelte';
   import { readDrawingColors, saveDrawingColor, saveDrawingOpacity, saveDrawingPalette, saveRecentColors, pushRecentColor } from '../drawing-colors';
@@ -553,17 +554,17 @@
   <div class="editor-controls drawing-controls drawing-tools" role="group" aria-label="drawing toolbar" tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === canvas}>
     {#if onExit}<Control registered={false} onclick={exit} disabled={saving || publishing}>exit</Control>{/if}
-    <Control onclick={() => chooseTool('brush')} aria-pressed={tool === 'brush'}><span class="tool-color" class:ink={!penColor} style:--pen={penColor} style:opacity={penOpacity / 100} aria-hidden="true"></span>brush<span class="shortcut-hint" aria-hidden="true">Command+B</span></Control>
-    <Control onclick={() => chooseTool('eraser')} aria-pressed={tool === 'eraser'}>eraser</Control>
-    <Control onclick={() => chooseTool('lasso')} aria-pressed={tool === 'lasso'}>lasso</Control>
+    <Control onclick={() => chooseTool('brush')} aria-pressed={tool === 'brush'} aria-label="brush"><span class="tool-color" class:ink={!penColor} style:--pen={penColor} style:opacity={penOpacity / 100} aria-hidden="true"></span><ToolIcon name="brush" /><span class="shortcut-hint" aria-hidden="true">Command+B</span></Control>
+    <Control onclick={() => chooseTool('eraser')} aria-pressed={tool === 'eraser'} aria-label="eraser"><ToolIcon name="eraser" /></Control>
+    <Control onclick={() => chooseTool('lasso')} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     {#if selection?.indices.size && !tracing}
       <Control onclick={clearSelection} disabled={saving || publishing || !!gesture} aria-label="clear selected strokes">clear</Control>
       <Control onclick={deselect} disabled={!!gesture}>deselect</Control>
     {/if}
-    <Control onclick={undo} disabled={!undoStack.length || saving || publishing}>undo<span class="shortcut-hint" aria-hidden="true">Command+Z</span></Control>
-    <Control onclick={redo} disabled={!redoStack.length || saving || publishing}>redo<span class="shortcut-hint" aria-hidden="true">Command+Shift+Z</span></Control>
+    <Control onclick={undo} disabled={!undoStack.length || saving || publishing} aria-label="undo"><ToolIcon name="undo" /><span class="shortcut-hint" aria-hidden="true">Command+Z</span></Control>
+    <Control onclick={redo} disabled={!redoStack.length || saving || publishing} aria-label="redo"><ToolIcon name="redo" /><span class="shortcut-hint" aria-hidden="true">Command+Shift+Z</span></Control>
     {#if onDelete}<Control onclick={() => { cancelGesture(); void onDelete?.(); }} disabled={saving || publishing}>delete drawing</Control>{/if}
-    {#if onExport}<Control onclick={() => onExport?.(strokes)} disabled={saving || publishing || !!gesture}>export</Control>{/if}
+    {#if onExport}<Control onclick={() => onExport?.(strokes)} disabled={saving || publishing || !!gesture} aria-label="export"><ToolIcon name="export" /></Control>{/if}
   </div>
   <!-- The same settings panels as visual documents: size and opacity streams, color wheel and palette. -->
   <SubKeyframe label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false}

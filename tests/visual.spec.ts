@@ -43,7 +43,19 @@ test('visual documents are page folders whose layers are separate assets, and re
   await page.keyboard.type('#e03131'); await page.keyboard.press('Enter');
   await button(page, 'Basic-1').click();
   await expect(button(page, 'Basic-1')).toHaveAttribute('aria-pressed', 'true');
+  // The chosen brush type is filled and named, so the current one is clear while picking.
+  await expect(page.locator('.current-brush').first()).toHaveText('Basic-1');
+  const fill = (name: string) => button(page, name).evaluate((node) => getComputedStyle(node).backgroundColor);
+  const other = await page.locator('.drawing-menu button[aria-pressed="false"]').first().evaluate((node) => getComputedStyle(node).backgroundColor);
+  expect(await fill('Basic-1')).not.toBe(other);
   await page.keyboard.press('Escape');
+  // Toolbar tools are compact icons with names and tooltips; the editor menu is a cogwheel.
+  const toolbar = page.getByRole('group', { name: 'drawing toolbar' });
+  for (const [name, icon] of [['editor', 'settings'], ['brush', 'brush'], ['eraser', 'eraser'], ['lasso', 'lasso'], ['transform', 'transform'], ['undo', 'undo'], ['redo', 'redo'], ['layer', 'layer'], ['export', 'export']]) {
+    const tool = toolbar.getByRole('button', { name, exact: true });
+    await expect(tool.locator(`svg[data-icon="${icon}"]`)).toBeVisible();
+    await expect(tool).toHaveAttribute('title', /./);
+  }
   await button(page, 'exit').click();
   await button(page, '..').click();
   // Every layer is its own file in the folder, next to the plaintext main file.

@@ -5,6 +5,7 @@
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
     type VisualEditor, type Brush, type Rect, type Quad } from 'visual.editor';
   import Control from './Control.svelte';
+  import ToolIcon from './ToolIcon.svelte';
   import ColorPalette from './ColorPalette.svelte';
   import ChoiceMenu from './ChoiceMenu.svelte';
   import StorageNotice from './StorageNotice.svelte';
@@ -505,7 +506,7 @@
       <HorizontalSlider bind:value={eraserSize} min={1} max={500} step={1} speed={60} label="eraser size" />
     {/if}
     <span class="stream-break" aria-hidden="true"></span>
-    <span class="stream-label">{kind === 'brush' ? 'brush type' : 'eraser type'}</span>
+    <span class="stream-label">{kind === 'brush' ? 'brush type' : 'eraser type'}: <strong class="current-brush">{shortName(brush)}</strong></span>
     {#each brushes.filter(({ brush: item }) => kind === 'eraser' ? item.eraser : !item.eraser).sort((a, b) => Number(palette.includes(b.reference)) - Number(palette.includes(a.reference)) || a.brush.name.localeCompare(b.brush.name, undefined, { numeric: true })) as item (item.reference)}
       <Control onclick={() => chooseBrush(kind, item.reference)} aria-pressed={item.reference === reference}>{shortName(item.brush)}</Control>
     {/each}
@@ -536,12 +537,12 @@
   <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label="drawing toolbar" tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === viewport}>
     <span class="visual-title" class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
-    <Control onclick={() => { usingTools = true; void editorMenu?.enter(); }}>editor</Control>
+    <Control onclick={() => { usingTools = true; void editorMenu?.enter(); }} aria-label="editor" title="editor settings"><ToolIcon name="settings" /></Control>
     {#if onExit}<Control registered={false} onclick={() => { void save(true); }} disabled={saving || publishing}>exit</Control>{/if}
-    <Control onclick={() => { void chooseTool('brush'); }} aria-pressed={tool === 'brush'}>brush</Control>
-    <Control onclick={() => { void chooseTool('eraser'); }} aria-pressed={tool === 'eraser'}>eraser</Control>
-    <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'}>lasso</Control>
-    <Control onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'}>transform</Control>
+    <Control onclick={() => { void chooseTool('brush'); }} aria-pressed={tool === 'brush'} aria-label="brush" title={`brush · ${shortName(currentBrush)}`}><ToolIcon name="brush" /></Control>
+    <Control onclick={() => { void chooseTool('eraser'); }} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
+    <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
+    <Control onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
     {#if transformTool}
       <span class="transform-slider"><span class="menu-label">rotate {rotation}°</span><HorizontalSlider bind:value={rotation} min={-180} max={180} step={1} speed={90} label="rotate" /></span>
       <span class="transform-slider" role="presentation" onpointerup={settleScale} onkeyup={settleScale} onpointercancel={settleScale}>
@@ -557,9 +558,10 @@
       <Control onclick={() => outsidePrompt?.resolve(false)}>crop to canvas</Control>
       <Control onclick={() => outsidePrompt?.resolve(undefined)}>keep transforming</Control>
     {/if}
-    <Control onclick={undo} disabled={!canUndo || saving || publishing}>undo</Control><Control onclick={redo} disabled={!canRedo || saving || publishing}>redo</Control>
-    {#if layered}<Control onclick={() => { usingTools = true; void layerMenu?.enter(); }}>layer</Control>{/if}
-    {#if onExport}<Control onclick={() => onExport?.()} disabled={saving || publishing}>export</Control>{/if}
+    <Control onclick={undo} disabled={!canUndo || saving || publishing} aria-label="undo" title="undo (Ctrl+Z)"><ToolIcon name="undo" /></Control>
+    <Control onclick={redo} disabled={!canRedo || saving || publishing} aria-label="redo" title="redo (Ctrl+Shift+Z)"><ToolIcon name="redo" /></Control>
+    {#if layered}<Control onclick={() => { usingTools = true; void layerMenu?.enter(); }} aria-label="layer" title={layerTitle ? `layers · ${layerTitle}` : 'layers'}><ToolIcon name="layer" /></Control>{/if}
+    {#if onExport}<Control onclick={() => onExport?.()} disabled={saving || publishing} aria-label="export"><ToolIcon name="export" /></Control>{/if}
     <span class="visually-hidden" role="status">{statusText}{notice ? ` · ${notice}` : ''}</span>
   </div>
 
