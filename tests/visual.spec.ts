@@ -36,7 +36,7 @@ test('visual documents are page folders whose layers are separate assets, and re
   expect(await canvas.evaluate((node) => (node as Hooked).visualEditor.layers.map((layer) => layer.entry.kind))).toEqual(['raster', 'vector']);
   // Brush settings: select Brush again to open size, color wheel and brush types.
   await button(page, 'brush').click();
-  await expect(page.getByRole('slider', { name: /^Color wheel/ })).toBeVisible();
+  await expect(page.getByRole('slider', { name: /^color wheel/ })).toBeVisible();
   // Keyflow single-line textbox: open it, type, Enter commits.
   await button(page, 'hex color').click();
   await page.getByRole('textbox', { name: 'hex color', exact: true }).press('ControlOrMeta+a');
