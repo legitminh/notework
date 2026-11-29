@@ -253,3 +253,13 @@ test('brush configuration stays open while autosave runs, and the colour channel
   await expect.poll(dirty, { timeout: 20_000 }).toBe(false);
   await expect(button(page, 'pressure → size')).toBeVisible();
 });
+
+test('exit is a keyboard-routed toolbar button like the other tools', async ({ page }) => {
+  await createVisual(page, 'routes');
+  await openMain(page, 'routes');
+  const exit = page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'exit', exact: true });
+  const route = (await exit.locator('.pending_route').textContent())!.trim();
+  expect(route).not.toBe('');
+  await page.keyboard.type(route);
+  await expect(page.getByRole('img', { name: 'drawing canvas for routes.visual' })).toHaveCount(0);
+});

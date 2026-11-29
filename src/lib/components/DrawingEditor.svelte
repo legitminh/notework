@@ -553,7 +553,7 @@
 <div class="drawing-bar">
   <div class="editor-controls drawing-controls drawing-tools" role="group" aria-label="drawing toolbar" tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === canvas}>
-    {#if onExit}<Control registered={false} onclick={exit} disabled={saving || publishing}>exit</Control>{/if}
+    {#if onExit}<Control onclick={exit} disabled={saving || publishing}>exit</Control>{/if}
     <Control onclick={() => chooseTool('brush')} aria-pressed={tool === 'brush'} aria-label="brush"><span class="tool-color" class:ink={!penColor} style:--pen={penColor} style:opacity={penOpacity / 100} aria-hidden="true"></span><ToolIcon name="brush" /><span class="shortcut-hint" aria-hidden="true">Command+B</span></Control>
     <Control onclick={() => chooseTool('eraser')} aria-pressed={tool === 'eraser'} aria-label="eraser"><ToolIcon name="eraser" /></Control>
     <Control onclick={() => chooseTool('lasso')} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>

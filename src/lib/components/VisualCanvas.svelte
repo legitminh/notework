@@ -544,7 +544,7 @@
     use:preserveContentFocus={() => !usingTools && document.activeElement === viewport}>
     <span class="visual-title" class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
     <Control onclick={() => { usingTools = true; void editorMenu?.enter(); }} aria-label="editor" title="editor settings"><ToolIcon name="settings" /></Control>
-    {#if onExit}<Control registered={false} onclick={() => { void save(true); }} disabled={saving || publishing}>exit</Control>{/if}
+    {#if onExit}<Control onclick={() => { void save(true); }} disabled={saving || publishing}>exit</Control>{/if}
     <Control glide onclick={() => { void chooseTool('brush'); }} aria-pressed={tool === 'brush'} aria-label="brush" title={`brush · ${shortName(currentBrush)}`}><ToolIcon name="brush" /></Control>
     <Control glide onclick={() => { void chooseTool('eraser'); }} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
