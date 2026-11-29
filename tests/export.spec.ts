@@ -79,6 +79,9 @@ test('PDF export includes the whole unsaved draft, styled links, and vector SVG 
   await tools(page).getByRole('button', { name: 'draw…', exact: true }).click();
   await page.getByRole('dialog', { name: 'choose drawing format' }).getByRole('button', { name: 'SVG', exact: true }).click();
   await page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
+  // Exiting leaves the cursor at the end of the page command; move below it to show the preview.
+  await expect(page.getByRole('textbox', { name: /^edit / })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await page.keyboard.insertText('below');
   const preview = page.getByRole('button', { name: /^edit drawing drawing-/ });
   const name = (await preview.getAttribute('aria-label'))!.slice('edit drawing '.length);
@@ -259,6 +262,9 @@ test('inline export uses the current unsaved drawing and leaves its source draft
   await tools(page).getByRole('button', { name: 'draw…', exact: true }).click();
   await page.getByRole('dialog', { name: 'choose drawing format' }).getByRole('button', { name: 'SVG', exact: true }).click();
   await page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
+  // Exiting leaves the cursor at the end of the page command; move below it to show the preview.
+  await expect(page.getByRole('textbox', { name: /^edit / })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   await page.keyboard.insertText('below');
   await page.getByRole('button', { name: /^edit drawing drawing-/ }).click();
   const canvas = page.getByRole('img', { name: /^drawing canvas for drawing-/ });

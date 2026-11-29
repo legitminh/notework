@@ -80,8 +80,11 @@ for (const kind of ['file', 'folder']) {
   test(`configure ${kind} uses a Keyflow frame and preserves rename validation`, async ({ page }) => {
     await create(page, kind === 'file' ? 'menu.txt' : 'menu-folder', kind === 'file' ? 'text file' : 'folder');
     const config = button(page, `configure ${kind}`);
-    await config.focus(); await config.press('Enter');
-    await expect(button(page, `close configure ${kind}`)).toBeFocused();
+    // The new item's view can still re-render right after creation, so retry opening until the frame takes focus.
+    await expect(async () => {
+      if (!await button(page, `close configure ${kind}`).count()) { await config.focus(); await config.press('Enter'); }
+      await expect(button(page, `close configure ${kind}`)).toBeFocused({ timeout: 1000 });
+    }).toPass();
     await page.keyboard.press('ArrowDown');
     if (kind === 'folder') {
       await expect(button(page, 'refresh folder')).toBeFocused();

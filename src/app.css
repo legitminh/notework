@@ -199,7 +199,9 @@ html.editor-locked, html.editor-locked body { overflow: hidden; overscroll-behav
 .menu-label { margin: 0; }
 /* Menus cover the toolbar edge to edge, fill each row before wrapping, and grow down as far as there is room.
    Height is left to Keyflow, which extends the panel down to the usable viewport and only then scrolls. */
-.drawing-bar .drawing-menu { position: absolute; top: 0; left: 0; right: 0; z-index: 10; }
+/* Doubled class: Keyflow's scoped `.keyflow-subkeyframe { position: relative }` has equal specificity
+   and can load later, which would put the hidden menus in the toolbar's flow and make it two rows tall. */
+.drawing-bar .drawing-menu.drawing-menu { position: absolute; top: 0; left: 0; right: 0; z-index: 10; }
 .drawing-bar .drawing-menu .subkeyframe-panel { width: 100%; box-sizing: border-box; overflow: auto;
   background: var(--background); border-bottom: 1px solid var(--tertiary); }
 /* Horizontal component stream: inline items wrap like text; a break item forces a new line. */

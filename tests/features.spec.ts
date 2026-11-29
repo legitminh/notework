@@ -122,19 +122,20 @@ test('mod-4 uses spare space without narrowing editors and alternates gray with 
   expect(wide.left).toBe(0);
   expect([wide.borderLeft, wide.borderRight, wide.contentBorder, wide.linePadding]).toEqual(['0px', '0px', '0px', '0px']);
   await page.setViewportSize({ width: 390, height: 844 });
+  // The editor resizes after the viewport does; wait for the new layout before measuring.
+  await expect.poll(async () => (await geometry()).width).toBe(390);
   const narrow = await geometry();
-  expect(narrow.width).toBe(390);
   await textTools(page).getByRole('button', { name: 'exit', exact: true }).click();
   await home(page); await action(page, 'app settings').click(); await action(page, 'text editor').click();
   await action(page, 'line index mod 4: off').click();
   await action(page, 'close app settings').click();
   await action(page, 'lines.txt').click(); await action(page, 'open').click();
   await expect(page.locator('.line-mod-0')).toHaveCount(2);
-  expect(await geometry()).toEqual(narrow);
+  await expect.poll(geometry).toEqual(narrow);
   await expect.poll(() => page.locator('.line-index').first().evaluate(line =>
     [getComputedStyle(line, '::before').width, getComputedStyle(line, '::after').width])).toEqual(['0px', '0px']);
   await page.setViewportSize({ width: 1800, height: 900 });
-  expect(await geometry()).toEqual(wide);
+  await expect.poll(geometry).toEqual(wide);
   await expect.poll(() => page.locator('.line-index').first().evaluate(line =>
     parseFloat(getComputedStyle(line, '::after').width))).toBeCloseTo(1800 - wide.width, 0);
   for (const colorScheme of ['light', 'dark'] as const) {
@@ -199,6 +200,9 @@ test('the drawing format choice offers only SVG and visual documents, and insert
   await dialog.getByRole('button', { name: 'visual document', exact: true }).click();
   await sizeCanvas(page);
   await stroke(page); await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+  // Exiting leaves the cursor at the end of the page command; move below it to show the preview.
+  await expect(page.getByRole('textbox', { name: /^edit / })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   const text = page.getByRole('textbox', { name: 'edit images.txt' });
   await expect(page.getByRole('button', { name: /^edit drawing visual-[0-9a-f]{8}\/visual-[0-9a-f]{8}\.visual$/ })).toBeVisible();
   await text.press('Control+s'); await textTools(page).getByRole('button', { name: 'exit', exact: true }).click();
@@ -256,6 +260,9 @@ test('imported image pixels survive drawing, and image links export and rename c
   await expect(canvas).toBeVisible();
   const name = (await canvas.getAttribute('aria-label'))!.slice('drawing canvas for '.length);
   await stroke(page); await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+  // Exiting leaves the cursor at the end of the page command; move below it to show the preview.
+  await expect(page.getByRole('textbox', { name: /^edit / })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
   const preview = page.getByRole('button', { name: `edit drawing ${name}` });
   await expect(preview.locator('image')).toHaveAttribute('href', /^data:image\/png/);
   await textTools(page).getByRole('button', { name: 'export', exact: true }).click();
@@ -500,7 +507,7 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await stroke(page);
   await expect(strokes.first()).toHaveAttribute('stroke', 'currentColor');
   await tools.getByRole('button', { name: 'brush', exact: true }).click();
-  await expect(page.getByRole('slider', { name: /^Color wheel/ })).toBeVisible();
+  await expect(page.getByRole('slider', { name: /^color wheel/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'use ink color (follows theme)', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'use color #c92a2a', exact: true }).click();
   await expect(page.getByRole('button', { name: 'use color #c92a2a', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -521,6 +528,8 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await page.keyboard.press('Escape');
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   // Saved as standard SVG paint, so the preview and reopened editor keep it.
+  // Exiting saves in the background; wait for the file to hold both strokes.
+  await expect.poll(async () => new TextDecoder().decode(new Uint8Array((await bytes(page, 'colors.svg')) ?? []))).toMatch(/stroke="#0ca678"/);
   const saved = new TextDecoder().decode(new Uint8Array((await bytes(page, 'colors.svg'))!));
   expect(saved).toMatch(/<polyline points="[^"]+" stroke-width="3"\/>/);
   expect(saved).toMatch(/stroke="#0ca678"/);
@@ -556,10 +565,12 @@ test('SVG lasso works like visual documents: Clear, Deselect, Delete key, and La
   await expect(canvas.locator('.lasso-frame')).toHaveCount(0);
   await expect(tools.getByRole('button', { name: 'deselect', exact: true })).toHaveCount(0);
   await lasso(240);
-  await canvas.focus();
-  await page.keyboard.press('delete');
-  await expect(strokes).toHaveCount(1);
+  // The selection outline is drawn with marching dashes while strokes are selected.
   await expect(canvas.locator('.lasso-dashes').first()).toHaveCSS('stroke', 'rgb(17, 17, 17)');
+  await canvas.focus();
+  await page.keyboard.press('Delete');
+  await expect(strokes).toHaveCount(1);
+  await expect(canvas.locator('.lasso-dashes')).toHaveCount(0);
   await tools.getByRole('button', { name: 'lasso', exact: true }).click();
   await expect(tools.getByRole('button', { name: 'lasso', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await expect(tools.getByRole('button', { name: 'brush', exact: true })).toHaveAttribute('aria-pressed', 'true');
