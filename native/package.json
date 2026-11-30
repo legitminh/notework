@@ -1,6 +1,6 @@
 {
   "name": "notework-native",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Native macOS, Windows, Linux and iOS app (Tauri v2) around the Notework web build.",
   "homepage": "https://github.com/legitminh/notework",
