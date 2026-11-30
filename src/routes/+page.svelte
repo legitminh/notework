@@ -52,6 +52,7 @@
   import { canDeleteResource, deleteResource } from '../lib/delete-resource';
   import { HiddenResource } from '../lib/text-resource';
   import { supportsFilesystem, explainError, isMissing, type LocalSelection } from '../lib/filesystem';
+  import { FontLibrary, FONT_FILE_TYPES } from '../lib/fonts.svelte';
 
   let workspace = $state.raw(new Workspace());
   let current = $state.raw<StateNode | null>(null);
@@ -143,6 +144,33 @@
     document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
     document.documentElement.style.setProperty('--pretty-lightness', dark ? '75%' : '25%');
   });
+  const fonts = new FontLibrary();
+  let fontInput = $state<HTMLInputElement>();
+  let fontMessage = $state('');
+  // Font changes apply at once: the app font drives Keyflow's and Notework's type,
+  // the editor font drives text editors and previews.
+  $effect(() => {
+    const root = document.documentElement.style;
+    const app = fonts.stack(fonts.choices.app);
+    root.setProperty('--font-mono', app);
+    root.setProperty('--font-sans', app);
+    root.setProperty('--notework-editor-font', fonts.stack(fonts.choices.editor));
+  });
+  async function uploadFonts(input: HTMLInputElement) {
+    const files = [...(input.files ?? [])];
+    input.value = '';
+    if (!files.length) return;
+    fontMessage = 'adding fonts…';
+    const { added, failed } = await fonts.upload(files);
+    fontMessage = [
+      added.length ? `added ${added.length} font${added.length === 1 ? '' : 's'}.` : '',
+      failed.length ? `could not read ${failed.join(', ')} as a font.` : '',
+    ].filter(Boolean).join(' ');
+  }
+  async function deleteFont(font: { id: string; name: string }) {
+    try { await fonts.remove(font.id); fontMessage = `deleted ${font.name}.`; }
+    catch (error) { fontMessage = `could not delete ${font.name}. ${error instanceof Error ? error.message : String(error)}`; }
+  }
   let prettyFontSize = $state(true);
   let prettyMargin = $state(true);
   let vimMode = $state(false);
@@ -171,9 +199,9 @@
   type SettingsSection = 'sources' | 'appearance' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export';
   const settingsSections: { id: SettingsSection; label: string; description: string }[] = [
     { id: 'sources', label: 'link resource', description: 'link a folder or file from this computer or a GitHub repository, choose what home shows, and manage linked resources.' },
-    { id: 'appearance', label: 'appearance', description: 'color theme and type size.' },
+    { id: 'appearance', label: 'appearance', description: 'color theme, type size, and fonts.' },
     { id: 'keyboard', label: 'keyboard', description: 'key labels, shortcut keys, and the virtual keyboard.' },
-    { id: 'text-editor', label: 'text editor', description: 'line display, Vim mode, wrapping, and pretty display.' },
+    { id: 'text-editor', label: 'text editor', description: 'font, line display, Vim mode, wrapping, and pretty display.' },
     { id: 'image-editor', label: 'image editor', description: 'drawing input.' },
     { id: 'saving', label: 'saving and sync', description: 'autosave timing and GitHub update checks.' },
     { id: 'export', label: 'export', description: 'PDF export margins.' },
@@ -275,6 +303,7 @@
       shortcutAlphabet = localStorage.getItem('notework:shortcut-alphabet') === 'letters' ? 'letters' : 'alphanumeric';
       set_available_keys(shortcutAlphabet === 'letters' ? key_presets.letters : key_presets.alphanumeric);
     } catch { /* Defaults work without preference storage. */ }
+    void fonts.load();
     githubPollSeconds = readGitHubPollSeconds();
     autosaveSeconds = readAutosaveSeconds();
     pdfMargins = readPdfMargins();
@@ -1239,6 +1268,9 @@
           onchange={(value) => chooseTheme(value as ThemeChoice)} />
         <Action label="smaller type" onSelect={() => min_box.set(Math.max(24, min_box.value - 4))} />
         <Action label="larger type" onSelect={() => min_box.set(Math.min(72, min_box.value + 4))} />
+        <ChoiceMenu label="app font" value={fonts.choices.app} choices={fonts.menu('app')}
+          onchange={(value) => fonts.choose('app', value)} />
+        {@render fontLibrary()}
       {:else if settingsSection === 'keyboard'}
         <Action label={`key labels: ${keypath_visibility.visible ? 'shown' : 'hidden'}`} onSelect={() => keypath_visibility.toggle()} />
         <p class="muted">shown by default on computers and hidden on phones and tablets. key colors stay, and shortcuts keep working while labels are hidden.</p>
@@ -1261,6 +1293,9 @@
         <p class="muted">off by default. when enabled, use the selected Keyflow keyboard instead of the system text keyboard. flick alpha supports directional gestures during text editing.</p>
         <p class="muted">use the colored key labels (when shown) or click a button. Tab and Enter also work. scrolling is native.</p>
       {:else if settingsSection === 'text-editor'}
+        <ChoiceMenu label="text editor font" value={fonts.choices.editor} choices={fonts.menu('editor')}
+          onchange={(value) => fonts.choose('editor', value)} />
+        {@render fontLibrary()}
         <Action label={`line numbers: ${showLineNumbers ? 'on' : 'off'}`} onSelect={() => {
           showLineNumbers = !showLineNumbers; saveAppearancePreference('notework:line-numbers', showLineNumbers);
         }} />
@@ -1326,6 +1361,29 @@
         <Action label={section.label} onSelect={() => { void showSettings(section.id); }} />
       {/each}
     </section>
+  {/if}
+{/snippet}
+{#snippet fontLibrary()}
+  <h2>fonts</h2>
+  <p class="muted">default: Noto Sans Mono. choose any font installed on this computer, or upload a font file (TTF, OTF, WOFF or WOFF2). uploaded fonts stay on this device.</p>
+  <input class="visually-hidden" type="file" accept={FONT_FILE_TYPES} multiple tabindex="-1" aria-hidden="true"
+    bind:this={fontInput} onchange={(event) => { void uploadFonts(event.currentTarget); }} />
+  <Action label="upload font" onSelect={() => fontInput?.click()} />
+  {#if fonts.system === undefined && fonts.canListSystem && !isNativeApp()}
+    <Action label="list installed fonts" onSelect={() => { void fonts.listSystem(); }} />
+  {:else if fonts.system}
+    <p class="muted">{fonts.system.length} installed font{fonts.system.length === 1 ? '' : 's'} listed.</p>
+  {:else if !fonts.canListSystem}
+    <p class="muted">this browser cannot list installed fonts. use Chrome or the Notework app, or upload a font file.</p>
+  {/if}
+  {#if fonts.systemStatus}<p class="muted" role="status">{fonts.systemStatus}</p>{/if}
+  {#if fontMessage}<p class="muted" role="status">{fontMessage}</p>{/if}
+  {#if fonts.uploaded.length}
+    <h2>uploaded fonts</h2>
+    {#each fonts.uploaded as font (font.id)}
+      <div class="config-row" data-uploaded-font={font.name}><span style={`font-family: ${fonts.stack(`uploaded:${font.id}`)}`}>{font.name}</span>
+        <Control class="small-button" onclick={() => { void deleteFont(font); }} aria-label={`delete ${font.name}`}>delete</Control></div>
+    {/each}
   {/if}
 {/snippet}
 {#snippet githubContents()}

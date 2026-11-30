@@ -1,5 +1,7 @@
 :root {
-  --font-geist-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  /* Noto Sans Mono is the default app font; app settings can change it (see fonts.svelte.ts). */
+  --font-geist-mono: 'Noto Sans Mono Variable', 'Noto Sans Mono', monospace;
+  --font-geist-sans: var(--font-geist-mono);
   --min-box: 40px;
   /* Editor tools (page toolbars, inline drawing toolbars and in-canvas tool buttons) all size their text
      from the min-box setting, the single source of truth for type. A bordered tool button is one min-box. */

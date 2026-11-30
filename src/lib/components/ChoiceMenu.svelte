@@ -4,7 +4,7 @@
   let { label, value, choices, disabled = false, glide = false, onchange }: {
     label: string;
     value: string;
-    choices: readonly { id: string; label: string }[];
+    choices: readonly { id: string; label: string; style?: string }[];
     disabled?: boolean;
     /** Keyflow menu glide: a held press opens the list by gliding onto it, and releasing on a choice picks it and closes the menu. */
     glide?: boolean;
@@ -26,7 +26,7 @@
   <Menu label={`${label}: ${selected}`} {disabled} {glide}
     items={choices.map((choice) => ({ id: choice.id, label: choice.label, on_select: () => { void choose(choice.id); }, terminal: glide }))}>
     {#snippet itemDisplay(item)}
-      <span data-choice-option={item.id} data-selected={String(item.id === value)}>{item.label}</span>
+      <span data-choice-option={item.id} data-selected={String(item.id === value)} style={choices.find((choice) => choice.id === item.id)?.style}>{item.label}</span>
       {#if item.id === value}<span aria-hidden="true"> ✓</span>{/if}
     {/snippet}
   </Menu>

@@ -7,6 +7,7 @@
 //! own documents folder. Files dropped onto the window from the system file manager
 //! are reported to the page, which copies them into the folder they were dropped on.
 //! On macOS, `updater` keeps the app on the latest build of `main`.
+mod fonts;
 mod fs;
 mod github;
 mod updater;
@@ -312,6 +313,7 @@ pub fn run() {
             github::github_login,
             github::github_open,
             github::app_focus,
+            fonts::system_fonts,
             updater::update_status,
             updater::update_restart,
         ])

@@ -35,6 +35,8 @@ export interface NativeEntry { name: string; path: string; kind: 'file' | 'direc
 interface NativeStat { kind: 'file' | 'directory'; size: number; modified: number }
 
 export const nativePlaces = () => call<NativePlace[]>('fs_places');
+/** Family names of the fonts installed on this computer. */
+export const nativeSystemFonts = () => call<string[]>('system_fonts');
 
 let documents: Promise<NativeDirectory> | undefined;
 /** Native storage: the app's own documents folder, where new resources at home live. */

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import '@legitminh/keyflow/styles.css';
+  import '@fontsource-variable/noto-sans-mono';
   import '../app.css';
   let { children }: { children: Snippet } = $props();
 
