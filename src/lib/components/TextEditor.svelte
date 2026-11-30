@@ -791,8 +791,8 @@
             }),
             EditorView.theme({
               '&': { color: 'var(--primary)', backgroundColor: 'var(--background)', fontSize: 'clamp(12px, calc(var(--min-box) * .4), 28px)' },
-              '.cm-content': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', caretColor: 'var(--primary)', padding: '10px 0' },
-              '.cm-scroller': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', lineHeight: '1.6', overflow: 'auto', minHeight: '320px' },
+              '.cm-content': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', fontFeatureSettings: 'var(--notework-editor-features)', caretColor: 'var(--primary)', padding: '10px 0' },
+              '.cm-scroller': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', fontFeatureSettings: 'var(--notework-editor-features)', lineHeight: '1.6', overflow: 'auto', minHeight: '320px' },
               '.cm-gutters': { backgroundColor: 'var(--background)', color: 'var(--tertiary)', borderColor: 'var(--tertiary)' },
               '.cm-activeLine': { backgroundColor: 'rgba(128,128,128,.08)' },
               // Mix the selection from the theme colours so text stays readable in dark mode;

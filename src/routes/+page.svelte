@@ -155,6 +155,8 @@
     root.setProperty('--font-mono', app);
     root.setProperty('--font-sans', app);
     root.setProperty('--notework-editor-font', fonts.stack(fonts.choices.editor));
+    root.setProperty('--notework-app-features', fonts.features(fonts.choices.app));
+    root.setProperty('--notework-editor-features', fonts.features(fonts.choices.editor));
   });
   async function uploadFonts(input: HTMLInputElement) {
     const files = [...(input.files ?? [])];

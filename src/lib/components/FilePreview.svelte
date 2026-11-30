@@ -131,8 +131,8 @@
               showLineNumbers ? lineNumbers() : [], wrapLines ? EditorView.lineWrapping : [],
               EditorView.theme({
                 '&': { color: 'var(--primary)', backgroundColor: 'var(--background)', fontSize: 'clamp(12px, calc(var(--min-box) * .4), 28px)' },
-                '.cm-content': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', padding: '10px 0' },
-                '.cm-scroller': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', lineHeight: '1.6', overflow: 'hidden' },
+                '.cm-content': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', fontFeatureSettings: 'var(--notework-editor-features)', padding: '10px 0' },
+                '.cm-scroller': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', fontFeatureSettings: 'var(--notework-editor-features)', lineHeight: '1.6', overflow: 'hidden' },
                 '.cm-gutters': { backgroundColor: 'var(--background)', color: 'var(--tertiary)', borderColor: 'var(--tertiary)' }
               })]
           }) });

@@ -142,6 +142,11 @@ export class FontLibrary {
     return DEFAULT_STACK;
   }
 
+  /** OpenType features for a choice: the default font uses the slashed zero, as in code. */
+  features(choice: FontChoice): string {
+    return this.stack(choice) === DEFAULT_STACK ? '"zero"' : 'normal';
+  }
+
   /** Menu choices: the default, uploaded fonts, then installed fonts. The current choice stays listed. */
   menu(target: FontTarget): { id: FontChoice; label: string; style: string }[] {
     const items = [

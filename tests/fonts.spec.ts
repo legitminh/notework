@@ -28,6 +28,9 @@ test('fonts default to Noto Sans Mono everywhere', async ({ page }) => {
   await expect.poll(() => variable(page, '--font-mono')).toContain('Noto Sans Mono');
   expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono Variable'/);
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Mono Variable/);
+  // The default font shows a slashed zero in the app and the editor.
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFeatureSettings)).toBe('"zero"');
+  expect(await variable(page, '--notework-editor-features')).toBe('"zero"');
   await openSection(page, 'appearance');
   await expect(choiceMenu(page, 'app font')).toHaveAttribute('data-value', 'default');
   await expect(choiceMenu(page, 'app font').locator('.subkeyframe-trigger')).toContainText('Noto Sans Mono (default)');
@@ -39,6 +42,8 @@ test('installed fonts can be listed and applied to the app at once', async ({ pa
   await expect(page.getByText('2 installed fonts listed.')).toBeVisible();
   await chooseMenu(page, 'app font', 'system:Mock Mono');
   await expect.poll(() => variable(page, '--font-mono')).toMatch(/^"Mock Mono", 'Noto Sans Mono Variable'/);
+  expect(await page.evaluate(() => getComputedStyle(document.body).fontFeatureSettings)).toBe('normal');
+  expect(await variable(page, '--notework-editor-features')).toBe('"zero"');
   // The text editor keeps its own font.
   expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono Variable'/);
   await page.reload();

@@ -9,6 +9,9 @@
   --tool-line-height: calc(var(--min-box) - 2px);
   --page-max-width: calc(var(--min-box) * 32);
 }
+/* The default font's slashed zero tells 0 from O; other fonts keep their own defaults. */
+:root { --notework-app-features: "zero"; --notework-editor-features: "zero"; }
+html, body, button, input, textarea, select { font-feature-settings: var(--notework-app-features); }
 * { box-sizing: border-box; }
 body { min-width: 280px; }
 button, input, select, a { -webkit-tap-highlight-color: transparent; }
