@@ -4,7 +4,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { choiceMenu, chooseMenu } from './menu-helpers';
 
 const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, button[data-action=${JSON.stringify(name)}]`);
-const fontFile = fileURLToPath(new URL('../node_modules/@fontsource-variable/noto-sans-mono/files/noto-sans-mono-latin-wght-normal.woff2', import.meta.url));
+const fontFile = fileURLToPath(new URL('../node_modules/@legitminh/keyflow/dist/fonts/noto-sans-mono-latin-wght-normal.woff2', import.meta.url));
 const variable = (page: Page, name: string) => page.evaluate((name) => document.documentElement.style.getPropertyValue(name), name);
 
 async function openSection(page: Page, section: string) {
@@ -25,9 +25,9 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('fonts default to Noto Sans Mono everywhere', async ({ page }) => {
-  await expect.poll(() => variable(page, '--font-mono')).toContain('Noto Sans Mono');
-  expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono Variable'/);
-  expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Mono Variable/);
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Mono"?,/);
+  expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono'/);
+  expect(await page.evaluate(() => document.fonts.check('16px "Noto Sans Mono"'))).toBe(true);
   // The default font shows a slashed zero in the app and the editor.
   await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFeatureSettings)).toBe('"zero"');
   expect(await variable(page, '--notework-editor-features')).toBe('"zero"');
@@ -41,13 +41,14 @@ test('installed fonts can be listed and applied to the app at once', async ({ pa
   await action(page, 'list installed fonts').click();
   await expect(page.getByText('2 installed fonts listed.')).toBeVisible();
   await chooseMenu(page, 'app font', 'system:Mock Mono');
-  await expect.poll(() => variable(page, '--font-mono')).toMatch(/^"Mock Mono", 'Noto Sans Mono Variable'/);
+  await expect.poll(() => variable(page, '--keyflow-text-font')).toMatch(/^"Mock Mono", 'Noto Sans Mono'/);
+  expect(await variable(page, '--keyflow-keypath-font')).toMatch(/^"Mock Mono"/);
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFeatureSettings)).toBe('normal');
   expect(await variable(page, '--notework-editor-features')).toBe('"zero"');
   // The text editor keeps its own font.
-  expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono Variable'/);
+  expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono'/);
   await page.reload();
-  await expect.poll(() => variable(page, '--font-mono')).toMatch(/^"Mock Mono"/);
+  await expect.poll(() => variable(page, '--keyflow-text-font')).toMatch(/^"Mock Mono"/);
 });
 
 test('uploaded fonts can be used for the text editor and deleted', async ({ page }) => {
@@ -63,7 +64,7 @@ test('uploaded fonts can be used for the text editor and deleted', async ({ page
   expect(id).toBeTruthy();
   await page.locator(`[data-choice-option=${JSON.stringify(id)}]`).click();
   await expect.poll(() => variable(page, '--notework-editor-font')).toMatch(/^"notework-uploaded-/);
-  expect(await variable(page, '--font-mono')).toMatch(/^'Noto Sans Mono Variable'/);
+  expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Mono"?,/);
   expect(await page.evaluate(() => [...document.fonts].some((face) => face.family.includes('notework-uploaded-')))).toBe(true);
 
   // Uploads survive a reload.
@@ -73,7 +74,7 @@ test('uploaded fonts can be used for the text editor and deleted', async ({ page
   await page.getByRole('button', { name: 'delete My Font' }).click();
   await expect(page.getByText('deleted My Font.')).toBeVisible();
   await expect(page.locator('[data-uploaded-font]')).toHaveCount(0);
-  await expect.poll(() => variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono Variable'/);
+  await expect.poll(() => variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono'/);
   await expect(choiceMenu(page, 'text editor font')).toHaveAttribute('data-value', 'default');
 });
 

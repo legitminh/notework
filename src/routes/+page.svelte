@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Keyflow, Document, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
+  import { Keyflow, Document, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
   import { NavigationHistory } from '../lib/navigation-history';
   import FilePreview from '../lib/components/FilePreview.svelte';
   import type { PreviewLocation } from '../lib/preview-location';
@@ -147,15 +147,16 @@
   const fonts = new FontLibrary();
   let fontInput = $state<HTMLInputElement>();
   let fontMessage = $state('');
-  // Font changes apply at once: the app font drives Keyflow's and Notework's type,
+  // Font changes apply at once: the app font is Keyflow's text and keypath font,
   // the editor font drives text editors and previews.
   $effect(() => {
+    const app = fonts.family(fonts.choices.app);
+    void set_text_font(app).catch(() => {});
+    void set_keypath_font(app).catch(() => {});
+  });
+  $effect(() => {
     const root = document.documentElement.style;
-    const app = fonts.stack(fonts.choices.app);
-    root.setProperty('--font-mono', app);
-    root.setProperty('--font-sans', app);
     root.setProperty('--notework-editor-font', fonts.stack(fonts.choices.editor));
-    root.setProperty('--notework-app-features', fonts.features(fonts.choices.app));
     root.setProperty('--notework-editor-features', fonts.features(fonts.choices.editor));
   });
   async function uploadFonts(input: HTMLInputElement) {

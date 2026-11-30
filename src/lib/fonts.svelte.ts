@@ -1,23 +1,22 @@
 // Font settings: the app font and the text editor font. Either is Noto Sans Mono
-// (bundled, the default), a font installed on this computer, or a font file the
-// person uploaded. Uploaded fonts are kept in this browser's IndexedDB and never
-// leave the device.
+// (shipped with Keyflow, the default), a font installed on this computer, or a font
+// file the person uploaded. Keyflow applies the app font; uploaded fonts are kept in
+// this browser's IndexedDB and never leave the device.
+import { default_font_family, default_font_stack, font_stack, list_system_font_families, type KeyflowFont } from '@legitminh/keyflow';
 import { isNativeApp, nativeSystemFonts } from './native-fs';
 
 export type FontTarget = 'app' | 'editor';
 /** `default`, `system:<family>` or `uploaded:<id>`. */
 export type FontChoice = string;
 
-export const DEFAULT_FONT_NAME = 'Noto Sans Mono';
+export const DEFAULT_FONT_NAME = default_font_family;
 export const DEFAULT_FONT_CHOICE: FontChoice = 'default';
-/** Bundled first, then an installed copy, then the platform's monospace font. */
-const DEFAULT_STACK = "'Noto Sans Mono Variable', 'Noto Sans Mono', monospace";
+const DEFAULT_STACK = default_font_stack;
 export const FONT_KEYS: Record<FontTarget, string> = { app: 'notework:app-font', editor: 'notework:editor-font' };
 export const FONT_FILE_TYPES = '.ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2';
 
 export interface UploadedFont { id: string; name: string; data: Blob }
 
-const quote = (family: string) => `"${family.replace(/["\\]/g, '\\$&')}"`;
 const uploadedFamily = (id: string) => `notework-uploaded-${id}`;
 
 function openFonts(): Promise<IDBDatabase> {
@@ -44,9 +43,8 @@ async function transact<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore
 /** A font file's name without its extension, as the font's label. */
 export const fontName = (fileName: string) => fileName.replace(/\.(ttf|otf|woff2?)$/i, '').trim() || 'font';
 
-interface LocalFontData { family: string }
 declare global {
-  interface Window { queryLocalFonts?: () => Promise<LocalFontData[]> }
+  interface Window { queryLocalFonts?: () => Promise<{ family: string }[]> }
 }
 
 export class FontLibrary {
@@ -115,9 +113,8 @@ export class FontLibrary {
   async listSystem() {
     this.systemStatus = 'listing installed fonts…';
     try {
-      const families = isNativeApp()
-        ? await nativeSystemFonts()
-        : [...new Set((await window.queryLocalFonts!()).map((font) => font.family))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+      const families = isNativeApp() ? await nativeSystemFonts() : await list_system_font_families();
+      if (!families) throw new DOMException('', 'NotAllowedError');
       this.system = families;
       this.systemStatus = families.length ? '' : 'no installed fonts were found.';
     } catch (error) {
@@ -132,14 +129,20 @@ export class FontLibrary {
     try { localStorage.setItem(FONT_KEYS[target], choice); } catch { /* Applies in this tab. */ }
   }
 
-  /** The CSS font-family for a choice; unknown or deleted fonts fall back to the default. */
-  stack(choice: FontChoice): string {
-    if (choice.startsWith('system:')) return `${quote(choice.slice(7))}, ${DEFAULT_STACK}`;
+  /** The Keyflow font for a choice: a family name, or null for the default (also for unknown or deleted fonts). */
+  family(choice: FontChoice): KeyflowFont {
+    if (choice.startsWith('system:')) return choice.slice(7);
     if (choice.startsWith('uploaded:')) {
       const id = choice.slice(9);
-      if (this.uploaded.some((font) => font.id === id)) return `${quote(uploadedFamily(id))}, ${DEFAULT_STACK}`;
+      if (this.uploaded.some((font) => font.id === id)) return uploadedFamily(id);
     }
-    return DEFAULT_STACK;
+    return null;
+  }
+
+  /** The CSS font-family for a choice, falling back to the default. */
+  stack(choice: FontChoice): string {
+    const family = this.family(choice);
+    return typeof family === 'string' ? font_stack(family) : DEFAULT_STACK;
   }
 
   /** OpenType features for a choice: the default font uses the slashed zero, as in code. */
