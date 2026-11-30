@@ -933,7 +933,7 @@ test('optional Vim mode persists, handles normal commands, and saves with :w', a
   await expect(button(page, 'vim sibling.txt')).toBeVisible();
 });
 
-test('editor toolbar omits Save, isolates navigation, and provides a regular saving exit button', async ({ page }) => {
+test('editor toolbar omits Save, isolates navigation, and provides a keyboard-routed saving exit button', async ({ page }) => {
   await createNote(page, 'toolbar.txt');
   await expect(page.getByRole('navigation', { name: 'state navigation' })).toHaveCount(0);
   await expect(toolbar(page, 'Save')).toHaveCount(0);
@@ -958,8 +958,8 @@ test('editor toolbar omits Save, isolates navigation, and provides a regular sav
   await page.keyboard.press('Control+Escape');
   await expect(page.getByRole('textbox', { name: 'edit toolbar.txt' })).toBeVisible();
   await expect(toolbar(page, 'exit')).not.toHaveAttribute('aria-keyshortcuts');
-  await expect(toolbar(page, 'exit').locator('.pending_route')).toHaveCount(0);
-  await toolbar(page, 'exit').click();
+  // Exit is a Keyflow button like the other tools: its key route exits.
+  await pressShortcut(page, toolbar(page, 'exit'));
   await expect(button(page, 'open')).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'toolbar.txt' })).toBeVisible();

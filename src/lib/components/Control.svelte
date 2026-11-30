@@ -3,12 +3,14 @@
   import { Button, ButtonPositional, StaticButton, type Shortcut } from '@legitminh/keyflow';
   import { shortcutScope } from '../shortcut-scope.svelte';
 
-  let { children, onclick, disabled = false, keys, registered = true, glide = false, terminal = false, class: className = '', 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed, title }: {
+  let { children, onclick, disabled = false, keys, registered = true, persistent = false, glide = false, terminal = false, class: className = '', 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed, title }: {
     children?: Snippet;
     onclick: () => void;
     disabled?: boolean;
     keys?: Shortcut;
     registered?: boolean;
+    /** Always-present controls (exit, toolbar tools): Keyflow's default persistent Button, registered even when offscreen. */
+    persistent?: boolean;
     /** Keyflow menu glide: trigger when a held press glides onto it; the menu stays open. */
     glide?: boolean;
     /** Keyflow menu terminal: releasing a glide on it triggers it and closes the menu. */
@@ -66,7 +68,7 @@
     <StaticButton {keys} {registered} {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</StaticButton>
   {:else if host?.closest('dialog')}
     <Button {registered} {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</Button>
-  {:else if !registered}
+  {:else if !registered || persistent}
     <Button {registered} {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</Button>
   {:else}
     <ButtonPositional {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</ButtonPositional>
