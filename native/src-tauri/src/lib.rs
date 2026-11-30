@@ -4,7 +4,9 @@
 //! origin. Besides the GitHub login requests in `github`, the commands are the machine folder ones in `fs`: the page lists
 //! names to choose folders in Notework's own folder browser, and reads and writes
 //! contents only below folders the person chose and in native storage, the app's
-//! own documents folder. On macOS, `updater` keeps the app on the latest build of `main`.
+//! own documents folder. Files dropped onto the window from the system file manager
+//! are reported to the page, which copies them into the folder they were dropped on.
+//! On macOS, `updater` keeps the app on the latest build of `main`.
 mod fs;
 mod github;
 mod updater;
@@ -207,6 +209,33 @@ fn keep_macos_editor_keys(webview: tauri::WebviewWindow, vim_atextual: Arc<Mutex
     std::mem::forget(monitor);
 }
 
+/// Report drags of files from the system file manager to the page, in CSS pixels.
+/// The page chooses the folder under the pointer and copies the dropped items there
+/// with `fs::drop_list` and `fs::drop_read`, which read only what was dropped.
+#[cfg(desktop)]
+fn report_drop<R: tauri::Runtime>(webview: &tauri::WebviewWindow<R>, event: &tauri::DragDropEvent) {
+    use tauri::DragDropEvent;
+    let scale = webview.scale_factor().unwrap_or(1.0);
+    let point = |position: &tauri::PhysicalPosition<f64>| position.to_logical::<f64>(scale);
+    let detail = match event {
+        DragDropEvent::Enter { position, .. } | DragDropEvent::Over { position } => {
+            let at = point(position);
+            serde_json::json!({ "type": "over", "x": at.x, "y": at.y })
+        }
+        DragDropEvent::Drop { paths, position } => {
+            let at = point(position);
+            let items = webview.state::<fs::Dropped>().replace(paths);
+            serde_json::json!({ "type": "drop", "x": at.x, "y": at.y, "items": items })
+        }
+        DragDropEvent::Leave => serde_json::json!({ "type": "leave" }),
+        #[allow(unreachable_patterns)]
+        _ => return,
+    };
+    let _ = webview.eval(format!(
+        "document.dispatchEvent(new CustomEvent('notework-native-drop', {{ detail: {detail} }}));"
+    ));
+}
+
 /// WebKitGTK ships the Storage API and the origin private file system (OPFS) turned off.
 /// Notework keeps browser documents in OPFS, so the Linux app turns them on, then loads
 /// the app. The bindings are declared here because the webkit2gtk crate predates them.
@@ -261,6 +290,7 @@ pub fn run() {
     builder
         .manage(VimAtextual::default())
         .manage(updater::Updates::default())
+        .manage(fs::Dropped::default())
         .invoke_handler(tauri::generate_handler![
             vim_atextual,
             fs::fs_places,
@@ -277,6 +307,8 @@ pub fn run() {
             fs::fs_mkdir,
             fs::fs_create,
             fs::fs_remove,
+            fs::drop_list,
+            fs::drop_read,
             github::github_login,
             github::github_open,
             github::app_focus,
@@ -311,6 +343,15 @@ pub fn run() {
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(480.0, 360.0);
             let window = window.build()?;
+            #[cfg(desktop)]
+            {
+                let webview = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::DragDrop(drop) = event {
+                        report_drop(&webview, drop);
+                    }
+                });
+            }
             #[cfg(target_os = "macos")]
             keep_macos_editor_keys(window.clone(), app.state::<VimAtextual>().0.clone());
             #[cfg(target_os = "linux")]

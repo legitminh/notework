@@ -28,7 +28,14 @@ test.beforeEach(async ({ page }) => {
       '/home/test/notes/deep/plan idea.txt': { kind: 'file', content: 'plan' },
       '/home/test/photo.bin': { kind: 'file', content: '\u0000binary' },
       '/home/test/.hidden': { kind: 'directory' },
-      '/home/test/outside.txt': { kind: 'file', content: 'not granted' }
+      '/home/test/outside.txt': { kind: 'file', content: 'not granted' },
+      // Files dragged in from the system file manager; never granted.
+      '/dropped': { kind: 'directory' },
+      '/dropped/idea.md': { kind: 'file', content: 'dropped idea' },
+      '/dropped/song.bin': { kind: 'file', content: '\u0000binary' },
+      '/dropped/trip': { kind: 'directory' },
+      '/dropped/trip/day [1].txt': { kind: 'file', content: 'beach' },
+      '/dropped/trip/.DS_Store': { kind: 'file', content: 'hidden' }
     };
     const load = (): Record<string, Item> => JSON.parse(localStorage.getItem('native-fs') ?? 'null') ?? seed;
     const save = (fs: Record<string, Item>) => localStorage.setItem('native-fs', JSON.stringify(fs));
@@ -71,6 +78,8 @@ test.beforeEach(async ({ page }) => {
           case 'fs_mkdir': need(path); fs[path] = { kind: 'directory' }; save(fs); return null;
           case 'update_status': return { installed: localStorage.getItem('update-installed') };
           case 'update_restart': return null;
+          case 'drop_list': if (!path.startsWith('/dropped/')) fail('NotAllowedError', 'not dropped'); return children(fs, path);
+          case 'drop_read': if (!path.startsWith('/dropped/')) fail('NotAllowedError', 'not dropped'); return new TextEncoder().encode(fs[path].content).buffer;
           case 'fs_remove': need(path); for (const item of Object.keys(fs)) if (item === path || item.startsWith(path + '/')) delete fs[item]; save(fs); return null;
         }
         fail('NotSupportedError', command);
@@ -249,4 +258,74 @@ test('the native app moves notes from browser storage into native storage', asyn
     for await (const name of (documents as unknown as { keys(): AsyncIterable<string> }).keys()) names.push(name);
     return names;
   })).toEqual([]);
+});
+
+/** Drag items from the system file manager over a point and drop them, as the Rust shell reports it. */
+async function dropFiles(page: Page, at: Locator | null, names: string[]) {
+  const box = at ? (await at.boundingBox())! : { x: 600, y: 700, width: 10, height: 10 };
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const send = (detail: unknown) => page.evaluate((detail) => document.dispatchEvent(new CustomEvent('notework-native-drop', { detail })), detail);
+  await send({ type: 'over', ...point });
+  await expect(page.locator('.drop-hint')).toBeVisible();
+  const kinds: Record<string, [string, boolean]> = { 'idea.md': ['file', true], 'song.bin': ['file', false], trip: ['directory', false] };
+  const items = names.map((name) => ({ name, path: `/dropped/${name}`, kind: kinds[name][0], text: kinds[name][1] }));
+  await send({ type: 'drop', ...point, items });
+  await expect(page.locator('.drop-hint')).toHaveCount(0);
+}
+
+test('files dropped from the computer onto a folder are copied into it, asking to edit first', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('native-grants', JSON.stringify(['/home/test/notes'])));
+  await button(page, 'app settings').click();
+  await button(page, 'link resource').click(); await button(page, 'local filesystem').click();
+  const browser = page.getByRole('dialog', { name: 'link from local filesystem' });
+  await button(browser, 'home/').click();
+  await button(browser, 'notes/').click();
+  await browser.locator('.file-navigation-row', { hasText: 'this folder: notes/' }).locator('[data-action="select"] button').click();
+  await browser.getByRole('button', { name: 'observe selection (1)' }).click();
+  await expect(browser).not.toBeVisible();
+  await button(page, 'notes/').click();
+  await expect(button(page, 'deep/')).toBeVisible();
+  // The app lost write access to the folder since it was connected.
+  await page.evaluate(() => localStorage.setItem('native-grants', '[]'));
+
+  // Dropping onto the deep/ row targets that folder, not the one on screen.
+  await dropFiles(page, page.locator('[data-action="deep/"]'), ['idea.md', 'song.bin', 'trip']);
+  const ask = page.getByRole('dialog', { name: 'allow Notework to edit notes/?' });
+  await expect(ask).toHaveCount(0);
+  const askDeep = page.getByRole('dialog', { name: 'allow Notework to edit deep/?' });
+  await expect(askDeep).toBeVisible();
+  // Nothing is written before the person allows it.
+  expect((await nativeFs(page))['/home/test/notes/deep/idea.md']).toBeUndefined();
+  await askDeep.getByRole('button', { name: 'allow and copy' }).click();
+  await expect(page.getByText('copied 2 items into deep/. skipped one file Notework cannot open.')).toBeVisible();
+  const files = await nativeFs(page);
+  expect(files['/home/test/notes/deep/idea.md']).toEqual({ kind: 'file', content: 'dropped idea' });
+  expect(files['/home/test/notes/deep/trip/day (1).txt']).toEqual({ kind: 'file', content: 'beach' });
+  expect(files['/home/test/notes/deep/trip/.DS_Store']).toBeUndefined();
+  expect(files['/home/test/notes/deep/song.bin']).toBeUndefined();
+
+  // Dropping on empty space copies into the folder on screen; taken names get a number.
+  await dropFiles(page, null, ['idea.md']);
+  // Only deep/ was allowed, so notes/ asks too.
+  await ask.getByRole('button', { name: 'allow and copy' }).click();
+  await expect(page.getByText('copied “idea 2.md” into notes/. one item was renamed because the name was already taken.')).toBeVisible();
+  expect((await nativeFs(page))['/home/test/notes/idea.md']).toEqual({ kind: 'file', content: '# idea\nnative notes' });
+  expect((await nativeFs(page))['/home/test/notes/idea 2.md']).toEqual({ kind: 'file', content: 'dropped idea' });
+  await expect(button(page, 'idea 2.md')).toBeVisible();
+});
+
+test('files dropped at home are copied into native storage', async ({ page }) => {
+  await page.goto('/');
+  await expect(button(page, 'app settings')).toBeEnabled();
+  await dropFiles(page, null, ['idea.md']);
+  await expect(page.getByText('copied “idea.md” into home.')).toBeVisible();
+  await expect(button(page, 'idea.md')).toBeVisible();
+  expect(Object.entries(await nativeFs(page)).filter(([path]) => path.endsWith('/idea.md') && path.startsWith('/app data/')).map(([, item]) => item))
+    .toEqual([{ kind: 'file', content: 'dropped idea' }]);
+  await dropFiles(page, null, ['idea.md']);
+  await expect(page.getByText('copied “idea 2.md” into home.')).toBeVisible();
+  // Copies at home stay after a reload.
+  await page.reload();
+  await expect(button(page, 'idea 2.md')).toBeVisible();
 });

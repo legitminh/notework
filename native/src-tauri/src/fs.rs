@@ -6,6 +6,8 @@
 //! chose with an explicit action (`fs_grant`); grants are kept in the app's data
 //! folder. Native storage, the app's own `documents` folder inside its data folder,
 //! is always allowed: it holds what the person creates at home in the native app.
+//! Files the person drops onto the window from the system file manager can also be
+//! read, only until the next drop, so they can be copied into a Notework folder.
 //! Errors start with the DOMException name the web app expects.
 use serde::Serialize;
 use std::fs;
@@ -68,6 +70,35 @@ impl Grants {
             fs::write(file, json).map_err(|error| format!("UnknownError: folder access could not be saved: {error}"))?;
         }
         Ok(())
+    }
+}
+
+/// What the person last dropped onto the window. Only these paths, and names below
+/// them, can be read outside granted folders; the next drop replaces them.
+#[derive(Default)]
+pub struct Dropped(Mutex<Vec<PathBuf>>);
+
+impl Dropped {
+    /// Remember a new drop and describe its items for the page.
+    pub fn replace(&self, paths: &[PathBuf]) -> Vec<Entry> {
+        let roots: Vec<PathBuf> = paths.iter().filter_map(|path| fs::canonicalize(path).ok()).collect();
+        let entries = roots.iter().filter_map(|path| entry(path.clone(), true)).collect();
+        if let Ok(mut dropped) = self.0.lock() {
+            *dropped = roots;
+        }
+        entries
+    }
+
+    /// A dropped item or a name below a dropped folder, resolved through symbolic links.
+    fn resolve(&self, path: &str) -> Result<PathBuf, String> {
+        let path = absolute(path)?;
+        let path = fs::canonicalize(&path).map_err(|cause| error(cause, &path))?;
+        let covered = self.0.lock().map(|roots| roots.iter().any(|root| path.starts_with(root))).unwrap_or(false);
+        if covered {
+            Ok(path)
+        } else {
+            Err("NotAllowedError: drop the item onto Notework again to copy it.".into())
+        }
     }
 }
 
@@ -342,4 +373,20 @@ pub fn fs_remove(grants: State<Grants>, path: String, recursive: bool) -> Result
         fs::remove_dir(&path)
     };
     result.map_err(|cause| error(cause, &path))
+}
+
+/// Names inside a dropped folder, without hidden files.
+#[tauri::command]
+pub async fn drop_list(dropped: State<'_, Dropped>, path: String) -> Result<Vec<Entry>, String> {
+    list(&dropped.resolve(&path)?, true)
+}
+
+/// The contents of a dropped file, or of a file inside a dropped folder.
+#[tauri::command]
+pub async fn drop_read(dropped: State<'_, Dropped>, path: String) -> Result<Response, String> {
+    let path = dropped.resolve(&path)?;
+    if path.is_dir() {
+        return Err("TypeMismatchError: this path is a folder.".into());
+    }
+    fs::read(&path).map(Response::new).map_err(|cause| error(cause, &path))
 }

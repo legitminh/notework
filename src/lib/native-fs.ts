@@ -173,3 +173,19 @@ export const nativeUpdateInstalled = async () =>
   isNativeApp() && !!(await call<{ installed: string | null }>('update_status').catch(() => ({ installed: null }))).installed;
 /** Relaunch into the installed build. */
 export const restartNativeUpdate = () => call<void>('update_restart');
+/** A drag of files from the system file manager over the native app's window, in CSS pixels. */
+export type NativeDrop =
+  | { type: 'over'; x: number; y: number }
+  | { type: 'drop'; x: number; y: number; items: NativeEntry[] }
+  | { type: 'leave' };
+
+/** Report drags of files from the system file manager; the Rust shell sends them as events. */
+export function onNativeDrop(listener: (drop: NativeDrop) => void) {
+  const handle = (event: Event) => listener((event as CustomEvent<NativeDrop>).detail);
+  document.addEventListener('notework-native-drop', handle);
+  return () => document.removeEventListener('notework-native-drop', handle);
+}
+/** Names inside a folder the person dropped, without hidden files. */
+export const listDropped = (path: string) => call<NativeEntry[]>('drop_list', { path });
+/** The contents of a dropped file. Only what the person last dropped can be read. */
+export const readDropped = (path: string) => call<ArrayBuffer>('drop_read', { path });
