@@ -167,3 +167,20 @@ export const githubLogin = (step: 'code' | 'token' | 'refresh', params: Record<s
 export const openGitHubLogin = (url: string) => call<void>('github_open', { url });
 /** Bring the Notework window to the front, such as after GitHub approves a login. */
 export const focusApp = () => call<void>('app_focus');
+
+/** A drag of files from the system file manager over the native app's window, in CSS pixels. */
+export type NativeDrop =
+  | { type: 'over'; x: number; y: number }
+  | { type: 'drop'; x: number; y: number; items: NativeEntry[] }
+  | { type: 'leave' };
+
+/** Report drags of files from the system file manager; the Rust shell sends them as events. */
+export function onNativeDrop(listener: (drop: NativeDrop) => void) {
+  const handle = (event: Event) => listener((event as CustomEvent<NativeDrop>).detail);
+  document.addEventListener('notework-native-drop', handle);
+  return () => document.removeEventListener('notework-native-drop', handle);
+}
+/** Names inside a folder the person dropped, without hidden files. */
+export const listDropped = (path: string) => call<NativeEntry[]>('drop_list', { path });
+/** The contents of a dropped file. Only what the person last dropped can be read. */
+export const readDropped = (path: string) => call<ArrayBuffer>('drop_read', { path });

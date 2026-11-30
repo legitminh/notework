@@ -39,7 +39,8 @@
   import { relocateResource } from '../lib/relocate-resource';
   import LocalPicker from '../lib/components/LocalPicker.svelte';
   import NativeFolderBrowser from '../lib/components/NativeFolderBrowser.svelte';
-  import { isNativeApp } from '../lib/native-fs';
+  import { isNativeApp, onNativeDrop, type NativeDrop, type NativeEntry } from '../lib/native-fs';
+  import { importDropped } from '../lib/import-files';
   import { Workspace, ROOT, nodeId, parentId, storageLabel, type StateNode, type Storage } from '../lib/workspace';
   import { GitHubDirectory, GitHubRepository, type GitHubConflict, type ResolveGitHubConflict } from '../lib/github/repository';
   import { GitHubApiError, type GitHubConnection } from '../lib/github/api';
@@ -720,6 +721,77 @@
     finally { busy = false; }
   }
 
+  /** The folder a drag from the system file manager would copy into, while one is over the window. */
+  let dropHover = $state<string>();
+  let dropDialog: HTMLDialogElement;
+  let pendingDrop = $state.raw<{ target: StateNode; items: NativeEntry[] }>();
+  const dropFallback = $derived(current?.kind === 'file' ? parentId(current) : currentId);
+  const dropsAllowed = () => !editing && !loading && !picking && !searchMenu && !globalSearch && !contentSearch &&
+    !document.querySelector('dialog[open]');
+
+  /** The folder under the pointer: a folder, home or .. row, or else the folder on screen. */
+  function dropFolderAt(x: number, y: number) {
+    const element = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-drop-folder]');
+    return element?.dataset.dropFolder ?? dropFallback;
+  }
+
+  function dropLabel(id: string) {
+    if (id === ROOT) return 'home';
+    const node = workspace.known.get(id);
+    return node ? `${node.name}/` : label(id);
+  }
+
+  async function handleNativeDrop(drop: NativeDrop) {
+    if (drop.type === 'leave' || !dropsAllowed()) { dropHover = undefined; return; }
+    const id = dropFolderAt(drop.x, drop.y);
+    if (drop.type === 'over') { dropHover = id; return; }
+    dropHover = undefined;
+    if (!drop.items.length) return;
+    if (busy) { message = 'wait for the current action to finish, then drop the files again.'; return; }
+    message = '';
+    try {
+      // Use the node on screen: a folder that lost access cannot be read until it is allowed again.
+      const target = id === ROOT ? null : workspace.known.get(id) ?? await workspace.node(id);
+      if (target && target.kind !== 'directory') throw new Error('drop files onto a folder.');
+      if (target?.storage === 'local') {
+        const handle = workspace.cachedHandle(target.id);
+        if (!handle) throw new Error('reopen this folder before copying files into it.');
+        if (await handle.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+          pendingDrop = { target, items: drop.items };
+          dropDialog.showModal();
+          return;
+        }
+      }
+      await copyDropped(target, drop.items);
+    } catch (error) { message = explainError(error); }
+  }
+
+  async function copyDropped(target: StateNode | null, items: NativeEntry[]) {
+    busy = true; message = '';
+    try {
+      const result = await importDropped(workspace, target, items);
+      const where = target ? `${target.name}/` : 'home';
+      const parts = [];
+      if (result.copied.length) parts.push(result.copied.length === 1 ? `copied “${result.copied[0]}” into ${where}.` : `copied ${result.copied.length} items into ${where}.`);
+      if (result.renamed) parts.push(`${result.renamed === 1 ? 'one item was' : `${result.renamed} items were`} renamed because the name was already taken.`);
+      if (result.skipped) parts.push(`skipped ${result.skipped === 1 ? 'one file' : `${result.skipped} files`} Notework cannot open.`);
+      busy = false;
+      await refresh();
+      message = parts.join(' ') || 'nothing was copied.';
+    } catch (error) { message = explainError(error); }
+    finally { busy = false; }
+  }
+
+  async function allowDrop() {
+    const drop = pendingDrop;
+    if (!drop || busy) return;
+    pendingDrop = undefined;
+    dropDialog.close();
+    await copyDropped(drop.target, drop.items);
+  }
+
+  onMount(() => isNativeApp() ? onNativeDrop((drop) => { void handleNativeDrop(drop); }) : undefined);
+
   async function reconnect(sourceId: string) {
     const grant = workspace.data.sources.find((item) => item.id === sourceId);
     if (!grant || busy) return;
@@ -970,18 +1042,20 @@
         {/if}
         <hr />
         {#if current}
-          <Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading}>
+          <Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading} dropFolder={ROOT} dropActive={dropHover === ROOT}>
             <svg class="action-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path d="m3 11 9-8 9 8" /><path d="M5 10v11h14V10" /><path d="M9 21v-7h6v7" />
             </svg>
           </Action>
-          <Action label=".." onSelect={() => navigate(parentId(current!))} disabled={busy || loading} />
+          <Action label=".." onSelect={() => navigate(parentId(current!))} disabled={busy || loading}
+            dropFolder={parentId(current)} dropActive={dropHover === parentId(current)} />
         {/if}
         {#each edges as node (node.id)}
           {#if relocateTarget && node.kind === 'directory'}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLocation(node)} disabled={busy || loading} />
-              <Action label={node.name + '/'} onSelect={() => navigate(node.id)} disabled={busy || loading} />
+              <Action label={node.name + '/'} onSelect={() => navigate(node.id)} disabled={busy || loading}
+                dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
           {:else if !relocateTarget && node.kind === 'file' && directChildIds.has(node.id) && (!current || current.kind === 'directory')}
             <div class="file-navigation-row">
@@ -989,7 +1063,8 @@
               <Action label={node.name} onSelect={() => navigate(node.id)} disabled={busy || loading} />
             </div>
           {:else}
-            <Action label={node.name + (node.kind === 'directory' ? '/' : '')} onSelect={() => navigate(node.id)} disabled={busy || loading} />
+            <Action label={node.name + (node.kind === 'directory' ? '/' : '')} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
           {/if}
         {/each}
       </nav>
@@ -1002,7 +1077,7 @@
       {#if githubError && panel !== 'github'}<StorageNotice error={githubError} role="status" />{/if}
       {#if message}<StorageNotice error={message} />{/if}
 
-      <section class="state-display" aria-label="current state" tabindex="-1" bind:this={displayElement}>
+      <section class="state-display" class:drop-active={dropHover !== undefined && dropHover === dropFallback} aria-label="current state" tabindex="-1" bind:this={displayElement}>
         {#if current}
           <h1 aria-label={current.name + (current.kind === 'directory' ? '/' : '')}>
             {#if current.kind === 'file' && !relocateTarget}
@@ -1062,6 +1137,16 @@
       <Control onclick={deleteCurrent} disabled={busy || loading}>delete {deleteTarget?.kind === 'directory' ? 'folder' : 'file'}</Control>
     </div>
   </dialog>
+  <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={dropDialog} aria-labelledby="drop-heading"
+    onclose={() => { pendingDrop = undefined; }} oncancel={(event) => { if (busy) event.preventDefault(); }}>
+    <h2 id="drop-heading">allow Notework to edit {pendingDrop?.target.name}/?</h2>
+    <p class="muted">copying {pendingDrop?.items.length === 1 ? `“${pendingDrop.items[0].name}”` : `${pendingDrop?.items.length ?? 0} items`} into this folder on your computer needs permission to change it.</p>
+    <div class="editor-controls">
+      <Control onclick={() => dropDialog.close()} disabled={busy || loading}>cancel</Control>
+      <Control onclick={allowDrop} disabled={busy || loading}>allow and copy</Control>
+    </div>
+  </dialog>
+  {#if dropHover !== undefined}<aside class="drop-hint" aria-live="polite">drop to copy into {dropLabel(dropHover)}</aside>{/if}
   <AppKeyboard enabled={virtualKeyboard} choice={keyboardChoice} />
   <!-- Sync stays silent while editing; nav mode shows progress because the app may be closed from there. -->
   {#if !(editing && current)}<GitHubSyncProgress />{/if}
