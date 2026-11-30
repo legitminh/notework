@@ -1,12 +1,14 @@
 name: Native apps
 
 # Builds the Tauri app (macOS, Windows, Linux, iOS) around the unchanged web build.
-# Runs only when the native app changes, on version tags, or by hand, so the web CI and
-# GitHub Pages deploy are unaffected.
+# Runs when the native app changes, on version tags, or by hand. Every push to main also
+# builds the macOS app and publishes it as the rolling `main-build` prerelease, which the
+# installed macOS app updates itself from (native/src-tauri/src/updater.rs).
 on:
   pull_request:
     paths: ['native/**', '.github/workflows/native.yml']
   push:
+    branches: [main]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -18,15 +20,18 @@ on:
 permissions:
   contents: read
 
+# One main build at a time; a newer push replaces any main build still waiting to start.
+concurrency:
+  group: native-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   desktop:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-latest, target: mac, rust-targets: 'aarch64-apple-darwin,x86_64-apple-darwin' }
-          - { os: windows-latest, target: win, rust-targets: '' }
-          - { os: ubuntu-22.04, target: linux, rust-targets: '' }
+        # Pushes to main build only the macOS app the updater installs.
+        include: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '[{"os":"macos-latest","target":"mac","rust-targets":"aarch64-apple-darwin,x86_64-apple-darwin"}]' || '[{"os":"macos-latest","target":"mac","rust-targets":"aarch64-apple-darwin,x86_64-apple-darwin"},{"os":"windows-latest","target":"win","rust-targets":""},{"os":"ubuntu-22.04","target":"linux","rust-targets":""}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -73,6 +78,7 @@ jobs:
           retention-days: 14
 
   ios:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -111,6 +117,49 @@ jobs:
           path: notework-ios-simulator.zip
           if-no-files-found: error
           retention-days: 14
+
+  # Each push to main replaces the macOS build in the rolling `main-build` prerelease.
+  # The zip is uploaded under a per-commit name before latest.json points at it, so an
+  # updater never reads a manifest whose file is missing or half uploaded.
+  main-build:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      TAG: main-build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: notework-mac, path: artifacts }
+      - name: Write update manifest
+        run: |
+          file="notework-main-${GITHUB_SHA::12}-macos-universal.app.zip"
+          mkdir release
+          cp "$(find artifacts -name 'Notework-mac-universal.app.zip' | head -1)" "release/$file"
+          jq -n --arg commit "$GITHUB_SHA" --argjson commit_time "$(git log -1 --format=%ct)" \
+            --arg file "$file" --arg sha256 "$(sha256sum "release/$file" | cut -d' ' -f1)" \
+            '{commit: $commit, commit_time: $commit_time, file: $file, sha256: $sha256}' > release/latest.json
+          cat release/latest.json
+          echo "FILE=$file" >> "$GITHUB_ENV"
+      - name: Publish main build
+        run: |
+          notes="the latest build of main ($GITHUB_SHA), replaced on every push. installed macOS apps update themselves from it. for a stable download, use a versioned release."
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "notework main build" --notes "$notes"
+          fi
+          gh api -X PATCH "repos/$REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          gh release upload "$TAG" "release/$FILE" --repo "$REPO" --clobber
+          gh release upload "$TAG" release/latest.json --repo "$REPO" --clobber
+          gh release edit "$TAG" --repo "$REPO" --notes "$notes"
+          # Keep the current zip and the one before it, for updaters mid-download.
+          gh api "repos/$REPO/releases/tags/$TAG" \
+            --jq '[.assets[] | select(.name | test("^notework-main-.*[.]app[.]zip$"))] | sort_by(.created_at) | reverse | .[2:][].name' \
+            | while read -r old; do gh release delete-asset "$TAG" "$old" --repo "$REPO" --yes; done
 
   # A v* tag publishes the desktop builds as a GitHub release.
   release:

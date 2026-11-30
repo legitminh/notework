@@ -39,7 +39,7 @@
   import { relocateResource } from '../lib/relocate-resource';
   import LocalPicker from '../lib/components/LocalPicker.svelte';
   import NativeFolderBrowser from '../lib/components/NativeFolderBrowser.svelte';
-  import { isNativeApp, onNativeDrop, type NativeDrop, type NativeEntry } from '../lib/native-fs';
+  import { isNativeApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, type NativeEntry } from '../lib/native-fs';
   import { importDropped } from '../lib/import-files';
   import { Workspace, ROOT, nodeId, parentId, storageLabel, type StateNode, type Storage } from '../lib/workspace';
   import { GitHubDirectory, GitHubRepository, type GitHubConflict, type ResolveGitHubConflict } from '../lib/github/repository';
@@ -153,6 +153,7 @@
   let graphRevision = $state(0);
   let message = $state.raw<unknown>();
   let storageMessage = $state('');
+  let updateInstalled = $state(false);
   let githubError = $state.raw<unknown>();
   let githubReconnect = $state.raw<{ id: string; connection: GitHubConnection; close: (reconnected: boolean) => void }>();
   let githubConflict = $state.raw<{ conflict: GitHubConflict; choose: (value?: Blob | null) => void }>();
@@ -246,6 +247,9 @@
     const followSystem = () => { systemDark = appearance.matches; };
     followSystem();
     appearance.addEventListener('change', followSystem);
+    const updateReady = () => { void nativeUpdateInstalled().then((installed) => { updateInstalled = installed; }); };
+    updateReady();
+    document.addEventListener('notework-native-update', updateReady);
     try {
       const saved = localStorage.getItem('notework:theme');
       if (saved === 'dark' || saved === 'light' || saved === 'system') themeChoice = saved;
@@ -349,7 +353,7 @@
     window.addEventListener('keyup', modifierUp, true);
     window.addEventListener('blur', resetModifier);
     window.addEventListener('keydown', cancelOnEscape, true);
-    return () => { appearance.removeEventListener('change', followSystem); sync.stop(); contentIndex?.destroy(); clearInterval(pruneInterval); window.removeEventListener('online', online); window.removeEventListener('keydown', modifierDown, true); window.removeEventListener('keyup', modifierUp, true); window.removeEventListener('blur', resetModifier); window.removeEventListener('keydown', cancelOnEscape, true); navigationVersion++; refreshVersion++; clearInterval(interval); window.removeEventListener('focus', poll); document.removeEventListener('visibilitychange', poll); };
+    return () => { appearance.removeEventListener('change', followSystem); document.removeEventListener('notework-native-update', updateReady); sync.stop(); contentIndex?.destroy(); clearInterval(pruneInterval); window.removeEventListener('online', online); window.removeEventListener('keydown', modifierDown, true); window.removeEventListener('keyup', modifierUp, true); window.removeEventListener('blur', resetModifier); window.removeEventListener('keydown', cancelOnEscape, true); navigationVersion++; refreshVersion++; clearInterval(interval); window.removeEventListener('focus', poll); document.removeEventListener('visibilitychange', poll); };
   });
 
   $effect(() => {
@@ -1074,6 +1078,12 @@
         <p class="notice" role="status">local filesystem access needs Chrome or Edge on HTTPS or localhost. open Notework there to select files and folders from your computer.</p>
       {/if}
       {#if storageMessage}<p class="notice" role="status">{storageMessage}</p>{/if}
+      {#if updateInstalled}
+        <div class="notice" role="status">
+          <p>a newer Notework build is installed. restart to use it.</p>
+          <Action label="restart" onSelect={() => { void restartNativeUpdate(); }} disabled={busy} />
+        </div>
+      {/if}
       {#if githubError && panel !== 'github'}<StorageNotice error={githubError} role="status" />{/if}
       {#if message}<StorageNotice error={message} />{/if}
 

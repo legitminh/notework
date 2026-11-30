@@ -76,7 +76,15 @@ Local and CI builds are unsigned or ad hoc signed, which is enough to test:
 
 ## CI
 
-`.github/workflows/native.yml` builds all four targets on macOS, Windows and Ubuntu runners and uploads them as workflow artifacts (`notework-mac`, `notework-win`, `notework-linux`, `notework-ios-simulator`). It runs on pull requests that change `native/`, on `v*` tags, and on demand from the Actions tab. The existing web CI and Pages deploy are unchanged.
+`.github/workflows/native.yml` builds all four targets on macOS, Windows and Ubuntu runners and uploads them as workflow artifacts (`notework-mac`, `notework-win`, `notework-linux`, `notework-ios-simulator`). It runs on pull requests that change `native/`, on `v*` tags, and on demand from the Actions tab. Every push to `main` builds the macOS app and publishes it to the rolling [`main-build`](https://github.com/legitminh/notework/releases/tag/main-build) prerelease. The existing web CI and Pages deploy are unchanged.
+
+## Automatic updates (macOS)
+
+Release builds of the macOS app keep themselves on the latest build of `main` (`src-tauri/src/updater.rs`). About 15 seconds after launch, and then every hour, the app reads `latest.json` from the `main-build` prerelease. When its commit is newer than the one the app was built from (`build.rs` records the commit and its time), the app downloads the zip, checks its SHA-256 against the manifest, the bundle identifier and the code signature, and swaps it in place of the installed `Notework.app`. The open window keeps running until you restart from the notice on the home view, or quit and reopen Notework.
+
+- Install a build with the updater once: download the `notework-main-…-macos-universal.app.zip` from the [`main-build`](https://github.com/legitminh/notework/releases/tag/main-build) prerelease, then run `ditto -x -k ~/Downloads/notework-main-*.app.zip /Applications` and `xattr -dr com.apple.quarantine /Applications/Notework.app`. Later updates are downloaded by the app itself, so they are not quarantined.
+- A build of the same or a newer commit, such as one you built yourself, is left alone. Debug builds (`pnpm desktop`) never update. Set `NOTEWORK_NO_UPDATE=1` to turn updates off.
+- Updated builds are ad hoc signed like every CI build, so macOS may ask again for access to protected folders such as Desktop or Documents after an update.
 
 ## Updating
 
