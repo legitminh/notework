@@ -519,7 +519,7 @@
       {#if reference && !reference.startsWith('builtin:')}<Control onclick={() => { void saveBrushFile(kind); }} disabled={brushBusy || !brushEdited}>save brush file</Control>{/if}
     {/if}
     <!-- A nested Keyflow input frame: its trigger and every setting inside are keyboard-routed. -->
-    <SubKeyframe label={`configure ${shortName(brush)}`} class="brush-config-menu" closeOnOutside={false} glide>
+    <SubKeyframe presentation="inline" label={`configure ${shortName(brush)}`} class="brush-config-menu" closeOnOutside={false} glide>
       {#snippet children()}
         <div class="tool-stream">
           {#each brushSettings as setting (setting.key)}
@@ -572,7 +572,7 @@
   </div>
 
   <!-- Input-frame menus overlay the whole toolbar and flow left to right, wrapping as needed. -->
-  <SubKeyframe label="editor" showTrigger={false} enterTrigger={null} bind:this={editorMenu} class="drawing-menu" onclose={resumeEditing} disabled={publishing}>
+  <SubKeyframe presentation="inline" label="editor" showTrigger={false} enterTrigger={null} bind:this={editorMenu} class="drawing-menu" onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}
       <div class="tool-stream">
           <Control onclick={() => zoomBy(1 / 1.25)}>zoom out</Control>
@@ -587,14 +587,14 @@
       </div>
     {/snippet}
   </SubKeyframe>
-  <SubKeyframe label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
+  <SubKeyframe presentation="inline" label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('brush')}{/snippet}
   </SubKeyframe>
-  <SubKeyframe label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
+  <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
   </SubKeyframe>
   {#if layered}
-    <SubKeyframe label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onclose={resumeEditing} disabled={publishing}>
+    <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onclose={resumeEditing} disabled={publishing}>
       {#snippet children()}
         <div class="tool-stream">
             <ChoiceMenu glide label="active layer" value={String([...layers].reverse().findIndex((item) => item.id === activeLayer?.id))} disabled={publishing}

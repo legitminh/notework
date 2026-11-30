@@ -567,7 +567,7 @@
     {#if onExport}<Control onclick={() => onExport?.(strokes)} disabled={saving || publishing || !!gesture} aria-label="export"><ToolIcon name="export" /></Control>{/if}
   </div>
   <!-- The same settings panels as visual documents: size and opacity streams, color wheel and palette. -->
-  <SubKeyframe label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false}
+  <SubKeyframe presentation="inline" label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false}
     disabled={saving || publishing || (!!shortcutScope.dialog && toolbar?.closest('dialog') !== shortcutScope.dialog)} onclose={closeMenu}>
     {#snippet children()}
       <div class="tool-stream">
@@ -580,7 +580,7 @@
       </div>
     {/snippet}
   </SubKeyframe>
-  <SubKeyframe label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false}
+  <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false}
     disabled={saving || publishing || (!!shortcutScope.dialog && toolbar?.closest('dialog') !== shortcutScope.dialog)} onclose={closeMenu}>
     {#snippet children()}
       <div class="tool-stream">

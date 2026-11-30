@@ -66,7 +66,7 @@
 </script>
 
 <div class="menu" bind:this={host}>
-  <SubKeyframe {label} {items} {showTrigger} {backLabel} {children} {itemDisplay} bind:open disabled={disabled || !available}
+  <SubKeyframe presentation="inline" {label} {items} {showTrigger} {backLabel} {children} {itemDisplay} bind:open disabled={disabled || !available}
     enterTrigger={showTrigger ? undefined : null}
     {onopen} {glide}
     {onclose} />
