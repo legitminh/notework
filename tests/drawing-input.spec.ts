@@ -39,9 +39,10 @@ for (const format of ['svg', 'png'] as const) for (const pointerType of ['pen', 
       const p = new DOMPoint(x, y).matrixTransform((svg as SVGSVGElement).getScreenCTM()!);
       return { x: p.x, y: p.y };
     }, [x, y]);
+    // Full pressure, so pen ink is opaque under pressure-driven brushes like mouse ink.
     const down = async (y: number) => {
-      await protocol.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType, button: 'left', buttons: 1, ...await coords(80, y) });
-      await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType, buttons: 1, ...await coords(200, y) });
+      await protocol.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType, button: 'left', buttons: 1, force: 1, ...await coords(80, y) });
+      await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType, buttons: 1, force: 1, ...await coords(200, y) });
     };
     const release = async (y: number) => {
       await protocol.send('Input.dispatchMouseEvent', { type: 'mouseReleased', pointerType, button: 'left', buttons: 0, ...await coords(200, y) });
@@ -57,7 +58,7 @@ for (const format of ['svg', 'png'] as const) for (const pointerType of ['pen', 
     // when the remote input stream is retargeted outside the SVG element.
     await down(50);
     await canvas.evaluate((svg) => svg.releasePointerCapture(Number((svg as SVGSVGElement).dataset.testPointerId)));
-    await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType, buttons: 1, ...await coords(220, 50) });
+    await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType, buttons: 1, force: 1, ...await coords(220, 50) });
     await canvas.evaluate((svg, { pointerType, p }) => {
       const pointerId = Number((svg as SVGSVGElement).dataset.testPointerId);
       for (const type of ['pointermove', 'pointerup']) document.body.dispatchEvent(new PointerEvent(type, {

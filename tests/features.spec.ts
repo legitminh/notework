@@ -801,13 +801,13 @@ for (const format of ['svg', 'png']) {
     await page.evaluate(() => Reflect.get(window, 'releaseDrawingSave')());
     await expect(page.getByText('saving drawing…', { exact: true })).toHaveCount(0);
     const p = await position(180);
-    await protocol.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType: 'pen', button: 'left', buttons: 1, x: p.x, y: p.y });
+    await protocol.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType: 'pen', button: 'left', buttons: 1, force: 1, x: p.x, y: p.y });
     await canvas.evaluate(svg => {
       const contacts = [1, 2].map(identifier => new Touch({ identifier, target: svg, clientX: 30 + identifier * 30, clientY: 50 }));
       const dispatch = (type: string, touches: Touch[]) => svg.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches, changedTouches: contacts }));
       dispatch('touchstart', contacts); dispatch('touchend', []); dispatch('touchcancel', []);
     });
-    await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType: 'pen', buttons: 1, x: p.end, y: p.y });
+    await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType: 'pen', buttons: 1, force: 1, x: p.end, y: p.y });
     await protocol.send('Input.dispatchMouseEvent', { type: 'mouseReleased', pointerType: 'pen', button: 'left', buttons: 0, x: p.end, y: p.y });
     // A palm lifting immediately after the pen must not undo the completed stroke.
     await canvas.evaluate(svg => {
