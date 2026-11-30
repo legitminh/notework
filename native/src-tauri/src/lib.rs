@@ -4,9 +4,10 @@
 //! origin. Besides the GitHub login requests in `github`, the commands are the machine folder ones in `fs`: the page lists
 //! names to choose folders in Notework's own folder browser, and reads and writes
 //! contents only below folders the person chose and in native storage, the app's
-//! own documents folder.
+//! own documents folder. On macOS, `updater` keeps the app on the latest build of `main`.
 mod fs;
 mod github;
+mod updater;
 
 use std::sync::{
     Arc, Mutex,
@@ -259,6 +260,7 @@ pub fn run() {
     let builder = builder.menu(menu);
     builder
         .manage(VimAtextual::default())
+        .manage(updater::Updates::default())
         .invoke_handler(tauri::generate_handler![
             vim_atextual,
             fs::fs_places,
@@ -278,9 +280,12 @@ pub fn run() {
             github::github_login,
             github::github_open,
             github::app_focus,
+            updater::update_status,
+            updater::update_restart,
         ])
         .setup(|app| {
             app.manage(fs::Grants::load(app.handle()));
+            updater::start(app.handle());
             // Linux starts blank so the storage features are on before the app's first load.
             #[cfg(target_os = "linux")]
             let start = WebviewUrl::External("about:blank".parse().expect("valid url"));

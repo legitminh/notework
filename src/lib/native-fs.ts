@@ -167,3 +167,9 @@ export const githubLogin = (step: 'code' | 'token' | 'refresh', params: Record<s
 export const openGitHubLogin = (url: string) => call<void>('github_open', { url });
 /** Bring the Notework window to the front, such as after GitHub approves a login. */
 export const focusApp = () => call<void>('app_focus');
+
+/** Whether the macOS app has installed a newer build of `main` than the one running. */
+export const nativeUpdateInstalled = async () =>
+  isNativeApp() && !!(await call<{ installed: string | null }>('update_status').catch(() => ({ installed: null }))).installed;
+/** Relaunch into the installed build. */
+export const restartNativeUpdate = () => call<void>('update_restart');

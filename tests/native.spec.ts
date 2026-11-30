@@ -69,6 +69,8 @@ test.beforeEach(async ({ page }) => {
           case 'fs_write': need(path); fs[path] = { kind: 'file', content: new TextDecoder().decode(args as Uint8Array) }; save(fs); return null;
           case 'fs_create': need(path); fs[path] = { kind: 'file', content: '' }; save(fs); return null;
           case 'fs_mkdir': need(path); fs[path] = { kind: 'directory' }; save(fs); return null;
+          case 'update_status': return { installed: localStorage.getItem('update-installed') };
+          case 'update_restart': return null;
           case 'fs_remove': need(path); for (const item of Object.keys(fs)) if (item === path || item.startsWith(path + '/')) delete fs[item]; save(fs); return null;
         }
         fail('NotSupportedError', command);
@@ -127,6 +129,25 @@ test('native app chooses machine folders in Notework’s own folder browser, wit
   await button(page, 'notes/').click();
   await expect(button(page, 'idea.md')).toBeVisible();
   await expect(button(page, 'deep/')).toBeVisible();
+});
+
+test('native app offers a restart once a newer build is installed', async ({ page }) => {
+  await page.goto('/');
+  await expect(button(page, 'app settings')).toBeVisible();
+  await expect(page.getByText('a newer Notework build is installed')).toHaveCount(0);
+
+  // The app installs the update in the background, then tells the page.
+  await page.evaluate(() => {
+    localStorage.setItem('update-installed', 'abc123');
+    document.dispatchEvent(new CustomEvent('notework-native-update'));
+  });
+  await expect(page.getByText('a newer Notework build is installed. restart to use it.')).toBeVisible();
+  await button(page, 'restart').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { nativeCalls: string[] }).nativeCalls.includes('update_restart'))).toBe(true);
+
+  // A page loaded after the install shows the notice right away.
+  await page.reload();
+  await expect(page.getByText('a newer Notework build is installed. restart to use it.')).toBeVisible();
 });
 
 test('native folders create and save machine files through the app', async ({ page }) => {
