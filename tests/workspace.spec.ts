@@ -2148,7 +2148,7 @@ test('configure recursively deletes a browser folder and prunes descendant links
 for (const storage of ['browser', 'local'] as const) {
   test(`page folder creation in ${storage} storage creates its main text file and opens the folder`, async ({ page }) => {
     if (storage === 'local') { await connectDocuments(page); await button(page, 'Documents/').click(); }
-    await startCreate(page, storage === 'local' ? 'folder' : 'home');
+    await startCreate(page);
     await expect(page.locator('.creation-option').first().locator('[data-action]')).toHaveAttribute('data-action', 'create page folder');
     const name = page.getByLabel('name', { exact: true });
     await expect(button(page, 'create page folder')).toBeDisabled();
@@ -3022,8 +3022,8 @@ test('legacy browser-backed children become links and retain their original reso
   expect(resource.inLocal).toBe(false); expect(resource.content).toContain('<polyline');
 });
 
-async function createFolder(page: Page, name: string, location: 'home' | 'folder' = 'home') {
-  await startCreate(page, location);
+async function createFolder(page: Page, name: string) {
+  await startCreate(page);
   await page.getByLabel('name', { exact: true }).fill(name);
   await button(page, 'create folder').click();
   await expect(page.getByRole('heading', { name: name + '/', exact: true })).toBeVisible();
@@ -3181,7 +3181,7 @@ test('relocate across storage sources requires Yes and supports moving back to h
 
 test('relocate folders through search preserves descendants and rewrites saved backlinks', async ({ page }) => {
   await createFolder(page, 'Archive'); await button(page, 'home').click();
-  await createFolder(page, 'Project'); await createFolder(page, 'Nested', 'folder');
+  await createFolder(page, 'Project'); await createFolder(page, 'Nested');
   await startCreate(page); await page.getByLabel('name', { exact: true }).fill('note.txt'); await button(page, 'create text file').click();
   await openEditor(page); await page.getByRole('textbox', { name: 'edit note.txt' }).fill('Folder content');
   await toolbar(page, 'exit').click(); await button(page, 'home').click();
@@ -3205,7 +3205,7 @@ test('relocate folders through search preserves descendants and rewrites saved b
 });
 
 test('relocate rejects self and descendant folders and existing destination names', async ({ page }) => {
-  await createFolder(page, 'Project'); await createFolder(page, 'Nested', 'folder');
+  await createFolder(page, 'Project'); await createFolder(page, 'Nested');
   await button(page, '..').click(); await startRelocate(page, 'folder'); await chooseHere(page).click();
   await expect(page.getByRole('alert')).toContainText('cannot be relocated into itself');
   await button(page, 'Nested/').click(); await chooseHere(page).click();
