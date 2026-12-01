@@ -221,6 +221,11 @@
   let relocateTarget = $state.raw<StateNode | null>(null);
   let relocateDestination = $state.raw<StateNode | null>(null);
   let relocateDialog: HTMLDialogElement;
+  /** The folder a link is being created from (null is home); undefined when not linking. */
+  let linkOrigin = $state.raw<StateNode | null | undefined>(undefined);
+  const linking = $derived(linkOrigin !== undefined);
+  /** Relocating and linking both pick a resource in nav mode instead of opening files. */
+  const choosing = $derived(!!relocateTarget || linking);
   let deleteDialog: HTMLDialogElement;
   let deleteTarget = $state.raw<StateNode | null>(null);
   const resourceType = $derived(current?.kind === 'directory' ? 'folder' : 'file');
@@ -346,12 +351,12 @@
     window.addEventListener('focus', poll);
     document.addEventListener('visibilitychange', poll);
     const cancelOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || !relocateTarget || busy || document.querySelector('dialog[open]')) return;
+      if (event.key !== 'Escape' || event.isComposing || !choosing || busy || document.querySelector('dialog[open]')) return;
       // Keyflow owns Escape outside editable fields; keep cancellation available
       // while typing, where the library intentionally leaves keys untouched.
       if (!(event.target instanceof HTMLElement) || !event.target.closest('input, textarea, select, [contenteditable]')) return;
       event.preventDefault(); event.stopImmediatePropagation();
-      void cancelRelocate();
+      void (relocateTarget ? cancelRelocate() : cancelLink());
     };
     const modifierDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.altKey) return;
@@ -452,7 +457,7 @@
 
   async function traverseHistory(delta: number) {
     while (pendingNavigation) await pendingNavigation;
-    if (traversingHistory || busy || loading || creating || relocateTarget) return;
+    if (traversingHistory || busy || loading || creating || choosing) return;
     const history = editing ? editorHistory : navigationHistory;
     const target = history.target(delta);
     if (!target) return;
@@ -522,7 +527,7 @@
   }
 
   async function openFile(location?: PreviewLocation) {
-    if (current?.kind !== 'file' || busy || relocateTarget) return;
+    if (current?.kind !== 'file' || busy || choosing) return;
     const id = current.id;
     const repository = workspace.github(current.sourceId);
     if (repository) {
@@ -545,7 +550,7 @@
   }
 
   async function openNode(node: StateNode, location?: PreviewLocation) {
-    if (node.kind !== 'file' || busy || relocateTarget) return;
+    if (node.kind !== 'file' || busy || choosing) return;
     await navigate(node.id);
     if (current?.id === node.id) await openFile(location);
   }
@@ -570,6 +575,7 @@
     try {
       const result = await renameResource(workspace, renameTarget, renameName);
       if (relocateTarget) relocateTarget = await workspace.node(result.remap(relocateTarget.id));
+      if (linkOrigin) linkOrigin = await workspace.node(result.remap(linkOrigin.id));
       current = result.node;
       await goto(location.pathname, { state: { notework: current.id }, shallow: true, replace: true, reset: false });
       renameDialog.close();
@@ -580,7 +586,7 @@
   }
 
   function startRelocate() {
-    if (!current || busy || relocateTarget || githubRoot) return;
+    if (!current || busy || choosing || githubRoot) return;
     relocateTarget = current;
     panel = null; message = '';
     state_viewport.viewport?.scrollTo({ top: 0 });
@@ -618,6 +624,37 @@
     } finally { busy = false; }
   }
 
+  async function startLink() {
+    if ((current && current.kind !== 'directory') || busy || choosing) return;
+    linkOrigin = current;
+    creating = false; panel = null; message = '';
+    await tick();
+    state_viewport.viewport?.scrollTo({ top: 0 });
+  }
+
+  async function cancelLink() {
+    if (!linking || busy) return;
+    const origin = linkOrigin?.id ?? ROOT;
+    linkOrigin = undefined;
+    await navigate(origin);
+  }
+
+  /** Link the origin folder to any resource. Graph links follow their target through renames and relocations. */
+  async function chooseLinkTarget(target: StateNode) {
+    if (!linking || busy) return;
+    const from = linkOrigin?.id ?? ROOT;
+    if (target.id === from) { message = 'choose a resource other than the folder you are linking from.'; return; }
+    busy = true; message = '';
+    try {
+      workspace.link(from, target.id);
+      linkOrigin = undefined;
+      await saveWorkspace(workspace.data);
+      await navigate(from);
+      message = `linked ${target.name}${target.kind === 'directory' ? '/' : ''}.`;
+    } catch (error) { message = error; }
+    finally { busy = false; }
+  }
+
   async function selectGlobalResult(id: string, open: boolean) {
     if (id === currentId && open && editing) { globalSearch = false; return true; }
     if (editing && !await activeEditor?.saveForNavigation()) return false;
@@ -632,7 +669,8 @@
   async function chooseGlobalLocation(node: StateNode) {
     globalSearch = false;
     await tick();
-    chooseLocation(node);
+    if (linking) await chooseLinkTarget(node);
+    else chooseLocation(node);
   }
 
   async function exitEditor() {
@@ -868,6 +906,10 @@
         try { relocateTarget = await workspace.node(relocateTarget.id); }
         catch (error) { if (isMissing(error)) relocateTarget = null; }
       }
+      if (linkOrigin) {
+        try { linkOrigin = await workspace.node(linkOrigin.id); }
+        catch (error) { if (isMissing(error)) linkOrigin = undefined; }
+      }
       deleteDialog.close();
       const parent = parentId(node);
       let destination = ROOT;
@@ -1010,10 +1052,15 @@
           <p>choose location for {relocateTarget.name}</p>
           <Control class="cancel-relocate" onclick={cancelRelocate} disabled={busy || loading} keys="esc">cancel relocate</Control>
         </aside>
+      {:else if linking}
+        <aside class="relocate-banner" aria-label="create link" aria-live="polite">
+          <p>choose a resource to link from {linkOrigin ? linkOrigin.name + '/' : 'home'}</p>
+          <Control class="cancel-relocate" onclick={cancelLink} disabled={busy || loading} keys="esc">cancel link</Control>
+        </aside>
       {/if}
       {#if creating && (!current || current.kind === 'directory')}
         <CreateAsset path={current ? workspace.label(current) : 'home'} machineFolder={current?.storage === 'local'} githubFolder={current?.storage === 'github'}
-          {busy} supported={canCreateHere} error={message} onCreate={createAtFolder}
+          {busy} supported={canCreateHere} error={message} onCreate={createAtFolder} onLink={startLink}
           onCancel={() => { creating = false; message = ''; }} />
       {:else if editing && current}
         {@const id = current.id}
@@ -1087,13 +1134,19 @@
             dropFolder={parentId(current)} dropActive={dropHover === parentId(current)} />
         {/if}
         {#each edges as node (node.id)}
-          {#if relocateTarget && node.kind === 'directory'}
+          {#if linking}
+            <div class="file-navigation-row">
+              <Action label="choose" onSelect={() => chooseLinkTarget(node)} disabled={busy || loading || node.id === (linkOrigin?.id ?? ROOT)} />
+              <Action label={node.name + (node.kind === 'directory' ? '/' : '')} onSelect={() => navigate(node.id)} disabled={busy || loading}
+                dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
+            </div>
+          {:else if relocateTarget && node.kind === 'directory'}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLocation(node)} disabled={busy || loading} />
               <Action label={node.name + '/'} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
-          {:else if !relocateTarget && node.kind === 'file' && directChildIds.has(node.id) && (!current || current.kind === 'directory')}
+          {:else if !choosing && node.kind === 'file' && directChildIds.has(node.id) && (!current || current.kind === 'directory')}
             <div class="file-navigation-row">
               <Action label="open" onSelect={() => { void openNode(node); }} disabled={busy || loading} />
               <Action label={node.name} onSelect={() => navigate(node.id)} disabled={busy || loading} />
@@ -1122,15 +1175,17 @@
       <section class="state-display" class:drop-active={dropHover !== undefined && dropHover === dropFallback} aria-label="current state" tabindex="-1" bind:this={displayElement}>
         {#if current}
           <h1 aria-label={current.name + (current.kind === 'directory' ? '/' : '')}>
-            {#if current.kind === 'file' && !relocateTarget}
+            {#if current.kind === 'file' && !choosing}
               <span data-action="open"><Control onclick={() => openFile()} disabled={busy || loading}>open: {current.name}</Control></span>
             {:else}{current.name}{current.kind === 'directory' ? '/' : ''}{/if}
           </h1>
           <p class="path">{workspace.label(current)} · {current.storage === 'local' ? 'computer' : storageLabel(current.storage)} · {current.kind === 'directory' ? 'folder' : 'file'}</p>
           {#if relocateTarget && current.kind === 'directory'}
             <Action label="choose" onSelect={() => chooseLocation(current)} disabled={busy || loading} />
+          {:else if linking && current.id !== linkOrigin?.id}
+            <Action label="choose" onSelect={() => chooseLinkTarget(current!)} disabled={busy || loading} />
           {/if}
-          {#if current.kind === 'file' && !relocateTarget}
+          {#if current.kind === 'file' && !choosing}
             {#key `${current.uri}:${githubPullRevision}`}
               <FilePreview {workspace} node={current} {wrapLines} {prettyFontSize} {prettyMargin} {showLineNumbers}
                 onOpen={openFile} onOpenReference={(id, location) => { void workspace.node(id).then((node) => openNode(node, location)).catch((error) => { message = error; }); }} disabled={busy || loading} />
@@ -1202,10 +1257,10 @@
       await navigate(node.id);
       if (currentId === node.id) {
         contentSearch = false;
-        if (!relocateTarget) await openFile({ kind: 'text', position });
+        if (!choosing) await openFile({ kind: 'text', position });
       }
     }} onClose={() => { contentSearch = false; }} />{/if}
-  {#if globalSearch}<GlobalSearch {workspace} from={searchFrom} everywhere={searchEverywhere} scopeLabel={searchLabel} {graphRevision} relocating={!!relocateTarget}
+  {#if globalSearch}<GlobalSearch {workspace} from={searchFrom} everywhere={searchEverywhere} scopeLabel={searchLabel} {graphRevision} relocating={choosing} chooseFiles={linking}
     onChoose={chooseGlobalLocation} onSelect={selectGlobalResult} onClose={() => { globalSearch = false; }} />{/if}
   {#if picking}
     {#if isNativeApp()}

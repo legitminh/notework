@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import type { Workspace, StateNode, SearchProgress } from '../workspace';
   import Action from './Action.svelte';
-  let { workspace, from, everywhere = true, scopeLabel = 'home', onNavigate, onOpen, graphRevision = 0, relocating = false, onChoose, busy = false }: {
+  let { workspace, from, everywhere = true, scopeLabel = 'home', onNavigate, onOpen, graphRevision = 0, relocating = false, chooseFiles = false, onChoose, busy = false }: {
     workspace: Workspace;
     from: string;
     everywhere?: boolean;
@@ -12,6 +12,8 @@
     onOpen: (node: StateNode) => void;
     graphRevision?: number;
     relocating?: boolean;
+    /** Files can be chosen too, as link targets. */
+    chooseFiles?: boolean;
     onChoose?: (node: StateNode) => void;
     busy?: boolean;
   } = $props();
@@ -90,7 +92,8 @@
   {#each results as node (node.id)}
     {#if node.kind === 'file'}
       <div class="file-navigation-row search-result-row">
-        {#if !relocating}<Action label="open" onSelect={() => onOpen(node)} disabled={busy} />{/if}
+        {#if chooseFiles}<Action label="choose" onSelect={() => onChoose?.(node)} disabled={busy} />
+        {:else if !relocating}<Action label="open" onSelect={() => onOpen(node)} disabled={busy} />{/if}
         <Action label={node.name} onSelect={() => onNavigate(node.id)} disabled={busy}>
           <span class="resource-hint">{workspace.label(node)}</span>
         </Action>

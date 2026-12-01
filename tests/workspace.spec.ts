@@ -3530,3 +3530,58 @@ test('a warm content index excludes removed roots until they are explicitly reco
   await connectDocuments(page);
   await find('1 matching file');
 });
+
+test('create link picks any resource in nav mode and follows it through rename and relocation', async ({ page }) => {
+  await createFolder(page, 'Hub');
+  await button(page, 'home').click();
+  await startCreate(page);
+  await page.getByLabel('name', { exact: true }).fill('target.txt');
+  await button(page, 'create text file').click();
+  await expect(page.getByRole('heading', { name: 'target.txt', exact: true })).toBeVisible();
+  await button(page, 'home').click();
+  await button(page, 'Hub/').click();
+  await startCreate(page, 'folder');
+  // Each creation button shares its line with the annotation of what it creates.
+  const folderButton = (await button(page, 'create folder').boundingBox())!;
+  const folderPath = (await page.getByLabel('path for folder').boundingBox())!;
+  expect(folderPath.y).toBeLessThan(folderButton.y + folderButton.height);
+  expect(folderPath.x).toBeGreaterThan(folderButton.x + folderButton.width);
+  await button(page, 'create link').click();
+  const banner = page.getByRole('complementary', { name: 'create link' });
+  await expect(banner).toContainText('choose a resource to link from Hub/');
+  await page.keyboard.press('Escape');
+  await expect(banner).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Hub/', exact: true })).toBeVisible();
+
+  await startCreate(page, 'folder');
+  await button(page, 'create link').click();
+  await button(page, 'home').click();
+  await expect(button(page, 'open')).toHaveCount(0);
+  await page.locator('.file-navigation-row').filter({ has: page.locator('[data-action="target.txt"]') }).locator('[data-action="choose"] button').click();
+  await expect(banner).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Hub/', exact: true })).toBeVisible();
+  await expect(page.getByText('linked target.txt.')).toBeVisible();
+  await expect(button(page, 'target.txt')).toBeVisible();
+
+  await page.reload();
+  await button(page, 'Hub/').click();
+  await button(page, 'target.txt').click();
+  await button(page, 'configure file').click(); await button(page, 'rename').click();
+  const rename = page.getByRole('dialog', { name: 'rename file' });
+  await rename.getByRole('textbox').fill('renamed.txt');
+  await rename.getByRole('button', { name: 'rename and update links', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'renamed.txt', exact: true })).toBeVisible();
+  await button(page, 'home').click(); await button(page, 'Hub/').click();
+  await expect(button(page, 'renamed.txt')).toBeVisible();
+  await expect(button(page, 'target.txt')).toHaveCount(0);
+
+  await button(page, 'home').click();
+  await createFolder(page, 'Archive');
+  await button(page, 'home').click(); await button(page, 'renamed.txt').click();
+  await startRelocate(page); await button(page, 'home').click(); await button(page, 'Archive/').click();
+  await chooseHere(page).click();
+  await expect(page.locator('.path')).toContainText('Archive/renamed.txt');
+  await page.reload();
+  await button(page, 'Hub/').click(); await button(page, 'renamed.txt').click();
+  await expect(page.locator('.path')).toContainText('Archive/renamed.txt');
+});

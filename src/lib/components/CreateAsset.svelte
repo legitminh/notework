@@ -7,7 +7,7 @@
   import { stripFilenameEditingArtifacts } from '../filenames';
   import { newVisualDocumentText } from '../visual-documents';
 
-  let { path, machineFolder, githubFolder = false, busy, supported, error, onCreate, onCancel }: {
+  let { path, machineFolder, githubFolder = false, busy, supported, error, onCreate, onLink, onCancel }: {
     path: string;
     machineFolder: boolean;
     githubFolder?: boolean;
@@ -15,6 +15,8 @@
     supported: boolean;
     error: unknown;
     onCreate: (name: string, type: AssetType) => void;
+    /** Pick any resource in nav mode and link to it from this folder. */
+    onLink?: () => void;
     onCancel: () => void;
   } = $props();
   let name = $state('');
@@ -45,6 +47,12 @@
       {/if}
     </div>
   {/each}
+  {#if onLink}
+    <div class="creation-option">
+      <Action label="create link" disabled={busy} onSelect={onLink} />
+      <p class="path">pick any resource; the link survives rename and relocation</p>
+    </div>
+  {/if}
   {/if}
   {#if name && !validAssetName(name.trim())}<p class="notice">choose a name without slashes or control characters. “.”, “..”, and “.git” are reserved.</p>{/if}
 </section>

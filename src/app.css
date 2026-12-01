@@ -226,3 +226,7 @@ button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-tou
 .stream-break { flex-basis: 100% !important; height: 0; }
 .tool-stream .keyflow-slider { padding: 0; gap: .3ch; --slider-length: 10rem; }
 .tool-stream .keyflow-subkeyframe { flex-basis: 100% !important; }
+/* Each creation button shares its line with the paths it creates. */
+.creation-option { display: flex; flex-wrap: wrap; align-items: center; column-gap: calc(var(--min-box) / 2); max-width: 100%; }
+.creation-option > .action { flex: none; }
+.creation-option > .path { margin-bottom: 0; min-width: 0; }
