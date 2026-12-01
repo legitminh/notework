@@ -10,7 +10,7 @@ declare global {
 }
 
 // Exact data attributes avoid including Keyflow's dynamically assigned shortcuts in locators.
-const button = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, button[data-action=${JSON.stringify(name)}]`);
+const button = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
 async function openAllFileSearch(page: Page) {
   await button(page, 'search').click();
   await page.getByRole('dialog', { name: 'search', exact: true })
@@ -212,7 +212,7 @@ test('folder direct children, file display, parent navigation, and browser back'
   await connectDocuments(page);
   await button(page, 'Documents/').click();
   await expect(button(page, 'Adobe/')).toBeVisible();
-  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'configure folder', 'create new file/folder', 'home', '..', 'Adobe/', 'open', 'readme.txt', 'open', 'semantic proto-role inferences.pdf']);
+  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'configure folder', 'create new file/folder', 'home', '..', 'child: Adobe/', 'open', 'child: readme.txt', 'open', 'child: semantic proto-role inferences.pdf']);
   await expect(button(page, 'home').locator('svg')).toHaveCount(1);
   await expect(button(page, 'home')).toHaveAccessibleName(/home$/);
   await button(page, 'home').click();
@@ -241,12 +241,25 @@ test('direct child files pair open and filename actions only in their parent fol
   const readmeRow = page.locator('.file-navigation-row').filter({ has: button(page, 'readme.txt') });
   await expect(readmeRow).toBeVisible();
   expect(await readmeRow.locator(':scope > [data-action]').evaluateAll((actions) =>
-    actions.map((action) => action.getAttribute('data-action')))).toEqual(['open', 'readme.txt']);
+    actions.map((action) => action.getAttribute('data-action')))).toEqual(['open', 'child: readme.txt']);
   await readmeRow.locator('[data-action="open"] button').click();
   await expect(page.getByRole('textbox', { name: 'edit readme.txt', exact: true })).toBeVisible();
   await toolbar(page, 'exit').click();
   await expect(page.locator('.file-navigation-row')).toHaveCount(0);
   await expect(button(page, 'open')).toHaveCount(1);
+});
+
+test('nav entries label folder contents and app-created home items as children, and links as symbolic', async ({ page }) => {
+  const entries = () => page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')));
+  await connectDocuments(page);
+  await createNote(page, 'ideas.txt');
+  await toolbar(page, 'exit').click();
+  await button(page, 'home').click();
+  // Home: only items Notework created in its own storage are children; connected sources are symbolic.
+  await expect.poll(entries).toEqual(expect.arrayContaining(['Documents/', 'child: ideas.txt']));
+  expect(await entries()).not.toContain('child: Documents/');
+  await button(page, 'Documents/').click();
+  await expect.poll(entries).toEqual(expect.arrayContaining(['child: Adobe/', 'child: readme.txt']));
 });
 
 test('file editing keeps only the toolbar above a dedicated content scroller', async ({ page }) => {
@@ -2243,7 +2256,7 @@ test('folder creation previews paths and opens new folders, text files, and SVG 
   await expect(button(page, 'diagram.svg')).toBeVisible();
   const diagramRow = page.locator('.file-navigation-row').filter({ has: button(page, 'diagram.svg') });
   expect(await diagramRow.locator(':scope > [data-action]').evaluateAll((actions) =>
-    actions.map((action) => action.getAttribute('data-action')))).toEqual(['open', 'diagram.svg']);
+    actions.map((action) => action.getAttribute('data-action')))).toEqual(['open', 'child: diagram.svg']);
   await diagramRow.locator('[data-action="open"] button').click();
   await expect(page.getByRole('group', { name: 'drawing toolbar' })).toBeVisible();
   await page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
@@ -3602,7 +3615,7 @@ test('create link picks any resource in nav mode and follows it through rename a
   await button(page, 'create link').click();
   await button(page, 'home').click();
   await expect(button(page, 'open')).toHaveCount(0);
-  await page.locator('.file-navigation-row').filter({ has: page.locator('[data-action="target.txt"]') }).locator('[data-action="choose"] button').click();
+  await page.locator('.file-navigation-row').filter({ has: page.locator('[data-action="child: target.txt"]') }).locator('[data-action="choose"] button').click();
   await expect(banner).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Hub/', exact: true })).toBeVisible();
   await expect(page.getByText('linked target.txt.')).toBeVisible();

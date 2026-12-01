@@ -1,9 +1,11 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { rasterPoint } from './raster-helpers';
+// Nav entries for direct children are labeled "child: <name>".
+const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
 // Keyflow menu glide in the drawing toolbar: press a tool, keep holding, glide over settings
 // (each one applies) and release on one to keep it and close the menu.
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 type Editor = { state: { color: string; brush: string; tool: string }; brushSize(kind: string): number; activeLayer: { id: string }; layers: unknown[]; transform?: unknown };
 async function createVisual(page: Page, name: string) {
   await page.goto('/'); await button(page, 'app settings').click(); await button(page, 'create new file/folder').click();

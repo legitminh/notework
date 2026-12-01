@@ -3,7 +3,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 // The native app's machine folders go through Tauri commands. This fixture stands in
 // for them with an in-memory filesystem in isolated test storage (localStorage).
 const button = (scope: Page | ReturnType<Page['getByRole']>, name: string) =>
-  scope.locator(`[data-action=${JSON.stringify(name)}] button`);
+  scope.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button`);
 
 async function pressShortcut(page: Page, control: Locator) {
   const route = control.locator('.pending_route');
@@ -290,7 +290,7 @@ test('files dropped from the computer onto a folder are copied into it, asking t
   await page.evaluate(() => localStorage.setItem('native-grants', '[]'));
 
   // Dropping onto the deep/ row targets that folder, not the one on screen.
-  await dropFiles(page, page.locator('[data-action="deep/"]'), ['idea.md', 'song.bin', 'trip']);
+  await dropFiles(page, page.locator('[data-action="child: deep/"]'), ['idea.md', 'song.bin', 'trip']);
   const ask = page.getByRole('dialog', { name: 'allow Notework to edit notes/?' });
   await expect(ask).toHaveCount(0);
   const askDeep = page.getByRole('dialog', { name: 'allow Notework to edit deep/?' });

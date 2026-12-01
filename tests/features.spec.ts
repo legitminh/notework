@@ -3,7 +3,7 @@ import { choiceMenu, chooseMenu, expectChoiceCount } from './menu-helpers';
 import { test, expect, type Page } from '@playwright/test';
 // Image codecs share the browser's raster resources; run these cases sequentially.
 test.describe.configure({ mode: 'default', timeout: 90_000 });
-const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, button[data-action=${JSON.stringify(name)}]`);
+const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
 const textTools = (page: Page) => page.getByRole('group', { name: 'editor toolbar' });
 const drawTools = (page: Page) => page.getByRole('group', { name: 'drawing toolbar' });
 async function create(page: Page, name: string, type = 'text file') {

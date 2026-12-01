@@ -4,6 +4,8 @@ import { test, expect, webkit } from '@playwright/test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// Nav entries for direct children are labeled "child: <name>".
+const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
 test('WebKit persistent storage creates folders, text, and drawings without cloning handles', async ({ browserName, baseURL }) => {
   test.skip(browserName !== 'webkit', 'Runs with --browser=webkit and a persistent WebKit profile.');
@@ -23,7 +25,7 @@ test('WebKit persistent storage creates folders, text, and drawings without clon
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(baseURL!);
-    const action = (name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, button[data-action=${JSON.stringify(name)}]`);
+    const action = (name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
     await action('app settings').click();
     await action('create new file/folder').click();
     await page.getByLabel('name', { exact: true }).fill('iPad notes');
@@ -146,7 +148,7 @@ test('WebKit raster canvas paints pixels, clears a lasso region, and saves undo/
   try {
     const page = await context.newPage();
     await page.goto(baseURL!);
-    const button = (name:string) => page.getByRole('button',{name,exact:true});
+    const button = (name:string) => page.getByRole('button',{ name: entryName(name) });
     await seedImage(page,'pixels.png',400,200);
     await page.locator('[data-action="open"] button').click();
     const canvas=page.getByRole('img',{name:'drawing canvas for pixels.png'}), pixels=canvas.locator('canvas.visual-canvas');

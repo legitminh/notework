@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { test, expect, type Page } from '@playwright/test';
 import { choiceMenu, chooseMenu } from './menu-helpers';
 
-const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, button[data-action=${JSON.stringify(name)}]`);
+const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
 const fontFile = fileURLToPath(new URL('../node_modules/@legitminh/keyflow/dist/fonts/noto-sans-mono-latin-wght-normal.woff2', import.meta.url));
 const variable = (page: Page, name: string) => page.evaluate((name) => document.documentElement.style.getPropertyValue(name), name);
 

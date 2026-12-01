@@ -1,8 +1,10 @@
 import { rasterPoint, alpha, seedImage } from './raster-helpers';
 import { test, expect, type Page } from '@playwright/test';
 import { choiceMenu } from './menu-helpers';
+// Nav entries for direct children are labeled "child: <name>".
+const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 
 async function create(page: Page, name: string, kind = 'text file') {
   await button(page, 'app settings').click();

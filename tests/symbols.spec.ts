@@ -7,7 +7,7 @@ const lower = Array.from('αβγδεζηθικλμνξοπρστυφχψω');
 const upper = Array.from('ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ');
 const commands = names.flatMap((name) => [`\\${name}`, `\\${name[0].toUpperCase()}${name.slice(1)}`]);
 const symbols = lower.flatMap((letter, index) => [letter, upper[index]]);
-const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, button[data-action=${JSON.stringify(name)}]`);
+const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
 const toolbar = (page: Page) => page.getByRole('group', { name: 'editor toolbar' });
 
 async function create(page: Page, name: string) {

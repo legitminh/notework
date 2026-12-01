@@ -1,6 +1,8 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { rasterPoint, alpha, seedImage } from './raster-helpers';
-const button = (page:Page,name:string) => page.getByRole('button',{name,exact:true});
+// Nav entries for direct children are labeled "child: <name>".
+const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+const button = (page:Page,name:string) => page.getByRole('button',{ name: entryName(name) });
 async function create(page:Page,name:string) {
   await page.goto('/'); await button(page,'app settings').click(); await button(page,'create new file/folder').click();
   await page.getByLabel('name',{exact:true}).fill(name); await button(page,'create visual document').click();

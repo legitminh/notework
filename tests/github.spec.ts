@@ -6,7 +6,7 @@ import { serializeDrawing } from '../src/lib/drawing';
 import { zipSync, strToU8 } from 'fflate';
 
 const api = 'https://api.github.com/repos/example/notebook';
-const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, button[data-action=${JSON.stringify(name)}]`);
+const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
 const editor = (page: Page, file: string) => page.getByRole('textbox', { name: `edit ${file}`, exact: true });
 const exit = (page: Page, group = 'editor toolbar') => page.getByRole('group', { name: group }).getByRole('button', { name: 'exit', exact: true });
 const syncProgress = (page: Page) => page.getByRole('progressbar', { name: 'syncing to GitHub' });

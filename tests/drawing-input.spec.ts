@@ -1,7 +1,9 @@
 import { rasterPoint, alpha, expectInk, seedImage } from './raster-helpers';
 import { test, expect, type Page } from '@playwright/test';
+// Nav entries for direct children are labeled "child: <name>".
+const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
-const action = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const action = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 
 async function create(page: Page, name: string, format: 'svg' | 'png') {
   await page.goto('/');

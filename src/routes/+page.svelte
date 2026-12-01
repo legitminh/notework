@@ -41,7 +41,7 @@
   import NativeFolderBrowser from '../lib/components/NativeFolderBrowser.svelte';
   import { isNativeApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, type NativeEntry } from '../lib/native-fs';
   import { importDropped } from '../lib/import-files';
-  import { Workspace, ROOT, nodeId, parentId, storageLabel, type StateNode, type Storage } from '../lib/workspace';
+  import { Workspace, ROOT, nodeId, parentId, storageLabel, appOwned, type StateNode, type Storage } from '../lib/workspace';
   import { GitHubDirectory, GitHubRepository, type GitHubConflict, type ResolveGitHubConflict } from '../lib/github/repository';
   import { GitHubApiError, type GitHubConnection } from '../lib/github/api';
   import { setGitHubRecovery } from '../lib/github/recovery';
@@ -283,6 +283,11 @@
   const needsPermission = $derived(source?.storage === 'local' && permissions[source.id] !== 'granted');
   const canDeleteCurrent = $derived(!!current && canDeleteResource(workspace, current));
   const directChildIds = $derived(new Set(current ? children.map((child) => child.id) : rootIds));
+  // Physical children: folder contents, or at home only items Notework created in its own storage.
+  // Everything else is a symbolic transition (links, and sources connected from the computer or GitHub).
+  const isChild = (node: StateNode) => current
+    ? directChildIds.has(node.id) : rootIds.includes(node.id) && appOwned(node.storage) && !node.path.length;
+  const entryLabel = (node: StateNode) => (isChild(node) ? 'child: ' : '') + node.name + (node.kind === 'directory' ? '/' : '');
   setGitHubRecovery({
     available: (id) => githubSources.some((source) => source.id === id),
     reconnect: reconnectGitHub
@@ -1291,13 +1296,13 @@
           {#if linking}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLinkTarget(node)} disabled={busy || loading || node.id === (linkOrigin?.id ?? ROOT)} />
-              <Action label={node.name + (node.kind === 'directory' ? '/' : '')} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
             </div>
           {:else if relocateTarget && node.kind === 'directory'}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLocation(node)} disabled={busy || loading} />
-              <Action label={node.name + '/'} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
           {:else if !choosing && selection}
@@ -1309,10 +1314,10 @@
           {:else if !choosing && node.kind === 'file' && directChildIds.has(node.id) && (!current || current.kind === 'directory')}
             <div class="file-navigation-row">
               <Action label="open" onSelect={() => { void openNode(node); }} disabled={busy || loading} />
-              <Action label={node.name} onSelect={() => navigate(node.id)} disabled={busy || loading} />
+              <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading} />
             </div>
           {:else}
-            <Action label={node.name + (node.kind === 'directory' ? '/' : '')} onSelect={() => navigate(node.id)} disabled={busy || loading}
+            <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading}
               dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
           {/if}
         {/each}

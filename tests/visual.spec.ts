@@ -1,7 +1,9 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { rasterPoint, alpha } from './raster-helpers';
+// Nav entries for direct children are labeled "child: <name>".
+const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 type Hooked = HTMLElement & { visualEditor: { layers: { entry: { file: string; kind: string }; missing: boolean }[]; state: { color: string } } };
 
 async function drag(page: Page, canvas: Locator, points: number[][]) {
