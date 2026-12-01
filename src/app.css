@@ -205,7 +205,9 @@ button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-tou
 .drawing-tools { flex-wrap: wrap !important; align-items: center; row-gap: 0; }
 .drawing-tools > * { flex: none; }
 .visual-title { font-weight: 600; padding-inline: 4px; display: inline-flex; align-items: center; }
-.visual-title.unsaved::after { content: '•'; margin-left: 4px; opacity: .7; }
+/* The unsaved dot always keeps its space, so the first stroke does not widen the title and reflow the toolbar under the pen. */
+.visual-title::after { content: '•'; margin-left: 4px; opacity: 0; }
+.visual-title.unsaved::after { opacity: .7; }
 .transform-slider { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; }
 .transform-slider .keyflow-slider { padding: 0 .25rem; gap: .4rem; }
 .transform-slider [role=slider] { min-width: 7rem; }

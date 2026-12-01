@@ -782,7 +782,10 @@
             indentUnit.of('  '), EditorState.tabSize.of(2),
             EditorView.contentAttributes.of({ 'aria-label': `edit ${node.name}`, spellcheck: 'false' }),
             keymap.of([
-              indentWithTab, ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap
+              indentWithTab, ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap,
+              // In Vim mode Ctrl+F is Vim's page down. Mod-F is Ctrl+F off macOS, so drop it there;
+              // the toolbar's find button still opens search.
+              ...(vimMode ? searchKeymap.filter((binding) => binding.key !== 'Mod-f') : searchKeymap)
             ]),
             EditorView.updateListener.of((update) => {
               if (!update.docChanged) return;
