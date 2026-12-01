@@ -16,7 +16,6 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('Enter confirms a new name and restores shortcuts without creating until explicitly chosen', async ({ page }) => {
-  await button(page, 'app settings').click();
   await button(page, 'create new file/folder').click();
   const name = page.getByLabel('name', { exact: true });
   await name.fill('keyboard-note.txt');
@@ -46,7 +45,6 @@ test('Enter confirms a new name and restores shortcuts without creating until ex
 });
 
 test('Enter preserves the search query and restores navigation shortcuts', async ({ page }) => {
-  await button(page, 'app settings').click();
   await button(page, 'create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('find-me.txt');
   await button(page, 'create text file').click();

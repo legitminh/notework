@@ -9,7 +9,7 @@ async function drag(page: Page, canvas: Locator, points: number[][]) {
   await page.mouse.up();
 }
 async function createVisual(page: Page, name = 'sketch') {
-  await page.goto('/'); await button(page, 'app settings').click(); await button(page, 'create new file/folder').click();
+  await page.goto('/'); await button(page, 'create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await expect(page.locator('.creation-option').filter({ has: button(page, 'create visual document') }).getByLabel('path for page text file', { exact: true })).toHaveText(`home/${name}/${name}.visual`);
   await button(page, 'create visual document').click();

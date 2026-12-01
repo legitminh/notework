@@ -28,7 +28,7 @@ export async function expectInk(canvas:Locator, rows:number[], count:number) {
  */
 export async function seedImage(page: Page, name: string, width = 1024, height = 512, layers = 1) {
   const action = (label: string) => page.locator(`[data-action=${JSON.stringify(label)}] button, button[data-action=${JSON.stringify(label)}]`);
-  await action('app settings').click(); await action('create new file/folder').click();
+  await action('create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await action('create text file').click();
   await expect(action('open')).toBeVisible();

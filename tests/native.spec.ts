@@ -226,7 +226,6 @@ test('the native app moves notes from browser storage into native storage', asyn
   await page.evaluate(() => localStorage.setItem('as-pwa', '1'));
   await page.reload();
   await expect(button(page, 'app settings')).toBeEnabled();
-  await button(page, 'app settings').click();
   await button(page, 'create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('old notes');
   await button(page, 'create folder').click();

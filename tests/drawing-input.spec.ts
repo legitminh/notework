@@ -7,7 +7,6 @@ async function create(page: Page, name: string, format: 'svg' | 'png') {
   await page.goto('/');
   if (format === 'png') await seedImage(page, name);
   else {
-    await action(page, 'app settings').click();
     await action(page, 'create new file/folder').click();
     await page.getByLabel('name', { exact: true }).fill(name);
     await action(page, 'create svg file').click();
