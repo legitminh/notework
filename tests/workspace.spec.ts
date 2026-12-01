@@ -236,6 +236,24 @@ test('folder direct children, file display, parent navigation, and browser back'
   await expect(page.getByRole('heading', { name: 'Adobe/' })).toBeVisible();
 });
 
+test('quick browser back then forward ends on the page history points to', async ({ page }) => {
+  await connectDocuments(page);
+  await button(page, 'Documents/').click();
+  await button(page, 'Adobe/').click();
+  await button(page, 'notes.txt').click();
+  await expect(page.getByRole('heading', { name: 'notes.txt' })).toBeVisible();
+  await button(page, '..').click();
+  await expect(page.getByRole('heading', { name: 'Adobe/' })).toBeVisible();
+  // Forward arrives while the back navigation is still loading; the app must follow history.
+  for (let i = 0; i < 3; i++) {
+    await page.goBack();
+    await page.goForward();
+    await expect(page.getByRole('heading', { name: 'Adobe/' })).toBeVisible();
+    await page.waitForTimeout(300);
+    await expect(page.getByRole('heading', { name: 'Adobe/' })).toBeVisible();
+  }
+});
+
 test('direct child files pair open and filename actions only in their parent folder', async ({ page }) => {
   await connectDocuments(page);
   await button(page, 'Documents/').click();

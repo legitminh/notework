@@ -242,6 +242,8 @@
   let displayElement = $state<HTMLElement>();
   let navigationVersion = 0;
   let pendingHistory: string | undefined;
+  /** Where the latest navigation is heading; set until it finishes or a newer one starts. */
+  let navigationTarget: string | undefined;
   let refreshVersion = 0;
   const currentId = $derived(current?.id ?? ROOT);
   let contentSearch = $state(false);
@@ -411,7 +413,9 @@
   $effect(() => {
     const routeId = page.state.notework ?? ROOT;
     if (loading) return;
-    untrack(() => { if (!editing && routeId !== currentId && routeId !== pendingHistory) void navigate(routeId, false); });
+    // Compare with where navigation is heading, not only what is shown: after a quick Back then
+    // Forward, history can return to the shown page while Back's navigation is still loading.
+    untrack(() => { if (!editing && routeId !== (navigationTarget ?? currentId) && routeId !== pendingHistory) void navigate(routeId, false); });
   });
 
   // Open editors keep their toolbar in view; only the editor area scrolls.
@@ -491,10 +495,11 @@
   }
 
   async function navigate(id: string, updateHistory = true, recordVisit = true, openLocation?: PreviewLocation) {
+    navigationTarget = id;
     const operation = performNavigate(id, updateHistory, recordVisit, openLocation);
     pendingNavigation = operation;
     try { await operation; }
-    finally { if (pendingNavigation === operation) pendingNavigation = undefined; }
+    finally { if (pendingNavigation === operation) { pendingNavigation = undefined; navigationTarget = undefined; } }
   }
 
   async function performNavigate(id: string, updateHistory: boolean, recordVisit: boolean, openLocation?: PreviewLocation) {
