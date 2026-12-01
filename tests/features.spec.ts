@@ -42,7 +42,7 @@ test('keyboard defaults, persisted settings, virtual ASCII text and real flick i
   await expect(choiceMenu(page, 'virtual keyboard layout')).toHaveAttribute('data-value', 'ascii');
   await action(page, 'virtual keyboard: off').click();
   await expect(page.getByRole('region', { name: 'ASCII keyboard', exact: true })).toBeVisible();
-  await action(page, 'back to app settings').click();
+  await action(page, 'back to app settings').click(); await action(page, 'close app settings').click();
   await action(page, 'create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('keys.txt');
   await action(page, 'create text file').click();
@@ -104,7 +104,7 @@ test('mod-4 uses spare space without narrowing editors and alternates gray with 
   await page.setViewportSize({ width: 1800, height: 900 });
   await action(page, 'app settings').click(); await action(page, 'text editor').click();
   await action(page, 'line numbers: on').click();
-  await action(page, 'back to app settings').click();
+  await action(page, 'back to app settings').click(); await action(page, 'close app settings').click();
   await action(page, 'create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('lines.txt'); await action(page, 'create text file').click();
   await action(page, 'open').click();
@@ -466,7 +466,8 @@ test('page and inline drawing tools take their font size from the min-box settin
   });
   await action(page, 'app settings').click(); await action(page, 'appearance').click();
   await action(page, 'larger type').click(); await action(page, 'larger type').click();
-  await action(page, 'back to app settings').click(); await action(page, 'create new file/folder').click();
+  await action(page, 'back to app settings').click(); await action(page, 'close app settings').click();
+  await action(page, 'create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('sizes.txt'); await action(page, 'create text file').click();
   await action(page, 'open').click();
   await expect(textTools(page)).toBeVisible();
