@@ -26,7 +26,6 @@ test('WebKit persistent storage creates folders, text, and drawings without clon
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(baseURL!);
     const action = (name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
-    await action('app settings').click();
     await action('create new file/folder').click();
     await page.getByLabel('name', { exact: true }).fill('iPad notes');
     await action('create folder').click();

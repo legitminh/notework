@@ -37,8 +37,7 @@ async function insertDrawing(page: Page) {
   await page.keyboard.press('ArrowDown');
 }
 
-async function startCreate(page: Page, location: 'home' | 'folder' = 'home') {
-  if (location === 'home') await button(page, 'app settings').click();
+async function startCreate(page: Page) {
   await button(page, 'create new file/folder').click();
 }
 
@@ -177,15 +176,15 @@ async function seedLegacyGraph(page: Page, options: { hideAdobe?: boolean; cycle
 }
 
 test('empty home, exact navigation order, native scrolling, and keyboard activation', async ({ page }) => {
-  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'app settings']);
+  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'app settings', 'create new file/folder']);
   await expect(page.locator('nav hr')).toHaveCount(1);
   await expect(page.getByRole('region', { name: 'current state' }).getByRole('heading', { name: 'home' })).toBeVisible();
-  await expect(button(page, 'create new file/folder')).toHaveCount(0);
+  await expect(button(page, 'create new file/folder')).toBeEnabled();
   await expect(page.locator('.viewport')).toHaveCSS('overflow-y', 'auto');
   const shortcut = await button(page, 'app settings').locator('.pending_route').textContent();
   await page.keyboard.press(shortcut!.trim());
   await expect(page.getByRole('heading', { name: 'app settings' })).toBeVisible();
-  await expect(button(page, 'create new file/folder')).toBeEnabled();
+  await expect(button(page, 'create new file/folder')).toHaveCount(0);
   await page.evaluate(() => localStorage.setItem('notework:keyflow:lockstep_scrolling', 'true'));
   await page.reload();
   await expect(button(page, 'app settings')).toBeEnabled();
@@ -2173,7 +2172,7 @@ for (const storage of ['browser', 'local'] as const) {
     await toolbar(page, 'exit').click();
     await button(page, '..').click();
     // Nested page folders inherit the same storage source.
-    await startCreate(page, 'folder'); await name.fill('child'); await button(page, 'create page folder').click();
+    await startCreate(page); await name.fill('child'); await button(page, 'create page folder').click();
     await expect(page.getByRole('heading', { name: 'child/', exact: true })).toBeVisible();
     await expect(button(page, 'child.main')).toBeVisible();
     const graph = await storedGraph(page);
@@ -2188,7 +2187,7 @@ for (const storage of ['browser', 'local'] as const) {
 
 test('page folder creation does not overwrite duplicates and removes incomplete folders on failure', async ({ page }) => {
   await connectDocuments(page); await button(page, 'Documents/').click();
-  await startCreate(page, 'folder');
+  await startCreate(page);
   const name = page.getByLabel('name', { exact: true });
   await name.fill('Adobe'); await button(page, 'create page folder').click();
   await expect(page.getByRole('alert')).toContainText('already exists');
@@ -2230,7 +2229,7 @@ test('folder creation previews paths and opens new folders, text files, and SVG 
   await expect(button(page, 'Research/')).toBeVisible();
   await button(page, 'Research/').click();
 
-  await startCreate(page, 'folder');
+  await startCreate(page);
   await name.fill('notes.txt');
   await expect(page.getByLabel('path for text file', { exact: true })).toHaveText('Documents/Research/notes.txt');
   await button(page, 'create text file').click();
@@ -2243,7 +2242,7 @@ test('folder creation previews paths and opens new folders, text files, and SVG 
   await toolbar(page, 'exit').click();
   await button(page, '..').click();
 
-  await startCreate(page, 'folder');
+  await startCreate(page);
   await name.fill('diagram');
   await button(page, 'create svg file').click();
   await expect(page.getByRole('heading', { name: 'diagram.svg', exact: true })).toBeVisible();
@@ -2278,7 +2277,7 @@ test('folder creation previews paths and opens new folders, text files, and SVG 
 test('creation rejects invalid and duplicate names without overwriting existing resources', async ({ page }) => {
   await connectDocuments(page);
   await button(page, 'Documents/').click();
-  await startCreate(page, 'folder');
+  await startCreate(page);
   const name = page.getByLabel('name', { exact: true });
   for (const invalid of ['..', 'one/two', '.git']) {
     await name.fill(invalid);
@@ -2341,10 +2340,10 @@ test('folder configuration rename moves descendants and rewrites links through r
   await startCreate(page);
   await page.getByLabel('name', { exact: true }).fill('Project');
   await button(page, 'create folder').click();
-  await startCreate(page, 'folder');
+  await startCreate(page);
   await page.getByLabel('name', { exact: true }).fill('Nested');
   await button(page, 'create folder').click();
-  await startCreate(page, 'folder');
+  await startCreate(page);
   await page.getByLabel('name', { exact: true }).fill('note.txt');
   await button(page, 'create text file').click();
   await openEditor(page);
@@ -2446,7 +2445,7 @@ test('SVG page references resolve and rename drawings across folders and storage
   await startCreate(page);
   await page.getByLabel('name', { exact: true }).fill('Art');
   await button(page, 'create folder').click();
-  await startCreate(page, 'folder');
+  await startCreate(page);
   await page.getByLabel('name', { exact: true }).fill('shared');
   await button(page, 'create svg file').click();
   await openEditor(page);
@@ -2505,7 +2504,7 @@ test('home is a virtual folder with mixed sources and the shared creation screen
   await button(page, 'app settings').click();
   const settings = page.getByRole('region', { name: 'app settings' });
   await expect(settings.getByText('create document', { exact: true })).toHaveCount(0);
-  await expect(settings.locator('[data-action="create new file/folder"]')).toHaveCount(1);
+  await expect(settings.locator('[data-action="create new file/folder"]')).toHaveCount(0);
   await expect(page.getByLabel('document name', { exact: true })).toHaveCount(0);
   await button(page, 'close app settings').click();
 
@@ -2514,7 +2513,7 @@ test('home is a virtual folder with mixed sources and the shared creation screen
   await expect(page.getByLabel('path for folder', { exact: true })).toHaveText('home/Notebook/');
   await button(page, 'create folder').click();
   await expect(page.getByRole('heading', { name: 'Notebook/', exact: true })).toBeVisible();
-  await startCreate(page, 'folder');
+  await startCreate(page);
   await page.getByLabel('name', { exact: true }).fill('entry.txt');
   await button(page, 'create text file').click();
   await expect(page.getByRole('heading', { name: 'entry.txt', exact: true })).toBeVisible();
@@ -2880,7 +2879,7 @@ test('drawing touch gestures undo, redo, pan and zoom; stylus-only mode persists
 
 test('local creation denial and failed metadata saves leave no child or browser fallback', async ({ page }) => {
   await connectDocuments(page); await button(page, 'Documents/').click();
-  await startCreate(page, 'folder');
+  await startCreate(page);
   await page.getByLabel('name', { exact: true }).fill('denied.txt');
   await page.evaluate(() => localStorage.setItem('test-deny-write', 'yes'));
   await button(page, 'create text file').click();
@@ -3183,7 +3182,7 @@ test('relocate across storage sources requires Yes and supports moving back to h
 test('relocate folders through search preserves descendants and rewrites saved backlinks', async ({ page }) => {
   await createFolder(page, 'Archive'); await button(page, 'home').click();
   await createFolder(page, 'Project'); await createFolder(page, 'Nested', 'folder');
-  await startCreate(page, 'folder'); await page.getByLabel('name', { exact: true }).fill('note.txt'); await button(page, 'create text file').click();
+  await startCreate(page); await page.getByLabel('name', { exact: true }).fill('note.txt'); await button(page, 'create text file').click();
   await openEditor(page); await page.getByRole('textbox', { name: 'edit note.txt' }).fill('Folder content');
   await toolbar(page, 'exit').click(); await button(page, 'home').click();
   await createNote(page, 'index.txt');
@@ -3345,7 +3344,6 @@ test('Keyflow picker shortcuts are scoped, disabled actions stay unregistered, a
 });
 
 test('Keyflow drawing buttons retain accessible toggle states and keyboard actions', async ({ page }) => {
-  await button(page, 'app settings').click();
   await button(page, 'create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('keyflow-drawing');
   await button(page, 'create svg file').click();

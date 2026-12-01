@@ -1281,6 +1281,7 @@
           {/if}
         {:else}
           <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
+          <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
         {/if}
         <hr />
         {#if current}
@@ -1592,8 +1593,6 @@
     <Action label="close app settings" keys={relocateTarget ? undefined : 'esc'} onSelect={() => { void closeSettings(); }} />
     <section class="panel" aria-labelledby="settings-heading">
       <h1 id="settings-heading">app settings</h1>
-      <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
-      <h2>settings</h2>
       {#each settingsSections as section (section.id)}
         <Action label={section.label} onSelect={() => { void showSettings(section.id); }} />
       {/each}

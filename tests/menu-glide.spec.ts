@@ -8,7 +8,7 @@ const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?
 const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 type Editor = { state: { color: string; brush: string; tool: string }; brushSize(kind: string): number; activeLayer: { id: string }; layers: unknown[]; transform?: unknown };
 async function createVisual(page: Page, name: string) {
-  await page.goto('/'); await button(page, 'app settings').click(); await button(page, 'create new file/folder').click();
+  await page.goto('/'); await button(page, 'create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await button(page, 'create visual document').click();
   await page.getByLabel('width in pixels').fill('400'); await page.getByLabel('height in pixels').fill('200');
