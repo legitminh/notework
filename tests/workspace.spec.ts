@@ -3596,7 +3596,7 @@ test('create link picks any resource in nav mode and follows it through rename a
   await expect(page.getByRole('heading', { name: 'target.txt', exact: true })).toBeVisible();
   await button(page, 'home').click();
   await button(page, 'Hub/').click();
-  await startCreate(page, 'folder');
+  await startCreate(page);
   // Each creation button shares its line with the annotation of what it creates.
   const folderButton = (await button(page, 'create folder').boundingBox())!;
   const folderPath = (await page.getByLabel('path for folder').boundingBox())!;
@@ -3609,7 +3609,7 @@ test('create link picks any resource in nav mode and follows it through rename a
   await expect(banner).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Hub/', exact: true })).toBeVisible();
 
-  await startCreate(page, 'folder');
+  await startCreate(page);
   await button(page, 'create link').click();
   await button(page, 'home').click();
   await expect(button(page, 'open')).toHaveCount(0);
