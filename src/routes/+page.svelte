@@ -65,7 +65,7 @@
   let children = $state.raw<StateNode[]>([]);
   let rootIds = $state.raw<string[]>([]);
   let permissions = $state<Record<string, PermissionState>>({});
-  let panel = $state<'settings' | 'configure' | 'github' | null>(null);
+  let panel = $state<'settings' | 'configure' | 'selection' | 'github' | null>(null);
   let loading = $state(true);
   let busy = $state(false);
   let picking = $state(false);
@@ -218,7 +218,11 @@
   let renameName = $state('');
   let renameError = $state.raw<unknown>();
   let renameTarget = $state.raw<StateNode | null>(null);
-  let relocateTarget = $state.raw<StateNode | null>(null);
+  /** Resources being relocated together: the configured one, or every multiselected item. */
+  let relocateTargets = $state.raw<StateNode[]>([]);
+  const relocateTarget = $derived(relocateTargets[0] ?? null);
+  /** Where cancelling a relocation returns to. */
+  let relocateOrigin = ROOT;
   let relocateDestination = $state.raw<StateNode | null>(null);
   let relocateDialog: HTMLDialogElement;
   /** The folder a link is being created from (null is home); undefined when not linking. */
@@ -226,7 +230,13 @@
   const linking = $derived(linkOrigin !== undefined);
   /** Relocating and linking both pick a resource in nav mode instead of opening files. */
   const choosing = $derived(!!relocateTarget || linking);
+  /** Items chosen in multiselect; null when not multiselecting. */
+  let selection = $state.raw<StateNode[] | null>(null);
+  const selecting = $derived(selection !== null);
+  const selectedIds = $derived(new Set(selection?.map((node) => node.id)));
+  const itemCount = (count: number) => `${count} ${count === 1 ? 'item' : 'items'}`;
   let deleteDialog: HTMLDialogElement;
+  let deleteManyDialog: HTMLDialogElement;
   let deleteTarget = $state.raw<StateNode | null>(null);
   const resourceType = $derived(current?.kind === 'directory' ? 'folder' : 'file');
   let displayElement = $state<HTMLElement>();
@@ -574,7 +584,8 @@
     refreshVersion++;
     try {
       const result = await renameResource(workspace, renameTarget, renameName);
-      if (relocateTarget) relocateTarget = await workspace.node(result.remap(relocateTarget.id));
+      if (relocateTargets.length) relocateTargets = await Promise.all(relocateTargets.map((node) => workspace.node(result.remap(node.id))));
+      if (selection) selection = await liveSelection(selection, result.remap);
       if (linkOrigin) linkOrigin = await workspace.node(result.remap(linkOrigin.id));
       current = result.node;
       await goto(location.pathname, { state: { notework: current.id }, shallow: true, replace: true, reset: false });
@@ -587,41 +598,155 @@
 
   function startRelocate() {
     if (!current || busy || choosing || githubRoot) return;
-    relocateTarget = current;
+    relocateTargets = [current]; relocateOrigin = current.id;
     panel = null; message = '';
     state_viewport.viewport?.scrollTo({ top: 0 });
   }
 
   async function cancelRelocate() {
     if (!relocateTarget || busy) return;
-    const origin = relocateTarget.id;
-    relocateTarget = null; creating = false;
-    await navigate(origin);
+    relocateTargets = []; creating = false;
+    await navigate(relocateOrigin);
   }
+
+  const crossesStorage = (node: StateNode, destination: StateNode | null) => node.storage !== (destination?.storage ?? homeStorage) ||
+    (node.storage === 'github' && node.sourceId !== destination?.sourceId);
 
   function chooseLocation(destination: StateNode | null) {
     if (!relocateTarget || busy || (destination && destination.kind !== 'directory')) return;
     relocateDestination = destination;
-    if (relocateTarget.storage !== (destination?.storage ?? homeStorage) ||
-      (relocateTarget.storage === 'github' && relocateTarget.sourceId !== destination?.sourceId)) relocateDialog.showModal();
+    if (relocateTargets.some((node) => crossesStorage(node, destination))) relocateDialog.showModal();
     else void finishRelocate();
   }
 
   async function finishRelocate() {
     if (!relocateTarget || busy) return;
     busy = true; message = ''; refreshVersion++;
+    const targets = relocateTargets;
+    const destination = relocateDestination;
+    if (targets.length === 1 && !selecting) {
+      try {
+        const result = await relocateResource(workspace, targets[0], destination);
+        relocateDialog.close();
+        relocateTargets = []; relocateDestination = null;
+        permissions[result.node.sourceId] = 'granted';
+        await navigate(result.node.id);
+        message = result.warning;
+        void updateStorage();
+      } catch (error) {
+        relocateDialog.close();
+        message = error;
+      } finally { busy = false; }
+      return;
+    }
+    // Multiselect: move each item in turn and report the first failure with what already moved.
+    const warnings: string[] = [];
+    let moved = 0;
+    let failure: unknown;
     try {
-      const result = await relocateResource(workspace, relocateTarget, relocateDestination);
+      for (const node of targets) {
+        try {
+          const result = await relocateResource(workspace, node, destination);
+          permissions[result.node.sourceId] = 'granted';
+          if (result.warning) warnings.push(result.warning);
+          moved++;
+        } catch (error) { failure = error; break; }
+      }
+    } finally {
       relocateDialog.close();
-      relocateTarget = null; relocateDestination = null;
-      permissions[result.node.sourceId] = 'granted';
-      await navigate(result.node.id);
-      message = result.warning;
-      void updateStorage();
-    } catch (error) {
-      relocateDialog.close();
-      message = error;
-    } finally { busy = false; }
+      relocateTargets = []; relocateDestination = null;
+      busy = false;
+    }
+    if (!failure) selection = null;
+    else selection = await liveSelection(selection ?? []);
+    await persist();
+    await navigate(destination?.id ?? ROOT);
+    void updateStorage();
+    const where = destination ? `${destination.name}/` : 'home';
+    message = failure
+      ? `moved ${itemCount(moved)} into ${where}, then stopped: ${failure instanceof Error ? failure.message : String(failure)}`
+      : [`moved ${itemCount(moved)} into ${where}.`, ...warnings].join(' ');
+  }
+
+  /** Drop selected items whose ancestor is also selected: moving or deleting the ancestor already covers them. */
+  function outermost(nodes: StateNode[]) {
+    const within = (node: StateNode, ancestor: StateNode) => ancestor.kind === 'directory' && ancestor.sourceId === node.sourceId &&
+      ancestor.path.length < node.path.length && ancestor.path.every((part, index) => node.path[index] === part);
+    return nodes.filter((node) => !nodes.some((other) => other !== node && within(node, other)));
+  }
+
+  /** Reload selected nodes, following renames and dropping any that no longer exist. */
+  async function liveSelection(nodes: StateNode[], remap: (id: string) => string = (id) => id) {
+    const live = await Promise.all(nodes.map((node) => workspace.node(remap(node.id)).catch(() => undefined)));
+    return live.filter((node): node is StateNode => !!node);
+  }
+
+  async function startMultiselect() {
+    if (current?.kind !== 'directory' || busy || choosing) return;
+    selection = []; panel = null; message = '';
+    await tick();
+    state_viewport.viewport?.scrollTo({ top: 0 });
+  }
+
+  function endMultiselect() {
+    if (busy || choosing) return;
+    selection = null; panel = null;
+  }
+
+  function toggleSelected(node: StateNode) {
+    if (!selection || busy) return;
+    selection = selectedIds.has(node.id) ? selection.filter((item) => item.id !== node.id) : [...selection, node];
+  }
+
+  const canDeleteSelection = $derived(!!selection?.length && selection.every((node) => canDeleteResource(workspace, node)));
+  const canRelocateSelection = $derived(!!selection?.length && selection.every((node) => !(node.storage === 'github' && !node.path.length)));
+
+  function relocateSelection() {
+    if (!selection?.length || busy || choosing || !canRelocateSelection) return;
+    relocateTargets = outermost(selection); relocateOrigin = currentId;
+    panel = null; message = '';
+    state_viewport.viewport?.scrollTo({ top: 0 });
+  }
+
+  function confirmDeleteSelection() {
+    if (!selection?.length || busy || !canDeleteSelection) return;
+    deleteManyDialog.showModal();
+  }
+
+  async function deleteSelection() {
+    if (!selection?.length || busy) return;
+    busy = true;
+    const targets = outermost(selection);
+    let deleted = 0;
+    let failure: unknown;
+    try {
+      for (const node of targets) {
+        try {
+          await deleteResource(workspace, node);
+          workspace.forget(node.id);
+          deleted++;
+        } catch (error) { failure = error; break; }
+      }
+    } finally {
+      deleteManyDialog.close();
+      panel = null;
+      busy = false;
+    }
+    selection = failure ? await liveSelection(selection ?? []) : null;
+    // Leave a folder that was deleted for its nearest remaining ancestor.
+    let destination = currentId;
+    while (destination !== ROOT) {
+      try { await workspace.node(destination); break; }
+      catch {
+        const [sourceId, ...path] = JSON.parse(destination) as string[];
+        destination = path.length ? nodeId(sourceId, path.slice(0, -1)) : ROOT;
+      }
+    }
+    if (destination !== currentId) await navigate(destination);
+    await persist();
+    message = failure
+      ? `deleted ${itemCount(deleted)}, then stopped: ${failure instanceof Error ? failure.message : String(failure)}`
+      : `deleted ${itemCount(deleted)}.`;
   }
 
   async function startLink() {
@@ -902,10 +1027,8 @@
     try {
       await deleteResource(workspace, node);
       workspace.forget(node.id);
-      if (relocateTarget) {
-        try { relocateTarget = await workspace.node(relocateTarget.id); }
-        catch (error) { if (isMissing(error)) relocateTarget = null; }
-      }
+      if (relocateTargets.length) relocateTargets = await liveSelection(relocateTargets);
+      if (selection) selection = await liveSelection(selection);
       if (linkOrigin) {
         try { linkOrigin = await workspace.node(linkOrigin.id); }
         catch (error) { if (isMissing(error)) linkOrigin = undefined; }
@@ -1049,13 +1172,18 @@
     <main class="app" class:editing-view={editing && !!current} aria-label="notework" aria-busy={loading}>
       {#if relocateTarget}
         <aside class="relocate-banner" aria-label="relocate" aria-live="polite">
-          <p>choose location for {relocateTarget.name}</p>
+          <p>choose location for {relocateTargets.length === 1 ? relocateTarget.name : itemCount(relocateTargets.length)}</p>
           <Control class="cancel-relocate" onclick={cancelRelocate} disabled={busy || loading} keys="esc">cancel relocate</Control>
         </aside>
       {:else if linking}
         <aside class="relocate-banner" aria-label="create link" aria-live="polite">
           <p>choose a resource to link from {linkOrigin ? linkOrigin.name + '/' : 'home'}</p>
           <Control class="cancel-relocate" onclick={cancelLink} disabled={busy || loading} keys="esc">cancel link</Control>
+        </aside>
+      {:else if selection && !editing && !creating}
+        <aside class="relocate-banner" aria-label="multiselect" aria-live="polite">
+          <p>multiselect · {itemCount(selection.length)} selected</p>
+          <Control class="cancel-relocate" onclick={endMultiselect} disabled={busy || loading} keys="esc">end multiselect</Control>
         </aside>
       {/if}
       {#if creating && (!current || current.kind === 'directory')}
@@ -1083,7 +1211,7 @@
       {#snippet panelContents()}
       <div bind:this={panelElement}>
         {#if panel}
-          <div class="panel-controls"><Action label={`close ${panel === 'settings' ? 'app settings' : panel === 'configure' ? `configure ${resourceType}` : panel}`} onSelect={() => { panel = null; }} /></div>
+          <div class="panel-controls"><Action label={`close ${panel === 'settings' ? 'app settings' : panel === 'configure' ? `configure ${resourceType}` : panel === 'selection' ? `config ${itemCount(selection?.length ?? 0)}` : panel}`} onSelect={() => { panel = null; }} /></div>
         {/if}
         {#if panel === 'configure' && current}
           <section class="panel" aria-labelledby="configure-heading">
@@ -1101,8 +1229,29 @@
               <Action label={`relocate this ${resourceType}`} onSelect={startRelocate} disabled={busy || !!relocateTarget} />
               <Action label={`delete this ${resourceType}`} onSelect={confirmDelete} disabled={busy || !canDeleteCurrent} />
             {/if}
+            {#if current.kind === 'directory'}
+              <Action label="start multiselect" onSelect={startMultiselect} disabled={busy || loading || choosing} />
+            {/if}
             {#if !githubRoot && !canDeleteCurrent}
               <p class="muted">reconnect this {resourceType} through its containing folder to delete it from Notework.</p>
+            {/if}
+          </section>
+        {:else if panel === 'selection' && selection}
+          <section class="panel" aria-labelledby="selection-heading">
+            <h2 id="selection-heading">config {itemCount(selection.length)}</h2>
+            {#if selection.length}
+              <ul class="selection-list">
+                {#each selection as node (node.id)}<li>{workspace.label(node)}{node.kind === 'directory' ? '/' : ''}</li>{/each}
+              </ul>
+            {:else}
+              <p class="muted">choose select beside files and folders to add them.</p>
+            {/if}
+            <Action label={`relocate ${itemCount(selection.length)}`} onSelect={relocateSelection} disabled={busy || choosing || !canRelocateSelection} />
+            <Action label={`delete ${itemCount(selection.length)}`} onSelect={confirmDeleteSelection} disabled={busy || !canDeleteSelection} />
+            <Action label="clear selection" onSelect={() => { selection = []; }} disabled={busy || !selection.length} />
+            <Action label="end multiselect" onSelect={endMultiselect} disabled={busy} />
+            {#if selection.length && !canDeleteSelection}
+              <p class="muted">some selected items must be reconnected through their containing folder before they can be deleted.</p>
             {/if}
           </section>
         {:else if panel === 'github'}
@@ -1112,7 +1261,12 @@
       {/snippet}
       <nav aria-label="state navigation">
         <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
-        {#if current}
+        {#if selection}
+          <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
+            onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
+            {#snippet children()}{@render panelContents()}{/snippet}
+          </Menu>
+        {:else if current}
           <Menu label={`configure ${resourceType}`} open={panel !== null} disabled={(busy || loading) && panel === null}
             onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
             {#snippet children()}{@render panelContents()}{/snippet}
@@ -1145,6 +1299,12 @@
               <Action label="choose" onSelect={() => chooseLocation(node)} disabled={busy || loading} />
               <Action label={node.name + '/'} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.id} dropActive={dropHover === node.id} />
+            </div>
+          {:else if !choosing && selection}
+            <div class="file-navigation-row" class:selected={selectedIds.has(node.id)}>
+              <Action label={selectedIds.has(node.id) ? 'unselect' : 'select'} onSelect={() => toggleSelected(node)} disabled={busy || loading} />
+              <Action label={node.name + (node.kind === 'directory' ? '/' : '')} onSelect={() => navigate(node.id)} disabled={busy || loading}
+                dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
             </div>
           {:else if !choosing && node.kind === 'file' && directChildIds.has(node.id) && (!current || current.kind === 'directory')}
             <div class="file-navigation-row">
@@ -1218,8 +1378,13 @@
   </dialog>
   <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={relocateDialog} aria-labelledby="relocate-heading"
     oncancel={(event) => { if (busy) event.preventDefault(); }}>
-    <h2 id="relocate-heading">relocate {relocateTarget?.kind === 'directory' ? 'folder' : 'file'} to {storageLabel(relocateDestination?.storage ?? homeStorage)}?</h2>
-    <p class="muted">this creates “{relocateTarget?.name}”{relocateTarget?.kind === 'directory' ? ' and all its contents' : ''} in {storageLabel(relocateDestination?.storage ?? homeStorage)} at {relocateDestination ? workspace.label(relocateDestination) : 'home'}, then deletes the original from {storageLabel(relocateTarget?.storage ?? homeStorage)}.</p>
+    {#if relocateTargets.length > 1}
+      <h2 id="relocate-heading">relocate {itemCount(relocateTargets.length)} to {storageLabel(relocateDestination?.storage ?? homeStorage)}?</h2>
+      <p class="muted">items from other storage are created in {storageLabel(relocateDestination?.storage ?? homeStorage)} at {relocateDestination ? workspace.label(relocateDestination) : 'home'}, with all their contents, then the originals are deleted.</p>
+    {:else}
+      <h2 id="relocate-heading">relocate {relocateTarget?.kind === 'directory' ? 'folder' : 'file'} to {storageLabel(relocateDestination?.storage ?? homeStorage)}?</h2>
+      <p class="muted">this creates “{relocateTarget?.name}”{relocateTarget?.kind === 'directory' ? ' and all its contents' : ''} in {storageLabel(relocateDestination?.storage ?? homeStorage)} at {relocateDestination ? workspace.label(relocateDestination) : 'home'}, then deletes the original from {storageLabel(relocateTarget?.storage ?? homeStorage)}.</p>
+    {/if}
     <div class="editor-controls">
       <Control onclick={() => relocateDialog.close()} disabled={busy || loading}>no</Control>
       <Control onclick={finishRelocate} disabled={busy || loading}>yes</Control>
@@ -1232,6 +1397,15 @@
     <div class="editor-controls">
       <Control onclick={() => deleteDialog.close()} disabled={busy || loading}>cancel</Control>
       <Control onclick={deleteCurrent} disabled={busy || loading}>delete {deleteTarget?.kind === 'directory' ? 'folder' : 'file'}</Control>
+    </div>
+  </dialog>
+  <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={deleteManyDialog} aria-labelledby="delete-many-heading"
+    oncancel={(event) => { if (busy) event.preventDefault(); }}>
+    <h2 id="delete-many-heading">delete {itemCount(selection?.length ?? 0)}?</h2>
+    <p class="muted">this permanently deletes {selection?.length === 1 ? `“${selection[0].name}”` : 'the selected files and folders'}{selection?.some((node) => node.kind === 'directory') ? ', including everything inside the folders' : ''}.</p>
+    <div class="editor-controls">
+      <Control onclick={() => deleteManyDialog.close()} disabled={busy || loading}>cancel</Control>
+      <Control onclick={deleteSelection} disabled={busy || loading}>delete {itemCount(selection?.length ?? 0)}</Control>
     </div>
   </dialog>
   <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={dropDialog} aria-labelledby="drop-heading"

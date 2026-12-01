@@ -3075,6 +3075,51 @@ test('relocate mode chooses folders only, cancels with Escape, and creates a des
   await button(page, 'Archive/').click(); await expect(button(page, 'travel.txt')).toHaveCount(0);
 });
 
+test('multiselect replaces open with select, then relocates and deletes the selected items together', async ({ page }) => {
+  await connectDocuments(page); await button(page, 'Documents/').click();
+  await button(page, 'configure folder').click();
+  await button(page, 'start multiselect').click();
+  await expect(page.getByRole('complementary', { name: 'multiselect' })).toContainText('0 items selected');
+  const actions = () => page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')));
+  expect(await actions()).toEqual(['search', 'config 0 items', 'home', '..', 'select', 'Adobe/', 'select', 'readme.txt', 'select', 'semantic proto-role inferences.pdf']);
+  const row = (name: string) => page.locator('.file-navigation-row').filter({ has: button(page, name) });
+  await row('readme.txt').locator('[data-action="select"] button').click();
+  await row('semantic proto-role inferences.pdf').locator('[data-action="select"] button').click();
+  await expect(row('readme.txt')).toHaveClass(/selected/);
+  const title = await button(page, 'readme.txt').locator('span').first().evaluate((node) => getComputedStyle(node));
+  expect(title.fontWeight).toBe('700'); expect(title.textDecorationLine).toBe('underline');
+  await expect(row('Adobe/')).not.toHaveClass(/selected/);
+  expect(await actions()).toEqual(['search', 'config 2 items', 'home', '..', 'select', 'Adobe/', 'unselect', 'readme.txt', 'unselect', 'semantic proto-role inferences.pdf']);
+
+  await button(page, 'config 2 items').click();
+  await expect(page.getByRole('heading', { name: 'config 2 items', exact: true })).toBeVisible();
+  await button(page, 'relocate 2 items').click();
+  await expect(page.getByText('choose location for 2 items', { exact: true })).toBeVisible();
+  await row('Adobe/').locator('[data-action="choose"] button').click();
+  await expect(page.getByRole('heading', { name: 'Adobe/', exact: true })).toBeVisible();
+  await expect(page.getByText('moved 2 items into Adobe/.')).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'multiselect' })).toHaveCount(0);
+  await expect(button(page, 'configure folder')).toBeVisible();
+  for (const name of ['notes.txt', 'readme.txt', 'semantic proto-role inferences.pdf']) await expect(button(page, name)).toBeVisible();
+
+  await button(page, 'configure folder').click(); await button(page, 'start multiselect').click();
+  await row('notes.txt').locator('[data-action="select"] button').click();
+  await row('readme.txt').locator('[data-action="select"] button').click();
+  await row('readme.txt').locator('[data-action="unselect"] button').click();
+  await row('readme.txt').locator('[data-action="select"] button').click();
+  await button(page, 'config 2 items').click(); await button(page, 'delete 2 items').click();
+  const dialog = page.getByRole('dialog', { name: 'delete 2 items?' });
+  await dialog.getByRole('button', { name: 'delete 2 items', exact: true }).click();
+  await expect(page.getByText('deleted 2 items.')).toBeVisible();
+  await expect(button(page, 'notes.txt')).toHaveCount(0); await expect(button(page, 'readme.txt')).toHaveCount(0);
+  await expect(button(page, 'semantic proto-role inferences.pdf')).toBeVisible();
+
+  await button(page, 'configure folder').click(); await button(page, 'start multiselect').click();
+  await page.getByRole('complementary', { name: 'multiselect' }).locator('button').click();
+  await expect(page.getByRole('complementary', { name: 'multiselect' })).toHaveCount(0);
+  await expect(button(page, 'create new file/folder')).toBeVisible();
+});
+
 test('relocate within computer storage moves the file without confirmation', async ({ page }) => {
   await connectDocuments(page); await button(page, 'Documents/').click(); await button(page, 'readme.txt').click();
   await startRelocate(page); await button(page, '..').click();
