@@ -484,18 +484,19 @@ test('page and inline drawing tools take their font size from the min-box settin
 test('line numbers label an image display as one tall line at its top left', async ({ page }) => {
   await create(page, 'numbered.txt'); await action(page, 'open').click();
   const text = page.getByRole('textbox', { name: 'edit numbered.txt' });
-  await text.fill('first\nsecond\n'); await text.press('Control+End');
+  await text.fill('first\nsecond\n'); await text.press('ControlOrMeta+End');
   await textTools(page).getByRole('button', { name: 'draw…', exact: true }).click();
   await page.getByRole('dialog', { name: 'choose drawing format' }).getByRole('button', { name: 'SVG', exact: true }).click();
   await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
-  await text.press('Control+Home');
+  await text.press('ControlOrMeta+Home');
   const preview = page.getByRole('button', { name: /^edit drawing / });
   await expect(preview).toBeVisible();
   const number = page.locator('.cm-lineNumbers .cm-gutterElement').filter({ hasText: /^3$/ });
   await expect(number).toBeVisible();
+  // CodeMirror re-measures the gutter in a later frame once the image has its size.
+  await expect.poll(async () => (await number.boundingBox())!.height - (await preview.boundingBox())!.height).toBeGreaterThan(-2);
   const [gutter, image] = [(await number.boundingBox())!, (await preview.boundingBox())!];
   expect(Math.abs(gutter.y - image.y)).toBeLessThanOrEqual(1);
-  expect(gutter.height).toBeGreaterThan(image.height - 2);
   expect(gutter.x + gutter.width).toBeLessThanOrEqual(image.x + 1);
 });
 

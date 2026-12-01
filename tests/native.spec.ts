@@ -176,6 +176,8 @@ test('native folders create and save machine files through the app', async ({ pa
   const file = () => page.evaluate(() => JSON.parse(localStorage.getItem('native-fs') ?? '{}')['/home/test/notes/fresh.txt']);
   await expect.poll(file).toEqual({ kind: 'file', content: '' });
   await button(page, 'open').click();
+  // The editor opens asynchronously; type once it is there.
+  await page.getByRole('textbox', { name: 'edit fresh.txt', exact: true }).click();
   await page.keyboard.type('saved on this computer');
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(async () => (await file())?.content).toContain('saved on this computer');
@@ -189,6 +191,8 @@ test('new items at home go to native storage, the app’s own folder on disk', a
   await button(page, 'app settings').click();
   // Native storage replaces the browser storage controls.
   await expect(button(page, 'keep browser storage')).toHaveCount(0);
+  // Creation lives in the home navigation, not in app settings.
+  await button(page, 'close app settings').click();
   await button(page, 'create new file/folder').click();
   await expect(page.getByText('new assets are saved inside this folder in native storage.')).toBeVisible();
   await page.getByLabel('name', { exact: true }).fill('home note.txt');

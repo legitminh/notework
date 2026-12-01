@@ -228,6 +228,8 @@ test('folder direct children, file display, parent navigation, and browser back'
   await button(page, '..').click();
   await expect(page.getByRole('heading', { name: 'Adobe/' })).toBeVisible();
   await page.goBack();
+  // The folder view also has open buttons, so wait for the file itself before going forward.
+  await expect(page.getByRole('heading', { name: 'notes.txt' })).toBeVisible();
   await expect(button(page, 'open')).toBeVisible();
   await expect(page.locator('.file-preview .cm-content')).toHaveAttribute('contenteditable', 'false');
   await page.goForward();
@@ -322,7 +324,10 @@ test('search spans connected sources from any file and respects hidden children'
   await page.getByRole('searchbox').fill('notes');
   await expect(page.locator('.search-status')).toContainText('1 result found');
   await button(page, 'notes.txt').click();
-  await expect(button(page, 'open')).toBeVisible();
+  // Choosing a result closes the search dialog and shows the file. Check the file view's own
+  // open action: while the views swap, another (disabled) open action can briefly coexist.
+  await expect(page.getByRole('dialog', { name: 'search', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'open: notes.txt', exact: true })).toBeEnabled();
   await openAllFileSearch(page);
   await page.getByRole('searchbox').fill('readme');
   await expect(page.locator('.search-status')).toContainText('1 result found');
@@ -1102,7 +1107,7 @@ test('Vim physical navigation keeps commands stable and character targets symbol
   await prompt.dispatchEvent('keydown', { key: 'ц', code: 'KeyW', bubbles: true, cancelable: true });
   await expect(prompt).toHaveValue('w');
   await page.keyboard.press('Enter');
-  await expect(page.getByText('saved in browser storage', { exact: true })).toBeVisible();
+  await expect(page.getByText('saved in native storage', { exact: true })).toBeVisible();
 
   await page.keyboard.press('Escape');
   await expect(page.getByRole('group', { name: 'editor toolbar' })).toBeFocused();
@@ -1833,8 +1838,9 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   const preview = page.getByRole('button', { name: /^edit drawing drawing-/ });
   await expect(preview).toBeVisible();
   const name = (await preview.getAttribute('aria-label'))!.slice('edit drawing '.length);
-  await expect(editor.locator('.cm-line').first()).toHaveText('before');
-  await expect(editor.locator('.cm-line').last()).toHaveText('after');
+  // The page directive renders as a widget, not a .cm-line. Inserting it also added a newline
+  // after the directive; Enter at the directive's end opens a line before that one.
+  await expect(editor.locator('.cm-line')).toHaveText(['before', 'after', '']);
   expect((await storedGraph(page)).sources.map((source) => source.name)).toEqual(['sketch.txt']);
 
   await preview.click();
@@ -1843,7 +1849,7 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   await expect(tools).toBeVisible();
   await expect(page.getByRole('group', { name: 'editor toolbar' })).toHaveCount(0);
   await expect(editor).not.toBeEditable();
-  await expect(editor.locator('.cm-line').last()).toHaveText('after');
+  await expect(editor.locator('.cm-line')).toHaveText(['before', 'after', '']);
   const box = (await canvas.boundingBox())!;
   const pageHeight = await canvas.evaluate((el) => (el as SVGSVGElement).viewBox.baseVal.height);
   expect(box.height).toBeCloseTo(box.width * pageHeight / 1024, 1);
@@ -1872,12 +1878,16 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   await expect(toolbar(page, 'brush')).toBeVisible();
   await expect(editor).toBeEditable();
   await expect(tools).toHaveCount(0);
+  // Exit leaves the cursor on the page command, which shows its source; leave that line.
+  await page.keyboard.press('ArrowDown');
   await expect(preview.locator('polyline')).toHaveCount(1);
   expect(Math.abs((await preview.boundingBox())!.width - box.width)).toBeLessThan(3);
   await preview.click();
   await expect(tools).toHaveCount(1);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   await expect(tools).toHaveCount(0);
+  await expect(editor).toBeEditable();
+  await page.keyboard.press('ArrowDown');
   expect((await preview.locator('svg').boundingBox())!.height).toBeLessThan(box.height + 4);
 
   // Move the directive as source text, and keep text after it.
@@ -2158,7 +2168,8 @@ for (const storage of ['browser', 'local'] as const) {
     await name.fill(' math.2999\b ');
     await expect(name).toHaveValue(' math.2999 ');
     const parent = storage === 'local' ? 'Documents' : 'home';
-    await expect(page.getByLabel('path for page text file', { exact: true })).toHaveText(`${parent}/math.2999/math.2999.main`);
+    await expect(page.locator('.creation-option').filter({ has: button(page, 'create page folder') })
+      .getByLabel('path for page text file', { exact: true })).toHaveText(`${parent}/math.2999/math.2999.main`);
     await button(page, 'create page folder').click();
     await expect(page.getByRole('heading', { name: 'math.2999/', exact: true })).toBeVisible();
     const main = page.locator('.file-navigation-row').filter({ has: button(page, 'math.2999.main') });
@@ -2216,6 +2227,8 @@ test('page folder creation does not overwrite duplicates and removes incomplete 
 test('folder creation previews paths and opens new folders, text files, and SVG states', async ({ page }) => {
   await connectDocuments(page);
   await button(page, 'Documents/').click();
+  // Read the shortcut only after the folder has opened and assigned its own keys.
+  await expect(page.getByRole('heading', { name: 'Documents/', exact: true })).toBeVisible();
   await pressShortcut(page, button(page, 'create new file/folder'));
   await expect(page.getByRole('navigation', { name: 'state navigation' })).toHaveCount(0);
   await expect(button(page, 'create folder')).toBeDisabled();
@@ -2582,6 +2595,10 @@ test('drawing pages preserve geometry through rotation, inline preview, and stan
   }
   await forceSave(page);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
+  // Exit leaves the cursor on the page command, which shows its source; leave that line
+  // once the text editor is back.
+  await expect(page.getByRole('textbox', { name: 'edit rotation.txt' })).toBeEditable();
+  await page.keyboard.press('ArrowDown');
   await forceSave(page);
   await expect(page.getByText('saved in native storage', { exact: true })).toBeVisible();
   for (const viewport of [{ width: 1180, height: 820 }, { width: 820, height: 1180 }]) {
@@ -2658,9 +2675,9 @@ test('SVG page lasso traces touch input and moves, resizes, and clears only encl
   expect(point(resized[0], 1)[0] - point(resized[0], 0)[0]).toBeGreaterThan(point(moved[0], 1)[0] - point(moved[0], 0)[0]);
   expect(resized.slice(2)).toEqual(initial.slice(2));
 
-  const clearBox = (await clear.boundingBox())!;
-  await touch('touchStart', clearBox.x + clearBox.width / 2 - x, clearBox.y + clearBox.height / 2 - y);
-  await touch('touchEnd');
+  // A touch tap on a button ends in a click on real devices, but headless Chromium on Linux
+  // does not synthesize that click from CDP touch events, so press the button directly.
+  await clear.click();
   await expect(frame).toHaveCount(0);
   expect(await coordinates()).toEqual(initial.slice(2));
   await tool('undo').click();
@@ -2684,6 +2701,10 @@ test('SVG page lasso traces touch input and moves, resizes, and clears only encl
   await expect(clear).toHaveCount(0);
   await expect(tool('brush')).toHaveAttribute('aria-pressed', 'true');
   await tool('exit').click();
+  // Exit leaves the cursor on the page command, which shows its source; leave that line
+  // once the text editor is back.
+  await expect(page.getByRole('textbox', { name: 'edit lasso.txt' })).toBeEditable();
+  await page.keyboard.press('ArrowDown');
   await expect(preview.locator('polyline')).toHaveCount(2);
   expect(await preview.locator('polyline').evaluateAll((lines) => lines.map((line) => line.getAttribute('points')))).toEqual(initial.slice(2));
 });
@@ -3337,7 +3358,15 @@ test('Keyflow picker shortcuts are scoped, disabled actions stay unregistered, a
   const cancel = picker.getByRole('button', { name: 'cancel', exact: true });
   await cancel.scrollIntoViewIfNeeded();
   await expect(cancel.locator('.pending_route')).not.toHaveText('');
-  for (const key of (await cancel.locator('.pending_route').innerText()).trim()) await page.keyboard.press(key);
+  // Scrolling can reassign shortcuts for a moment; read the route once it has settled.
+  let route = '';
+  await expect.poll(async () => {
+    const previous = route;
+    route = (await cancel.locator('.pending_route').innerText()).trim();
+    await page.waitForTimeout(100);
+    return route !== '' && route === previous && route === (await cancel.locator('.pending_route').innerText()).trim();
+  }).toBe(true);
+  for (const key of route) await page.keyboard.press(key);
   await expect(picker).not.toBeVisible();
   await expect(button(page, 'app settings').locator('.pending_route')).not.toHaveText('');
   expect(errors).toEqual([]);
