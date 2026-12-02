@@ -159,6 +159,17 @@ test('native app offers a restart once a newer build is installed', async ({ pag
   await expect(page.getByText('a newer Notework build is installed. restart to use it.')).toBeVisible();
 });
 
+test('the held-modifier hints list the new-window shortcut in the native app', async ({ page }) => {
+  await page.goto('/');
+  const hints = page.getByLabel('Command and Control shortcuts');
+  await expect(async () => {
+    await page.keyboard.up('Meta');
+    await page.keyboard.down('Meta');
+    await expect(hints).toContainText('Shift+T · new window', { timeout: 500 });
+  }).toPass();
+  await page.keyboard.up('Meta');
+});
+
 test('native folders create and save machine files through the app', async ({ page }) => {
   await page.goto('/');
   await page.evaluate(() => localStorage.setItem('native-grants', JSON.stringify(['/home/test/notes'])));

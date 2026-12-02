@@ -3557,6 +3557,7 @@ test('search menu and all four shortcuts select folder or whole-graph scope case
   await expect(hints).toContainText('P · search file in folder children');
   await expect(hints).toContainText('Shift+F · search text in all files');
   await expect(hints).toContainText('Shift+P · search file in all files');
+  await expect(hints).not.toContainText('new window');
   await page.keyboard.up('Meta');
   for (const entry of ['menu', 'keyboard'] as const) {
     for (const mode of [
