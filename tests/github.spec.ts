@@ -30,6 +30,8 @@ async function github(page: Page, initial: FixtureFiles) {
   let pause: { arrived: () => void; release: Promise<void> } | undefined;
   let pauseRead: { arrived: () => void; release: Promise<void> } | undefined;
   let token = 'test-token';
+  let lagAfterPush = 0;
+  let lagging: { head: string; reads: number } | undefined;
 
   function blob(content: Buffer) { const id = sha(content); blobs.set(id, content); return id; }
   function tree(files: Tree) { const id = `tree-${++sequence}`; trees.set(id, files); return id; }
@@ -66,7 +68,8 @@ async function github(page: Page, initial: FixtureFiles) {
     if (method === 'GET' && !path) return respond({ default_branch: 'main', permissions: { push: true } });
     if (method === 'GET' && path === '/commits') return respond([{ commit: { committer: { date: '2026-01-01T00:00:00Z' } } }]);
     if (method === 'GET' && path === '/git/ref/heads/main') {
-      const observedHead = head;
+      let observedHead = head;
+      if (lagging && lagging.reads-- > 0) observedHead = lagging.head;
       const etag = `"${observedHead}"`;
       if (pauseRead) {
         const waiting = pauseRead; pauseRead = undefined;
@@ -130,6 +133,7 @@ async function github(page: Page, initial: FixtureFiles) {
       const next = commits.get(body.sha)!;
       expect(body.force).toBe(false);
       if (next.parent !== head) return respond({}, 422);
+      if (lagAfterPush) { lagging = { head, reads: lagAfterPush }; lagAfterPush = 0; }
       head = body.sha; messages.push(next.message);
       return respond({ object: { sha: head } });
     }
@@ -151,6 +155,7 @@ async function github(page: Page, initial: FixtureFiles) {
       return { started, resume };
     },
     loseResponse() { loseResponse = true; },
+    lagReadsAfterPush(reads: number) { lagAfterPush = reads; },
     advance(changes: FixtureFiles) { advanceOnPush = changes; },
     refuse(value: boolean) { refuseWrites = value; },
     rotateToken(value: string) { token = value; },
@@ -783,6 +788,23 @@ test('page folder creation publishes its main text file to GitHub in one commit'
   await action(page, 'open').click();
   await expect(editor(page, 'math.2999.main')).toBeFocused();
   await expect(editor(page, 'math.2999.main')).toHaveText('');
+});
+
+test('a lagging branch read after creating a folder does not remove it from the graph', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('notework:github-poll-seconds', '3600'));
+  const repo = await github(page, { 'note.txt': 'Existing note' });
+  await connect(page);
+  repo.lagReadsAfterPush(3);
+  await action(page, 'create new file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill('lagging');
+  await action(page, 'create page folder').click();
+  await expect(page.getByRole('heading', { name: 'lagging/', exact: true })).toBeVisible();
+  await expect(page.getByText('missing resource removed from the graph.')).toHaveCount(0);
+  await expect(action(page, 'lagging.main')).toBeVisible();
+  await action(page, '..').click();
+  await expect(action(page, 'lagging/')).toBeVisible();
+  await expect(action(page, 'note.txt')).toBeVisible();
+  expect(repo.messages).toEqual(['create: lagging']);
 });
 
 test('normal folder actions and drawing editing publish to GitHub', async ({ page }) => {

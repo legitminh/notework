@@ -91,6 +91,8 @@ export class GitHubApi {
     return value;
   }
 
+  /** Drop the cached branch read so a 304 cannot answer with the pre-publish head. */
+  forgetHead() { this.conditional.clear(); }
   private branchRef() { return 'heads/' + this.connection.branch.split('/').map(encodeURIComponent).join('/'); }
   async head(poll = false) {
     if (poll && Date.now() < this.nextPoll) return undefined;

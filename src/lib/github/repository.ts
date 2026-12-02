@@ -42,6 +42,8 @@ export class GitHubRepository {
   private drafts = new Map<string, GitHubDraft>();
   private draftTails = new Map<string, Promise<unknown>>();
   private openFiles = new Map<string, { file: File; users: number }>();
+  /** Heads this tab published over; GitHub reads can lag and still report them briefly. */
+  private superseded = new Map<string, number>();
 
   constructor(readonly id: string, readonly connection: GitHubConnection, private token: string, snapshot?: GitSnapshot) {
     this.api = new GitHubApi(connection, token, id);
@@ -84,7 +86,7 @@ export class GitHubRepository {
     this.token = '';
     this.snapshot = undefined;
     this.entries.clear(); this.trackedDirectories.clear(); this.pending.clear(); this.removals.clear();
-    this.files.clear(); this.drafts.clear(); this.openFiles.clear(); this.editDates.clear(); this.queuedPaths.clear();
+    this.files.clear(); this.drafts.clear(); this.superseded.clear(); this.openFiles.clear(); this.editDates.clear(); this.queuedPaths.clear();
     this.directoryIndex = undefined;
   }
 
@@ -122,6 +124,10 @@ export class GitHubRepository {
     return this.syncing ??= (async () => {
       const startedFrom = this.snapshot;
       const head = await this.api.head(poll);
+      const now = Date.now();
+      for (const [sha, until] of this.superseded) if (until <= now) this.superseded.delete(sha);
+      // A lagging branch read must not roll back a commit this tab just published.
+      if (head && this.superseded.has(head)) return false;
       if (head && head !== this.snapshot?.head) {
         const snapshot = await this.api.snapshot(head);
         // A publish (or reconnect) can finish during this read. Its snapshot is
@@ -321,6 +327,8 @@ export class GitHubRepository {
           }
           const snapshot = { ...published, entries: [...entries.values()] };
           this.install(snapshot);
+          this.superseded.set(base.head, Date.now() + 120_000);
+          this.api.forgetHead();
           for (const [path, { blob }] of changes) {
             const sha = entries.get(path)?.sha;
             if (sha && blob) await storeBlob(this.id, sha, blob).catch(() => {});
