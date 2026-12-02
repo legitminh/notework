@@ -45,13 +45,11 @@ pub fn github_open(url: String) -> Result<(), String> {
 }
 
 /// Bring Notework back to the front once GitHub approves the login, standing in for a redirect.
+/// Focuses the window whose page asked, since any Notework window can start a login.
 #[tauri::command]
-pub fn app_focus<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
-    use tauri::Manager;
-    if let Some(window) = app.get_webview_window("main") {
-        #[cfg(desktop)]
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+pub fn app_focus<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) -> Result<(), String> {
+    #[cfg(desktop)]
+    let _ = window.unminimize();
+    let _ = window.set_focus();
     Ok(())
 }

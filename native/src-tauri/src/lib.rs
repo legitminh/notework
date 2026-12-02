@@ -12,11 +12,13 @@ mod fs;
 mod github;
 mod updater;
 
+use std::collections::HashMap;
 use std::sync::{
+    atomic::{AtomicU32, Ordering},
     Arc, Mutex,
 };
 use tauri::webview::NewWindowResponse;
-use tauri::{Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Runtime, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[derive(Default)]
 struct VimMode {
@@ -25,12 +27,20 @@ struct VimMode {
     revision: u32,
 }
 
+/// Vim state per window label: each window runs its own page and editor.
 #[derive(Clone, Default)]
-struct VimAtextual(Arc<Mutex<VimMode>>);
+struct VimAtextual(Arc<Mutex<HashMap<String, VimMode>>>);
 
 #[tauri::command]
-fn vim_atextual(active: bool, entry: u8, revision: u32, state: State<'_, VimAtextual>) {
-    let mut mode = state.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+fn vim_atextual<R: Runtime>(
+    window: WebviewWindow<R>,
+    active: bool,
+    entry: u8,
+    revision: u32,
+    state: State<'_, VimAtextual>,
+) {
+    let mut modes = state.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mode = modes.entry(window.label().to_string()).or_default();
     if revision <= mode.revision {
         return;
     }
@@ -59,6 +69,72 @@ fn open_external(url: &Url) {
     }
 }
 
+const NEW_WINDOW: &str = "new-window";
+
+/// Opens another Notework window on the same app origin, so it shares saved roots,
+/// handles and documents with the others.
+fn open_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let label = match NEXT.fetch_add(1, Ordering::Relaxed) {
+        0 => "main".to_string(),
+        n => format!("window-{n}"),
+    };
+    // Linux starts blank so the storage features are on before the app's first load.
+    #[cfg(target_os = "linux")]
+    let start = WebviewUrl::External("about:blank".parse().expect("valid url"));
+    #[cfg(not(target_os = "linux"))]
+    let start = WebviewUrl::default();
+    let window = WebviewWindowBuilder::new(app, label, start)
+        // Windows serves the app from https://tauri.localhost, a secure context for OPFS.
+        .use_https_scheme(true)
+        .on_navigation(|url| {
+            if is_app(url) || url.as_str() == "about:blank" {
+                return true;
+            }
+            open_external(url);
+            false
+        })
+        .on_new_window(|url, _features| {
+            open_external(&url);
+            NewWindowResponse::Deny
+        });
+    #[cfg(desktop)]
+    let window = window
+        .title("Notework")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(480.0, 360.0);
+    let window = window.build()?;
+    #[cfg(desktop)]
+    {
+        let webview = window.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::DragDrop(drop) = event {
+                report_drop(&webview, drop);
+            }
+        });
+    }
+    #[cfg(target_os = "linux")]
+    window.with_webview(|webview| {
+        use webkit2gtk::WebViewExt;
+        let webview = webview.inner();
+        webkitgtk::enable_storage(&webview);
+        webview.load_uri(if cfg!(debug_assertions) { "http://localhost:5173/" } else { "tauri://localhost/" });
+    })?;
+    Ok(window)
+}
+
+/// Cmd/Ctrl+Shift+T. macOS routes it through the Window menu; Windows and Linux have
+/// no menu, so the page sends it here. Async because building a window inside a
+/// synchronous command deadlocks on Windows.
+#[tauri::command]
+async fn new_window<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    open_and_focus(&app)
+}
+
+fn open_and_focus<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    open_window(app).map(|window| { let _ = window.set_focus(); }).map_err(|error| error.to_string())
+}
+
 /// macOS needs an Edit menu for Cmd+C/V/X/A. Undo and redo are left to the editor so
 /// its own history handles them. Windows and Linux get no menu, so every Ctrl shortcut
 /// (Vim's Ctrl+R and Ctrl+W included) reaches Notework untouched.
@@ -83,6 +159,8 @@ fn menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::me
         ])?,
         &Submenu::with_items(app, "View", true, &[&Item::fullscreen(app, None)?])?,
         &Submenu::with_items(app, "Window", true, &[
+            &tauri::menu::MenuItem::with_id(app, NEW_WINDOW, "new window", true, Some("CmdOrCtrl+Shift+T"))?,
+            &Item::separator(app)?,
             &Item::minimize(app, None)?,
             &Item::maximize(app, None)?,
             &Item::separator(app)?,
@@ -145,13 +223,21 @@ mod macos_vim_key_tests {
 /// Capture physical Vim commands before the active input method can turn them into
 /// composed text. Escape is also kept away from AppKit's fullscreen cancellation.
 #[cfg(target_os = "macos")]
-fn keep_macos_editor_keys(webview: tauri::WebviewWindow, vim_atextual: Arc<Mutex<VimMode>>) {
+fn keep_macos_editor_keys<R: Runtime>(app: AppHandle<R>, vim_atextual: Arc<Mutex<HashMap<String, VimMode>>>) {
     use block2::RcBlock;
     use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSWindow, NSWindowStyleMask};
     use std::{ptr, ptr::NonNull};
 
     let handler = RcBlock::new(move |event: NonNull<NSEvent>| {
         let event = unsafe { event.as_ref() };
+        // Keys go to the Notework window the event belongs to.
+        let number = event.windowNumber();
+        let Some(webview) = app.webview_windows().into_values().find(|webview| {
+            webview.ns_window().ok().and_then(|window| unsafe { window.cast::<NSWindow>().as_ref() })
+                .is_some_and(|window| window.windowNumber() == number)
+        }) else {
+            return event as *const NSEvent as *mut NSEvent;
+        };
         if event.keyCode() == 53 {
             let fullscreen = webview.ns_window().ok().and_then(|window| unsafe {
                 window.cast::<NSWindow>().as_ref()
@@ -163,7 +249,8 @@ fn keep_macos_editor_keys(webview: tauri::WebviewWindow, vim_atextual: Arc<Mutex
         }
         let flags = event.modifierFlags();
         let intercepted = {
-            let mut mode = vim_atextual.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut modes = vim_atextual.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mode = modes.entry(webview.label().to_string()).or_default();
             if mode.active
                 && macos_vim_key(event.keyCode())
                 && !flags.contains(NSEventModifierFlags::Command)
@@ -202,8 +289,8 @@ fn keep_macos_editor_keys(webview: tauri::WebviewWindow, vim_atextual: Arc<Mutex
         event as *const NSEvent as *mut NSEvent
     });
 
-    // The monitor intentionally lives for the process lifetime; Notework creates one
-    // main window and installs this once during setup.
+    // The monitor intentionally lives for the process lifetime; it is installed once
+    // during setup and serves every Notework window.
     let monitor = unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &handler)
     };
@@ -294,6 +381,7 @@ pub fn run() {
         .manage(fs::Dropped::default())
         .invoke_handler(tauri::generate_handler![
             vim_atextual,
+            new_window,
             fs::fs_places,
             fs::fs_documents,
             fs::fs_browse,
@@ -317,54 +405,23 @@ pub fn run() {
             updater::update_status,
             updater::update_restart,
         ])
+        .on_menu_event(|app, event| {
+            if event.id() == NEW_WINDOW {
+                let _ = open_and_focus(app);
+            }
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let state = window.state::<VimAtextual>();
+                state.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(window.label());
+            }
+        })
         .setup(|app| {
             app.manage(fs::Grants::load(app.handle()));
             updater::start(app.handle());
-            // Linux starts blank so the storage features are on before the app's first load.
-            #[cfg(target_os = "linux")]
-            let start = WebviewUrl::External("about:blank".parse().expect("valid url"));
-            #[cfg(not(target_os = "linux"))]
-            let start = WebviewUrl::default();
-            let window = WebviewWindowBuilder::new(app, "main", start)
-                // Windows serves the app from https://tauri.localhost, a secure context for OPFS.
-                .use_https_scheme(true)
-                .on_navigation(|url| {
-                    if is_app(url) || url.as_str() == "about:blank" {
-                        return true;
-                    }
-                    open_external(url);
-                    false
-                })
-                .on_new_window(|url, _features| {
-                    open_external(&url);
-                    NewWindowResponse::Deny
-                });
-            #[cfg(desktop)]
-            let window = window
-                .title("Notework")
-                .inner_size(1280.0, 860.0)
-                .min_inner_size(480.0, 360.0);
-            let window = window.build()?;
-            #[cfg(desktop)]
-            {
-                let webview = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::DragDrop(drop) = event {
-                        report_drop(&webview, drop);
-                    }
-                });
-            }
             #[cfg(target_os = "macos")]
-            keep_macos_editor_keys(window.clone(), app.state::<VimAtextual>().0.clone());
-            #[cfg(target_os = "linux")]
-            window.with_webview(|webview| {
-                use webkit2gtk::WebViewExt;
-                let webview = webview.inner();
-                webkitgtk::enable_storage(&webview);
-                webview.load_uri(if cfg!(debug_assertions) { "http://localhost:5173/" } else { "tauri://localhost/" });
-            })?;
-            #[cfg(not(target_os = "linux"))]
-            let _ = window;
+            keep_macos_editor_keys(app.handle().clone(), app.state::<VimAtextual>().0.clone());
+            open_window(app.handle())?;
             Ok(())
         })
         .run(tauri::generate_context!())

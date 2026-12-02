@@ -148,7 +148,8 @@ fn install<R: Runtime>(app: &AppHandle<R>, agent: &ureq::Agent, manifest: &Manif
 }
 
 fn notify<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window("main") {
+    // Every open Notework window shows the restart prompt.
+    for window in app.webview_windows().into_values() {
         let _ = window.eval("document.dispatchEvent(new CustomEvent('notework-native-update'));");
     }
 }

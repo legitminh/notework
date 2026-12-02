@@ -30,6 +30,9 @@ let vimModeRevision = 0;
 export const setNativeVimAtextual = (active: boolean, entry = 0) =>
   isNativeApp() ? call<void>('vim_atextual', { active, entry, revision: ++vimModeRevision }) : Promise.resolve();
 
+/** Open another Notework window (Windows and Linux; macOS uses its Window menu). */
+export const openNativeWindow = () => call<void>('new_window');
+
 export interface NativePlace { name: string; path: string }
 export interface NativeEntry { name: string; path: string; kind: 'file' | 'directory'; text: boolean }
 interface NativeStat { kind: 'file' | 'directory'; size: number; modified: number }
