@@ -3,7 +3,8 @@
   import ToolIcon from './ToolIcon.svelte';
   import Control from './Control.svelte';
   import ColorPalette from './ColorPalette.svelte';
-  import { readDrawingColors, saveDrawingColor, saveDrawingOpacity, saveDrawingPalette, saveRecentColors, pushRecentColor } from '../drawing-colors';
+  import { readDrawingColors, saveDrawingColor, saveDrawingOpacity, saveDrawingPalette, saveRecentColors, pushRecentColor, readToolPaint, saveToolPaint, readToolChoice, saveToolChoice, type ToolPaint } from '../drawing-colors';
+  import { PAINT_TOOLS, SHAPE_KINDS, isShapeKind, lineEnd, shapePoints, type PaintTool, type ShapeKind } from '../drawing-shapes';
   import StorageNotice from './StorageNotice.svelte';
   import EditorTitle from './EditorTitle.svelte';
   import { preserveContentFocus, scrollPointIntoView } from '../editor-focus';
@@ -43,27 +44,41 @@
   let undoStack = $state.raw<Drawing[]>([]);
   let redoStack = $state.raw<Drawing[]>([]);
   let points = $state.raw<Point[]>([]);
-  type Tool = 'brush' | 'eraser' | 'lasso';
+  type Tool = PaintTool | 'eraser' | 'lasso';
   type Gesture = { input: number | string; pointerType?: string; limit: number; before: Drawing } & (
     { kind: Tool } | { kind: 'transform'; origin?: Point; selection: Selection; corner?: Corner }
   );
   const moveKey = 'm';
   const corners: Corner[] = ['nw', 'ne', 'sw', 'se'];
   let tool = $state<Tool>('brush');
-  let brushMenu = $state<SubKeyframeController>(), eraserMenu = $state<SubKeyframeController>();
+  /** Each tool's settings panel, opened by choosing the tool again. */
+  const menus: Partial<Record<Exclude<Tool, 'lasso'>, SubKeyframeController>> = {};
   let toolsBeforeMenu = false;
   /** Pressing Lasso again returns to the last painting tool, as in visual documents. */
-  let lastPaintTool: 'brush' | 'eraser' = 'brush';
-  let penSize = $state(STROKE_WIDTH);
+  let lastPaintTool: Exclude<Tool, 'lasso'> = 'brush';
   let eraserSize = $state(16);
   // Pen color settings are shared by every SVG drawing in this browser.
   const storedColors = readDrawingColors();
-  let penColor = $state<string | undefined>(storedColors.color);
-  let penOpacity = $state(storedColors.opacity);
+  const toolDefaults: Record<Exclude<PaintTool, 'brush'>, ToolPaint> = {
+    highlighter: { size: 20, color: '#ffd43b', opacity: 40 },
+    line: { size: STROKE_WIDTH, color: undefined, opacity: 100 },
+    shape: { size: STROKE_WIDTH, color: undefined, opacity: 100 }
+  };
+  /** Size, color and opacity for each painting tool; the brush's color and opacity use their original keys. */
+  const paints = $state<Record<PaintTool, ToolPaint>>({
+    brush: { size: STROKE_WIDTH, color: storedColors.color, opacity: storedColors.opacity },
+    highlighter: readToolPaint('highlighter', toolDefaults.highlighter),
+    line: readToolPaint('line', toolDefaults.line),
+    shape: readToolPaint('shape', toolDefaults.shape)
+  });
+  const storedShape = readToolChoice('shape');
+  let shapeKind = $state<ShapeKind>(isShapeKind(storedShape) ? storedShape : 'rectangle');
   let palette = $state.raw<string[]>(storedColors.palette);
   let recentColors = $state.raw<string[]>(storedColors.recent);
-  const penPaint = $derived({ color: penColor, opacity: penOpacity / 100 });
-  $effect(() => { saveDrawingOpacity(penOpacity); });
+  const isPaintTool = (kind: string): kind is PaintTool => PAINT_TOOLS.includes(kind as PaintTool);
+  $effect(() => { saveDrawingOpacity(paints.brush.opacity); });
+  $effect(() => { for (const kind of ['highlighter', 'line', 'shape'] as const) saveToolPaint(kind, paints[kind]); });
+  $effect(() => { saveToolChoice('shape', shapeKind); });
   const maskPrefix = `erase-${crypto.randomUUID()}`;
   let selection = $state.raw<Selection>();
   let saving = $state(false);
@@ -80,7 +95,23 @@
   const touches = new Set<number>();
   let multiTouch = false;
   let gesture = $state.raw<Gesture>();
-  const visibleStrokes = $derived([...strokes, ...((gesture?.kind === 'brush' || (editableHref && gesture?.kind === 'eraser')) && points.length ? [sizedStroke(points, tool === 'eraser' ? eraserSize : penSize, tool === 'eraser', penPaint)] : [])]);
+  /** The stroke a gesture lays down from its samples: lines and shapes keep only their two ends. */
+  function inkStroke(kind: Gesture['kind'], points: readonly Point[]) {
+    if (!points.length) return;
+    if (kind === 'eraser') return editableHref ? sizedStroke(points, eraserSize, true) : undefined;
+    if (!isPaintTool(kind)) return;
+    const { size, color, opacity } = paints[kind];
+    const paint = { color, opacity: opacity / 100 };
+    if (kind === 'shape') {
+      const [from, to] = [points[0], points.at(-1)!];
+      return from[0] === to[0] && from[1] === to[1] ? undefined : sizedStroke(shapePoints(shapeKind, from, to), size, false, paint);
+    }
+    return sizedStroke(points, size, false, paint);
+  }
+  const draft = $derived(gesture ? inkStroke(gesture.kind, points) : undefined);
+  const visibleStrokes = $derived(draft ? [...strokes, draft] : strokes);
+  /** Gestures whose ink is kept, not rolled back, when an input stream is interrupted. */
+  const inking = (kind?: Gesture['kind']) => kind === 'eraser' || (!!kind && isPaintTool(kind));
   const erasing = $derived(visibleStrokes.some((stroke) => stroke.erase));
   let mouse: PointerEvent | undefined;
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -170,7 +201,11 @@
     if (!gesture || event.pointerId !== gesture.input) return;
     const p = point(event, gesture.kind === 'transform' ? undefined : gesture.limit);
     if (!p) return;
-    if (gesture.kind === 'brush' || gesture.kind === 'lasso' || (editableHref && gesture.kind === 'eraser')) {
+    if (gesture.kind === 'line' || gesture.kind === 'shape') {
+      // Lines and shapes follow the pointer from where they started; Shift snaps a line to 45°.
+      const start = points[0] ?? p;
+      points = [start, gesture.kind === 'line' ? lineEnd(start, p, gesture.limit, event.shiftKey) : p];
+    } else if (gesture.kind === 'brush' || gesture.kind === 'highlighter' || gesture.kind === 'lasso' || (editableHref && gesture.kind === 'eraser')) {
       const previous = points.at(-1);
       const distance = previous ? Math.hypot(p[0] - previous[0], p[1] - previous[1]) : Infinity;
       if (distance >= 1 || (final && gesture.kind === 'lasso' && distance > 0)) points = [...points, p];
@@ -197,11 +232,11 @@
       tool = lastPaintTool;
       return;
     }
-    if (tool === next) {
-      // Re-selecting the brush or eraser opens its settings.
+    if (tool === next && next !== 'lasso') {
+      // Re-selecting a painting tool or the eraser opens its settings.
       toolsBeforeMenu = usingTools;
       usingTools = true;
-      void (next === 'brush' ? brushMenu : eraserMenu)?.enter();
+      void menus[next]?.enter();
       return;
     }
     selection = undefined;
@@ -214,9 +249,9 @@
     if (!usingTools) canvas?.focus({ preventScroll: true });
   }
 
-  function chooseColor(color: string | undefined) {
-    penColor = color;
-    saveDrawingColor(color);
+  function chooseColor(kind: PaintTool, color: string | undefined) {
+    paints[kind].color = color;
+    if (kind === 'brush') saveDrawingColor(color);
   }
 
   function changePalette(next: string[]) {
@@ -270,8 +305,8 @@
     // A new primary down after capture was lost also ends a stream whose up
     // never arrived. Keep the old ink separate from the next stroke.
     if (event.pointerType !== 'touch' && gesture?.pointerType !== 'touch' &&
-        (gesture?.kind === 'brush' || gesture?.kind === 'eraser') && typeof gesture.input === 'number' &&
-        (gesture.input === event.pointerId || !canvas.hasPointerCapture(gesture.input))) finishGesture();
+        inking(gesture?.kind) && typeof gesture!.input === 'number' &&
+        (gesture!.input === event.pointerId || !canvas.hasPointerCapture(gesture!.input as number))) finishGesture();
     if (gesture) return;
     const origin = point(event);
     if (!origin) return;
@@ -315,10 +350,14 @@
     const { input, before, kind, limit } = gesture;
     gesture = undefined;
     if (kind === 'lasso') selection = growSelection(strokes, points, frameMinimum, limit, selection);
-    else commit(before, (kind === 'brush' || (editableHref && kind === 'eraser')) && points.length ? [...strokes, sizedStroke(points, kind === 'eraser' ? eraserSize : penSize, kind === 'eraser', penPaint)] : strokes);
-    if (kind === 'brush' && points.length && penColor && recentColors[0] !== penColor) {
-      recentColors = pushRecentColor(recentColors, penColor);
-      saveRecentColors(recentColors);
+    else {
+      const ink = inkStroke(kind, points);
+      commit(before, ink ? [...strokes, ink] : strokes);
+      const color = ink && isPaintTool(kind) ? paints[kind].color : undefined;
+      if (color && recentColors[0] !== color) {
+        recentColors = pushRecentColor(recentColors, color);
+        saveRecentColors(recentColors);
+      }
     }
     points = [];
     if (typeof input === 'number' && canvas.hasPointerCapture(input)) canvas.releasePointerCapture(input);
@@ -329,13 +368,13 @@
     // Capture/stream interruptions are not an explicit undo. Retain already
     // sampled pen/mouse ink, without sampling unreliable terminal coordinates.
     // Fingers may be yielding to scrolling, and lasso/transform drafts can roll back.
-    if (gesture?.pointerType !== 'touch' && (gesture?.kind === 'brush' || gesture?.kind === 'eraser')) finishGesture();
+    if (gesture?.pointerType !== 'touch' && inking(gesture?.kind)) finishGesture();
     else cancelGesture();
   }
 
   function lostCapture(event: PointerEvent) {
     if (!gesture || event.pointerId !== gesture.input) return;
-    if (gesture.pointerType !== 'touch' && (gesture.kind === 'brush' || gesture.kind === 'eraser') &&
+    if (gesture.pointerType !== 'touch' && inking(gesture.kind) &&
         ((event.buttons & 1) || event.pressure > 0)) return;
     interruptGesture();
   }
@@ -554,7 +593,10 @@
   <div class="editor-controls drawing-controls drawing-tools" role="group" aria-label="drawing toolbar" tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === canvas}>
     {#if onExit}<Control persistent onclick={exit} disabled={saving || publishing}>exit</Control>{/if}
-    <Control onclick={() => chooseTool('brush')} aria-pressed={tool === 'brush'} aria-label="brush"><span class="tool-color" class:ink={!penColor} style:--pen={penColor} style:opacity={penOpacity / 100} aria-hidden="true"></span><ToolIcon name="brush" /><span class="shortcut-hint" aria-hidden="true">Command+B</span></Control>
+    {#each PAINT_TOOLS as kind (kind)}
+      <Control onclick={() => chooseTool(kind)} aria-pressed={tool === kind} aria-label={kind === 'shape' ? `shape (${shapeKind})` : kind}
+        title={kind === 'brush' ? undefined : `${kind === 'shape' ? `shape (${shapeKind})` : kind} · choose again for settings`}><span class="tool-color" class:ink={!paints[kind].color} style:--pen={paints[kind].color} style:opacity={paints[kind].opacity / 100} aria-hidden="true"></span><ToolIcon name={kind === 'shape' ? shapeKind : kind} />{#if kind === 'brush'}<span class="shortcut-hint" aria-hidden="true">Command+B</span>{/if}</Control>
+    {/each}
     <Control onclick={() => chooseTool('eraser')} aria-pressed={tool === 'eraser'} aria-label="eraser"><ToolIcon name="eraser" /></Control>
     <Control onclick={() => chooseTool('lasso')} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     {#if selection?.indices.size && !tracing}
@@ -567,20 +609,30 @@
     {#if onExport}<Control onclick={() => onExport?.(strokes)} disabled={saving || publishing || !!gesture} aria-label="export"><ToolIcon name="export" /></Control>{/if}
   </div>
   <!-- The same settings panels as visual documents: size and opacity streams, color wheel and palette. -->
-  <SubKeyframe presentation="inline" label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false}
-    disabled={saving || publishing || (!!shortcutScope.dialog && toolbar?.closest('dialog') !== shortcutScope.dialog)} onclose={closeMenu}>
-    {#snippet children()}
-      <div class="tool-stream">
-        <span class="pair"><span class="stream-label">pen size</span><NumberBox bind:value={penSize} min={1} max={300} step={1} width="4ch" label="pen size value" /></span>
-        <HorizontalSlider bind:value={penSize} min={1} max={300} step={1} speed={40} label="pen size" />
-        <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={penOpacity} min={1} max={100} step={1} width="4ch" label="brush opacity value" format={(value: number) => `${value}%`} /></span>
-        <HorizontalSlider bind:value={penOpacity} min={1} max={100} step={1} speed={50} label="brush opacity" />
-        <span class="stream-break" aria-hidden="true"></span>
-        <ColorPalette value={penColor} {palette} recent={recentColors} ink inkPreview={INK_COLOR} onchange={chooseColor} onpalettechange={changePalette} />
-      </div>
-    {/snippet}
-  </SubKeyframe>
-  <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false}
+  {#each PAINT_TOOLS as kind (kind)}
+    {@const sizeName = kind === 'brush' ? 'pen' : kind}
+    <SubKeyframe presentation="inline" label={`${kind} settings`} showTrigger={false} enterTrigger={null} bind:this={menus[kind]} class="drawing-menu persistent-menu" closeOnOutside={false}
+      disabled={saving || publishing || (!!shortcutScope.dialog && toolbar?.closest('dialog') !== shortcutScope.dialog)} onclose={closeMenu}>
+      {#snippet children()}
+        <div class="tool-stream">
+          {#if kind === 'shape'}
+            <span class="stream-label">shape</span>
+            {#each SHAPE_KINDS as shape (shape)}
+              <Control onclick={() => { shapeKind = shape; }} aria-pressed={shapeKind === shape} aria-label={shape}><ToolIcon name={shape} /></Control>
+            {/each}
+            <span class="stream-break" aria-hidden="true"></span>
+          {/if}
+          <span class="pair"><span class="stream-label">{sizeName} size</span><NumberBox bind:value={paints[kind].size} min={1} max={300} step={1} width="4ch" label={`${sizeName} size value`} /></span>
+          <HorizontalSlider bind:value={paints[kind].size} min={1} max={300} step={1} speed={40} label={`${sizeName} size`} />
+          <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={paints[kind].opacity} min={1} max={100} step={1} width="4ch" label={`${kind} opacity value`} format={(value: number) => `${value}%`} /></span>
+          <HorizontalSlider bind:value={paints[kind].opacity} min={1} max={100} step={1} speed={50} label={`${kind} opacity`} />
+          <span class="stream-break" aria-hidden="true"></span>
+          <ColorPalette value={paints[kind].color} {palette} recent={recentColors} ink inkPreview={INK_COLOR} onchange={(color) => chooseColor(kind, color)} onpalettechange={changePalette} />
+        </div>
+      {/snippet}
+    </SubKeyframe>
+  {/each}
+  <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={menus.eraser} class="drawing-menu persistent-menu" closeOnOutside={false}
     disabled={saving || publishing || (!!shortcutScope.dialog && toolbar?.closest('dialog') !== shortcutScope.dialog)} onclose={closeMenu}>
     {#snippet children()}
       <div class="tool-stream">

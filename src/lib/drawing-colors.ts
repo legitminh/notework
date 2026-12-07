@@ -53,3 +53,32 @@ export const saveRecentColors = (recent: readonly string[]) => write(RECENT_KEY,
 /** Move a used color to the front of the recent list. */
 export const pushRecentColor = (recent: readonly string[], color: string) =>
   [color, ...recent.filter((item) => item !== color)].slice(0, RECENT_LIMIT);
+
+/** Size, color and opacity of a drawing tool other than the brush, which keeps the keys above. */
+export interface ToolPaint {
+  size: number;
+  /** Undefined for ink, which follows the theme. */
+  color: string | undefined;
+  /** Opacity in percent. */
+  opacity: number;
+}
+const toolKey = (tool: string) => `notework:drawing-tool:${tool}`;
+
+export function readToolPaint(tool: string, fallback: ToolPaint): ToolPaint {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(toolKey(tool)) ?? 'null');
+    if (value && typeof value === 'object') {
+      const { size, color, opacity } = value as Record<string, unknown>;
+      return {
+        size: typeof size === 'number' && Number.isInteger(size) && size >= 1 && size <= 300 ? size : fallback.size,
+        color: color === null ? undefined : isHexColor(color) ? color.toLowerCase() : fallback.color,
+        opacity: typeof opacity === 'number' && Number.isInteger(opacity) && opacity >= 1 && opacity <= 100 ? opacity : fallback.opacity
+      };
+    }
+  } catch { /* Defaults. */ }
+  return { ...fallback };
+}
+export const saveToolPaint = (tool: string, paint: ToolPaint) =>
+  write(toolKey(tool), JSON.stringify({ size: paint.size, color: paint.color ?? null, opacity: paint.opacity }));
+export const readToolChoice = (tool: string) => { try { return localStorage.getItem(`${toolKey(tool)}:kind`); } catch { return null; } };
+export const saveToolChoice = (tool: string, choice: string) => write(`${toolKey(tool)}:kind`, choice);
