@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { get_input_frame, active_input_frame, min_box, SubKeyframe, HorizontalSlider, BoundedText, TextBox, NumberBox, type SubKeyframeController } from '@legitminh/keyflow';
-  import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
+  import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, type LayerEffect, type LayerEffectKind, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
   import Control from './Control.svelte';
@@ -81,6 +81,7 @@
   function refreshDirty() { dirty = editor.dirty; }
   const off = editor.on((change) => {
     if (change === 'history' || change === 'content') revision++;
+    if (change === 'history' && effectKind) previewEffect();
     if (change === 'layers') layersVersion++;
     if (change === 'state' || change === 'brushes') stateVersion++;
     if (change === 'selection') selectionVersion++;
@@ -362,6 +363,50 @@
     if (layer && Math.abs(layer.entry.opacity - value) > 1e-6 && !editor.busy) { editor.updateLayer(layer.id, { opacity: value }); redraw(); }
   }); });
 
+  // ------------------------------------------------------------------ layer effects
+  // An effect is previewed on the active raster layer as its sliders move, and written only on apply.
+  const effectChoices: { id: LayerEffectKind; label: string }[] = [{ id: 'blur', label: 'blur' }, { id: 'stroke', label: 'stroke' }, { id: 'shadow', label: 'shadow' }, { id: 'color', label: 'color correction' }];
+  let effectKind = $state<LayerEffectKind>(), effectLayer: string | undefined, effectTimer: ReturnType<typeof setTimeout> | undefined;
+  const fx = $state({
+    blur: { radius: 8 },
+    stroke: { width: 4, opacity: 100, color: '#000000' },
+    shadow: { x: 8, y: 8, blur: 8, opacity: 50, color: '#000000' },
+    color: { brightness: 0, contrast: 0, saturation: 0, hue: 0 }
+  });
+  const currentEffect = $derived.by((): LayerEffect | undefined => {
+    switch (effectKind) {
+      case 'blur': return { kind: 'blur', radius: fx.blur.radius };
+      case 'stroke': return { kind: 'stroke', width: fx.stroke.width, color: fx.stroke.color, opacity: fx.stroke.opacity / 100 };
+      case 'shadow': return { kind: 'shadow', x: fx.shadow.x, y: fx.shadow.y, blur: fx.shadow.blur, color: fx.shadow.color, opacity: fx.shadow.opacity / 100 };
+      case 'color': return { kind: 'color', ...fx.color };
+      default: return undefined;
+    }
+  });
+  const effectsAvailable = $derived(!!activeLayer?.raster && !activeLayer.missing);
+  /** Recompute the preview shortly after the last change, so dragging a slider stays responsive. */
+  function previewEffect() {
+    clearTimeout(effectTimer);
+    effectTimer = setTimeout(() => {
+      const layer = editor.activeLayer;
+      if (effectLayer && effectLayer !== layer?.id) editor.previewEffect(effectLayer);
+      effectLayer = layer?.id;
+      if (layer) editor.previewEffect(layer.id, currentEffect);
+    }, 60);
+  }
+  $effect(() => { void currentEffect; void activeLayer?.id; untrack(() => { if (effectKind) previewEffect(); }); });
+  function cancelEffect() {
+    clearTimeout(effectTimer);
+    if (effectLayer) editor.previewEffect(effectLayer);
+    effectKind = undefined; effectLayer = undefined;
+  }
+  function confirmEffect() {
+    const layer = editor.activeLayer, effect = currentEffect;
+    clearTimeout(effectTimer);
+    if (effectLayer && effectLayer !== layer?.id) editor.previewEffect(effectLayer);
+    if (layer && effect) layerAction(() => editor.applyEffect(layer.id, effect));
+    effectKind = undefined; effectLayer = undefined;
+  }
+
   // ------------------------------------------------------------------ saving
   function schedule() {
     clearTimeout(timer);
@@ -492,6 +537,32 @@
   const handle = $derived(read(viewVersion, 7 / view.zoom));
 </script>
 
+{#snippet effectSlider(label: string, get: () => number, set: (value: number) => void, min: number, max: number, unit = '', speed = 50)}
+  <span class="pair"><span class="stream-label">{label}</span><NumberBox bind:value={get, set} {min} {max} step={1} width="5ch" label={`${label} value`} format={(value) => `${value}${unit}`} /></span>
+  <HorizontalSlider bind:value={get, set} {min} {max} step={1} {speed} {label} />
+{/snippet}
+{#snippet effectSettings(kind: LayerEffectKind)}
+  {#if kind === 'blur'}
+    {@render effectSlider('blur radius', () => fx.blur.radius, (v) => fx.blur.radius = v, 1, 200, ' px', 60)}
+  {:else if kind === 'stroke'}
+    {@render effectSlider('stroke width', () => fx.stroke.width, (v) => fx.stroke.width = v, 1, 100, ' px')}
+    {@render effectSlider('stroke opacity', () => fx.stroke.opacity, (v) => fx.stroke.opacity = v, 1, 100, '%')}
+    <span class="stream-break" aria-hidden="true"></span>
+    <ColorPalette value={fx.stroke.color} palette={paletteColors} recent={openRecent} onchange={(value) => { if (value) fx.stroke.color = value; }} onpalettechange={(palette) => editor.setConfig({ palette })} />
+  {:else if kind === 'shadow'}
+    {@render effectSlider('shadow x', () => fx.shadow.x, (v) => fx.shadow.x = v, -200, 200, ' px', 80)}
+    {@render effectSlider('shadow y', () => fx.shadow.y, (v) => fx.shadow.y = v, -200, 200, ' px', 80)}
+    {@render effectSlider('shadow blur', () => fx.shadow.blur, (v) => fx.shadow.blur = v, 0, 200, ' px', 60)}
+    {@render effectSlider('shadow opacity', () => fx.shadow.opacity, (v) => fx.shadow.opacity = v, 1, 100, '%')}
+    <span class="stream-break" aria-hidden="true"></span>
+    <ColorPalette value={fx.shadow.color} palette={paletteColors} recent={openRecent} onchange={(value) => { if (value) fx.shadow.color = value; }} onpalettechange={(palette) => editor.setConfig({ palette })} />
+  {:else}
+    {@render effectSlider('brightness', () => fx.color.brightness, (v) => fx.color.brightness = v, -100, 100, '%')}
+    {@render effectSlider('contrast', () => fx.color.contrast, (v) => fx.color.contrast = v, -100, 100, '%')}
+    {@render effectSlider('saturation', () => fx.color.saturation, (v) => fx.color.saturation = v, -100, 100, '%')}
+    {@render effectSlider('hue', () => fx.color.hue, (v) => fx.color.hue = v, -180, 180, '°', 90)}
+  {/if}
+{/snippet}
 {#snippet brushPanel(kind: 'brush' | 'eraser')}
   {@const brush = kind === 'eraser' ? currentEraser : currentBrush}
   {@const reference = kind === 'eraser' ? eraserRef : brushRef}
@@ -594,7 +665,7 @@
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
   </SubKeyframe>
   {#if layered}
-    <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onclose={resumeEditing} disabled={publishing}>
+    <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onopen={freezeMenuOrder} onclose={() => { cancelEffect(); resumeEditing(); }} disabled={publishing}>
       {#snippet children()}
         <div class="tool-stream">
             <ChoiceMenu glide label="active layer" value={String([...layers].reverse().findIndex((item) => item.id === activeLayer?.id))} disabled={publishing}
@@ -617,6 +688,20 @@
               <TextBox singleLine value={activeLayer.entry.name ?? ''} label="layer name" placeholder="unnamed"
                 onexit={(text) => { const layer = editor.activeLayer; if (layer && (text.trim() || undefined) !== layer.entry.name) layerAction(() => editor.updateLayer(layer.id, { name: text.trim() || undefined })); }} />
               <span class="stream-label">{activeLayer.entry.file} · {kindLabel(activeLayer.entry.kind)}</span>
+            {/if}
+            <span class="stream-break" aria-hidden="true"></span>
+            {#if effectsAvailable}
+              <ChoiceMenu label="effect" value={effectKind ?? 'none'} disabled={publishing}
+                choices={[{ id: 'none', label: 'none' }, ...effectChoices]}
+                onchange={(kind) => { if (kind === 'none') cancelEffect(); else effectKind = kind as LayerEffectKind; }} />
+              {#if effectKind}
+                {@render effectSettings(effectKind)}
+                <span class="stream-break" aria-hidden="true"></span>
+                <Control onclick={confirmEffect} disabled={publishing}>apply effect</Control>
+                <Control onclick={cancelEffect}>cancel effect</Control>
+              {/if}
+            {:else}
+              <span class="stream-label">effects apply to raster layers</span>
             {/if}
           {/if}
         </div>
