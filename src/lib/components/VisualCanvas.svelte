@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { get_input_frame, active_input_frame, min_box, SubKeyframe, HorizontalSlider, BoundedText, TextBox, NumberBox, type SubKeyframeController } from '@legitminh/keyflow';
-  import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, type LayerEffect, type LayerEffectKind, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
+  import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, isFolder, type LayerEffect, type LayerEffectKind, type LayerNode, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
   import Control from './Control.svelte';
@@ -59,6 +59,13 @@
   const tool = $derived(read(stateVersion, panTool ? 'pan' : transformTool ? 'transform' : editor.state.tool) as CanvasTool);
   const layers = $derived(read(layersVersion, revision, [...editor.layers]));
   const activeLayer = $derived(read(layersVersion, revision, editor.activeLayer));
+  /** The active layer or folder. */
+  const activeNode = $derived(read(layersVersion, revision, editor.activeNode));
+  const activeId = $derived(activeNode?.id ?? '');
+  // Node objects persist across edits, but each edit replaces the entry: derive from it so properties re-render.
+  const activeEntry = $derived(read(layersVersion, revision, editor.activeNode?.entry));
+  const outline = $derived(read(layersVersion, revision, editor.outline()));
+  const nodeCount = $derived(outline.length);
   const selection = $derived(read(selectionVersion, editor.selection));
   const session = $derived(read(selectionVersion, revision, editor.transform));
   const brushes = $derived(read(stateVersion, [...editor.brushes].map(([reference, brush]) => ({ reference, brush }))));
@@ -75,13 +82,15 @@
   const zoomText = $derived(read(viewVersion, `${Math.round(view.zoom * 10000) / 100}%`));
   const statusText = $derived(saving ? 'saving drawing…' : waitingForPermission ? 'autosave is waiting for write permission; exit to save' : dirty ? 'unsaved drawing changes'
     : githubPending ? 'drawing draft saved in this browser · exit to sync to GitHub' : 'drawing saved');
-  const layerTitle = $derived(activeLayer ? activeLayer.entry.name ?? activeLayer.entry.file : '');
+  const nodeName = (node: LayerNode) => node.entry.name ?? (isFolder(node) ? 'folder' : node.entry.file);
+  const layerTitle = $derived(activeNode ? nodeName(activeNode) : '');
   const title = $derived(documentMode && layerTitle ? `${layerTitle} · ${name}` : name);
 
   function refreshDirty() { dirty = editor.dirty; }
   const off = editor.on((change) => {
     if (change === 'history' || change === 'content') revision++;
     if (change === 'history' && effectKind) previewEffect();
+    if (change === 'history' || change === 'layers') relocateTarget = undefined;
     if (change === 'layers') layersVersion++;
     if (change === 'state' || change === 'brushes') stateVersion++;
     if (change === 'selection') selectionVersion++;
@@ -142,9 +151,10 @@
       if (current !== 'brush' && current !== 'eraser') return;
       if (!inside(p)) return;
       if (editor.beginStroke(p[0], p[1], point.pressure, current)) gesture = { kind: 'paint', origin: p };
-      else if (activeLayer?.missing) notice = 'this layer’s file is missing, so it cannot be edited.';
-      else if (activeLayer && !activeLayer.entry.visible) notice = 'show the layer before drawing on it.';
-      else if (activeLayer?.entry.locked) notice = 'this layer is locked.';
+      else if (!editor.activeLayer) notice = 'a folder is selected. choose a layer to draw on.';
+      else if (editor.activeLayer.missing) notice = 'this layer’s file is missing, so it cannot be edited.';
+      else if (!editor.isShown(editor.activeLayer.id)) notice = 'show the layer and its folders before drawing on it.';
+      else if (editor.isLocked(editor.activeLayer.id)) notice = 'this layer or its folder is locked.';
     },
     strokeMove(point) {
       const p = docPoint(point.x, point.y);
@@ -354,19 +364,45 @@
   ];
 
   // ------------------------------------------------------------------ layers
-  const kindLabel = (kind: string) => kind === 'vector' ? 'vector' : 'raster';
+  const kindLabel = (kind: string) => kind === 'vector' ? 'vector' : kind === 'folder' ? 'folder' : 'raster';
   function layerAction(action: () => unknown) { input.interrupt(); action(); redraw(); }
   let layerOpacity = $state(100);
-  $effect(() => { void layersVersion; void revision; untrack(() => { layerOpacity = Math.round((editor.activeLayer?.entry.opacity ?? 1) * 100); }); });
+  $effect(() => { void layersVersion; void revision; untrack(() => { layerOpacity = Math.round((editor.activeNode?.entry.opacity ?? 1) * 100); }); });
   $effect(() => { const value = layerOpacity / 100; untrack(() => {
-    const layer = editor.activeLayer;
-    if (layer && Math.abs(layer.entry.opacity - value) > 1e-6 && !editor.busy) { editor.updateLayer(layer.id, { opacity: value }); redraw(); }
+    const node = editor.activeNode;
+    if (node && Math.abs(node.entry.opacity - value) > 1e-6 && !editor.busy) { editor.updateLayer(node.id, { opacity: value }); redraw(); }
   }); });
+  /** Tree picker labels: indented by depth, top of the stack first. */
+  const treeLabel = (node: LayerNode, depth: number) => `${'\u2003'.repeat(depth)}${nodeName(node)}${documentMode ? ` · ${kindLabel(node.entry.kind)}` : ''}${!isFolder(node) && node.missing ? ' (missing)' : ''}${node.entry.visible ? '' : ' (hidden)'}`;
+  const siblings = $derived(activeNode ? [...(read(layersVersion, revision, editor.parentOf(activeNode.id))?.children ?? editor.root)] : []);
+  const activeParent = $derived(activeNode ? read(layersVersion, revision, editor.parentOf(activeNode.id)) : undefined);
+  /** Relocate: folders (and the root) take the layer at their top; a layer target asks how to pair them in a new folder. */
+  let relocateTarget = $state<string>();
+  const relocateChoices = $derived(activeNode ? [{ id: 'root', label: 'root (top level)' },
+    ...outline.filter(({ node }) => !editor.contains(activeNode, node.id)).map(({ node, depth }) => ({ id: node.id, label: treeLabel(node, depth) }))] : []);
+  function relocate(target: string) {
+    const node = editor.activeNode;
+    if (!node) return;
+    if (target === 'root') { layerAction(() => editor.relocate(node.id, undefined)); return; }
+    const picked = editor.node(target);
+    if (!picked) return;
+    if (isFolder(picked)) layerAction(() => editor.relocate(node.id, picked.id));
+    else relocateTarget = picked.id;
+  }
+  function finishRelocate(first: 'target' | 'moved') {
+    const node = editor.activeNode, target = relocateTarget;
+    relocateTarget = undefined;
+    if (node && target) layerAction(() => editor.relocate(node.id, target, first));
+  }
 
   // ------------------------------------------------------------------ layer effects
-  // An effect is previewed on the active raster layer as its sliders move, and written only on apply.
+  // Visual documents keep live effects in the main file: each is edited with its own sliders and an
+  // automatic preview, and saved on confirm. Flat images (ORA) cannot store effects, so there the
+  // previewed effect is written into the layer's pixels on apply.
   const effectChoices: { id: LayerEffectKind; label: string }[] = [{ id: 'blur', label: 'blur' }, { id: 'stroke', label: 'stroke' }, { id: 'shadow', label: 'shadow' }, { id: 'color', label: 'color correction' }];
-  let effectKind = $state<LayerEffectKind>(), effectLayer: string | undefined, effectTimer: ReturnType<typeof setTimeout> | undefined;
+  const effectName = (kind: LayerEffectKind) => effectChoices.find((choice) => choice.id === kind)!.label;
+  /** The effect being edited: its kind, and its index in the node's list (undefined while adding). */
+  let effectKind = $state<LayerEffectKind>(), effectIndex = $state<number>(), effectNode: string | undefined, effectTimer: ReturnType<typeof setTimeout> | undefined;
   const fx = $state({
     blur: { radius: 8 },
     stroke: { width: 4, opacity: 100, color: '#000000' },
@@ -382,29 +418,57 @@
       default: return undefined;
     }
   });
-  const effectsAvailable = $derived(!!activeLayer?.raster && !activeLayer.missing);
+  const nodeEffects = $derived(activeEntry?.effects ?? []);
+  const effectsAvailable = $derived(documentMode ? !!activeNode : !!activeLayer?.raster && !activeLayer.missing);
+  /** Load an effect's values into the sliders. */
+  function loadEffect(effect: LayerEffect) {
+    if (effect.kind === 'blur') fx.blur.radius = effect.radius;
+    else if (effect.kind === 'stroke') Object.assign(fx.stroke, { width: effect.width, color: effect.color, opacity: Math.round(effect.opacity * 100) });
+    else if (effect.kind === 'shadow') Object.assign(fx.shadow, { x: effect.x, y: effect.y, blur: effect.blur, color: effect.color, opacity: Math.round(effect.opacity * 100) });
+    else Object.assign(fx.color, { brightness: effect.brightness, contrast: effect.contrast, saturation: effect.saturation, hue: effect.hue });
+  }
+  function editEffect(index: number) { const effect = nodeEffects[index]; if (!effect) return; loadEffect(effect); effectIndex = index; effectKind = effect.kind; }
+  /** The node's effect list with the edited effect in place (or appended). */
+  function editedEffects(node: LayerNode, effect: LayerEffect) {
+    if (!documentMode) return [effect];
+    const list = [...(node.entry.effects ?? [])];
+    if (effectIndex !== undefined && effectIndex < list.length) list[effectIndex] = effect; else list.push(effect);
+    return list;
+  }
   /** Recompute the preview shortly after the last change, so dragging a slider stays responsive. */
   function previewEffect() {
     clearTimeout(effectTimer);
     effectTimer = setTimeout(() => {
-      const layer = editor.activeLayer;
-      if (effectLayer && effectLayer !== layer?.id) editor.previewEffect(effectLayer);
-      effectLayer = layer?.id;
-      if (layer) editor.previewEffect(layer.id, currentEffect);
+      const node = editor.activeNode, effect = currentEffect;
+      if (effectNode && effectNode !== node?.id) editor.previewEffects(effectNode);
+      effectNode = node?.id;
+      if (node && effect) editor.previewEffects(node.id, editedEffects(node, effect));
     }, 60);
   }
-  $effect(() => { void currentEffect; void activeLayer?.id; untrack(() => { if (effectKind) previewEffect(); }); });
+  $effect(() => { void currentEffect; void activeId; untrack(() => { if (effectKind) previewEffect(); }); });
+  // Switching layers ends an edit: its index belongs to the previous layer.
+  let effectFor = '';
+  $effect(() => { const id = activeId; untrack(() => { if (id !== effectFor) { effectFor = id; if (effectKind) cancelEffect(); } }); });
   function cancelEffect() {
     clearTimeout(effectTimer);
-    if (effectLayer) editor.previewEffect(effectLayer);
-    effectKind = undefined; effectLayer = undefined;
+    if (effectNode) editor.previewEffects(effectNode);
+    effectKind = undefined; effectIndex = undefined; effectNode = undefined;
   }
   function confirmEffect() {
-    const layer = editor.activeLayer, effect = currentEffect;
+    const node = editor.activeNode, effect = currentEffect;
     clearTimeout(effectTimer);
-    if (effectLayer && effectLayer !== layer?.id) editor.previewEffect(effectLayer);
-    if (layer && effect) layerAction(() => editor.applyEffect(layer.id, effect));
-    effectKind = undefined; effectLayer = undefined;
+    if (effectNode) editor.previewEffects(effectNode);
+    if (node && effect) {
+      const effects = editedEffects(node, effect);
+      layerAction(() => documentMode ? editor.updateLayer(node.id, { effects }) : editor.applyEffect(node.id, effect));
+    }
+    effectKind = undefined; effectIndex = undefined; effectNode = undefined;
+  }
+  function removeEffect(index: number) {
+    const node = editor.activeNode;
+    if (!node) return;
+    cancelEffect();
+    layerAction(() => editor.updateLayer(node.id, { effects: (node.entry.effects ?? []).filter((_, i) => i !== index) }));
   }
 
   // ------------------------------------------------------------------ saving
@@ -668,36 +732,62 @@
     <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onopen={freezeMenuOrder} onclose={() => { cancelEffect(); resumeEditing(); }} disabled={publishing}>
       {#snippet children()}
         <div class="tool-stream">
-            <ChoiceMenu glide label="active layer" value={String([...layers].reverse().findIndex((item) => item.id === activeLayer?.id))} disabled={publishing}
-              choices={[...layers].reverse().map((item, index) => ({ id: String(index), label: `${item.entry.name ?? item.entry.file}${documentMode ? ` · ${kindLabel(item.entry.kind)}` : ''}${item.missing ? ' (missing)' : ''}${item.entry.visible ? '' : ' (hidden)'}` }))}
-              onchange={(index) => layerAction(() => editor.setActiveLayer([...layers].reverse()[Number(index)].id))} />
-            <Control onclick={() => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`))} disabled={layers.length >= 100}>add layer</Control>
-            {#if documentMode}<Control onclick={() => layerAction(() => editor.addLayer('vector'))} disabled={layers.length >= 100}>add vector layer</Control>{/if}
-            <Control onclick={() => layerAction(() => editor.removeLayer())} disabled={layers.length < 2}>delete layer</Control>
-            <Control onclick={() => layerAction(() => activeLayer && editor.updateLayer(activeLayer.id, { visible: !activeLayer.entry.visible }))}>{activeLayer?.entry.visible ? 'hide layer' : 'show layer'}</Control>
-            <Control onclick={() => layerAction(() => activeLayer && editor.moveLayer(activeLayer.id, 1))} disabled={layers.at(-1)?.id === activeLayer?.id}>raise layer</Control>
-            <Control onclick={() => layerAction(() => activeLayer && editor.moveLayer(activeLayer.id, -1))} disabled={layers[0]?.id === activeLayer?.id}>lower layer</Control>
-          {#if activeLayer}
+            <!-- Choice ids are positions in the tree list, top first. -->
+            <ChoiceMenu glide label="active layer" value={String(outline.findIndex(({ node }) => node.id === activeId))} disabled={publishing}
+              choices={outline.map(({ node, depth }, index) => ({ id: String(index), label: treeLabel(node, depth) }))}
+              onchange={(index) => { const node = outline[Number(index)]?.node; relocateTarget = undefined; if (node) layerAction(() => editor.setActiveLayer(node.id)); }} />
+            <Control onclick={() => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`))} disabled={nodeCount >= 100}>add layer</Control>
+            {#if documentMode}
+              <Control onclick={() => layerAction(() => editor.addLayer('vector'))} disabled={nodeCount >= 100}>add vector layer</Control>
+              <Control onclick={() => layerAction(() => editor.addFolder())} disabled={nodeCount >= 100}>add folder</Control>
+            {/if}
+            <Control onclick={() => layerAction(() => editor.removeLayer())} disabled={!activeNode || editor.layers.every((layer) => editor.contains(activeNode, layer.id))}>{activeNode && isFolder(activeNode) ? 'delete folder' : 'delete layer'}</Control>
+            <Control onclick={() => layerAction(() => activeNode && editor.updateLayer(activeNode.id, { visible: !activeNode.entry.visible }))}>{activeEntry?.visible ? 'hide layer' : 'show layer'}</Control>
+            <Control onclick={() => layerAction(() => activeNode && editor.moveLayer(activeNode.id, 1))} disabled={siblings.at(-1)?.id === activeId}>raise layer</Control>
+            <Control onclick={() => layerAction(() => activeNode && editor.moveLayer(activeNode.id, -1))} disabled={siblings[0]?.id === activeId}>lower layer</Control>
+            {#if documentMode && activeNode}
+              <ChoiceMenu label="relocate" trigger="relocate" value="" disabled={publishing} choices={relocateChoices} onchange={relocate} />
+              <Control onclick={() => layerAction(() => editor.enfolder(activeNode.id))} disabled={nodeCount >= 100}>en-folder</Control>
+              <Control onclick={() => layerAction(() => editor.defolder(activeNode.id))} disabled={!activeParent}>de-folder</Control>
+            {/if}
+          {#if relocateTarget && activeNode}
+            {@const target = editor.node(relocateTarget)}
+            <span class="stream-break" aria-hidden="true"></span>
+            <span class="stream-label relocate-prompt" role="status">“{target ? nodeName(target) : ''}” is a layer, so this will create a folder in its place holding it and “{nodeName(activeNode)}”. which goes first (on top)?</span>
+            <Control onclick={() => finishRelocate('target')}>target first</Control>
+            <Control onclick={() => finishRelocate('moved')}>this first</Control>
+            <Control onclick={() => relocateTarget = undefined}>cancel relocate</Control>
+          {/if}
+          {#if activeNode}
+            <span class="stream-break" aria-hidden="true"></span>
             <span class="pair"><span class="stream-label">layer opacity</span><NumberBox bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
             <HorizontalSlider glide terminal bind:value={layerOpacity} min={0} max={100} step={1} speed={50} label="layer opacity" />
-            <ChoiceMenu glide label="blend mode" value={activeLayer.entry.blend ?? 'normal'} disabled={publishing}
+            <ChoiceMenu glide label="blend mode" value={activeEntry?.blend ?? 'normal'} disabled={publishing}
               choices={BLEND_MODES.map((mode) => ({ id: mode, label: blendLabel(mode) }))}
-              onchange={(mode) => { const layer = editor.activeLayer; if (layer && mode !== (layer.entry.blend ?? 'normal')) layerAction(() => editor.updateLayer(layer.id, { blend: mode as BlendMode })); }} />
+              onchange={(mode) => { const node = editor.activeNode; if (node && mode !== (node.entry.blend ?? 'normal')) layerAction(() => editor.updateLayer(node.id, { blend: mode as BlendMode })); }} />
             {#if documentMode}
               <span class="stream-label">name</span>
-              <TextBox singleLine value={activeLayer.entry.name ?? ''} label="layer name" placeholder="unnamed"
-                onexit={(text) => { const layer = editor.activeLayer; if (layer && (text.trim() || undefined) !== layer.entry.name) layerAction(() => editor.updateLayer(layer.id, { name: text.trim() || undefined })); }} />
-              <span class="stream-label">{activeLayer.entry.file} · {kindLabel(activeLayer.entry.kind)}</span>
+              <TextBox singleLine value={activeEntry?.name ?? ''} label="layer name" placeholder="unnamed"
+                onexit={(text) => { const node = editor.activeNode; if (node && (text.trim() || undefined) !== node.entry.name) layerAction(() => editor.updateLayer(node.id, { name: text.trim() || undefined })); }} />
+              <span class="stream-label">{activeEntry?.kind === 'folder' ? 'folder' : activeEntry ? `${activeEntry.file} · ${kindLabel(activeEntry.kind)}` : ''}</span>
             {/if}
             <span class="stream-break" aria-hidden="true"></span>
             {#if effectsAvailable}
-              <ChoiceMenu label="effect" value={effectKind ?? 'none'} disabled={publishing}
+              {#if documentMode}
+                {#each nodeEffects as effect, index (index)}
+                  <span class="pair" data-effect={effect.kind}>
+                    <Control onclick={() => editEffect(index)} aria-pressed={effectIndex === index}>edit {effectName(effect.kind)}</Control>
+                    <Control onclick={() => removeEffect(index)} aria-label={`remove ${effectName(effect.kind)}`}>remove</Control>
+                  </span>
+                {/each}
+              {/if}
+              <ChoiceMenu label={effectIndex === undefined ? 'add effect' : 'effect'} value={effectKind ?? 'none'} disabled={publishing}
                 choices={[{ id: 'none', label: 'none' }, ...effectChoices]}
                 onchange={(kind) => { if (kind === 'none') cancelEffect(); else effectKind = kind as LayerEffectKind; }} />
               {#if effectKind}
                 {@render effectSettings(effectKind)}
                 <span class="stream-break" aria-hidden="true"></span>
-                <Control onclick={confirmEffect} disabled={publishing}>apply effect</Control>
+                <Control onclick={confirmEffect} disabled={publishing}>{documentMode ? 'confirm effect' : 'apply effect'}</Control>
                 <Control onclick={cancelEffect}>cancel effect</Control>
               {/if}
             {:else}
@@ -764,6 +854,7 @@
   .visual-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .raster-selection { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
   /* High-contrast "marching ants": a light halo under a dark dashed line, legible on any artwork. */
+  .relocate-prompt { white-space: normal; flex-basis: 100%; }
   .ants-under { fill: none; stroke: #fff; stroke-width: 4px; stroke-opacity: .9; }
   .ants { fill: rgb(28 126 214 / .08); stroke: #111; stroke-width: 2px; stroke-dasharray: 6 4; animation: ants .6s linear infinite; }
   .transform-outline { stroke: #1c7ed6; fill: rgb(28 126 214 / .05); }

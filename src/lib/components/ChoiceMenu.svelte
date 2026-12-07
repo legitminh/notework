@@ -1,8 +1,10 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Menu from './Menu.svelte';
-  let { label, value, choices, disabled = false, glide = false, onchange }: {
+  let { label, value, choices, disabled = false, glide = false, trigger, onchange }: {
     label: string;
+    /** Trigger text instead of `label: choice`, for menus that run an action rather than show a value. */
+    trigger?: string;
     value: string;
     choices: readonly { id: string; label: string; style?: string }[];
     disabled?: boolean;
@@ -23,7 +25,7 @@
 </script>
 
 <div class="choice-menu" data-choice={label} data-value={value} bind:this={host}>
-  <Menu label={`${label}: ${selected}`} {disabled} {glide}
+  <Menu label={trigger ?? `${label}: ${selected}`} {disabled} {glide}
     items={choices.map((choice) => ({ id: choice.id, label: choice.label, on_select: () => { void choose(choice.id); }, terminal: glide }))}>
     {#snippet itemDisplay(item)}
       <span data-choice-option={item.id} data-selected={String(item.id === value)} style={choices.find((choice) => choice.id === item.id)?.style}>{item.label}</span>
