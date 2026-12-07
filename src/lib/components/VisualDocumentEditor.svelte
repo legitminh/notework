@@ -12,6 +12,7 @@
   import type { DrawingResource } from '../drawing-files';
   import type { Point } from '../drawing';
   import { encodeOraStack } from '../images';
+  import { zipSync, strToU8 } from 'fflate';
   import { getBackgroundSync } from '../github/background.svelte';
   import { GitHubDirectory } from '../github/repository';
   import { flattenToImage, importBrushFile, openVisualDocument, publishVisualDocument, saveBrush, saveVisualDocument } from '../visual-documents';
@@ -59,7 +60,15 @@
       return encodeOraStack(source.width, source.height, layers, blob);
     };
     const base = resource.handle.name.replace(/\.[^.]+$/, '');
+    /** The page folder: `base/base.visual` and its layer files, as saved now (the draft included). */
+    const zip = async () => {
+      const { main, files } = await source.exportFiles();
+      const entries: Record<string, Uint8Array> = { [`${base}/${resource.handle.name}`]: strToU8(main) };
+      for (const file of files) entries[`${base}/${file.name}`] = typeof file.data === 'string' ? strToU8(file.data) : file.data;
+      return new Blob([new Uint8Array(zipSync(entries))], { type: 'application/zip' });
+    };
     return { kind: 'image', name: folder ? `${base}.${folder.entry.name ?? 'folder'}.visual` : resource.handle.name, image: { blob, width: flat.width, height: flat.height }, ora,
+      ...(folder ? {} : { zip }),
       style: exportStyle(surface, surface.clientWidth, true, pdfMargins) };
   }
   async function exportImage() {

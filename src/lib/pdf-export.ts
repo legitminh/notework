@@ -14,9 +14,9 @@ export type PdfSource = {
   name: string;
   style: ExportStyle;
 } & ({ kind: 'text'; lines: () => Iterable<string>; drawing: (name: string) => Promise<Drawing | RasterDrawing> } |
-  { kind: 'drawing'; strokes: Drawing } | { kind: 'image'; image: RasterDrawing; /** A layered OpenRaster file, when the source has layers. */ ora?: () => Promise<Blob> });
+  { kind: 'drawing'; strokes: Drawing } | { kind: 'image'; image: RasterDrawing; /** A layered OpenRaster file, when the source has layers. */ ora?: () => Promise<Blob>; /** A zip of the document's page folder (main file and layer files). */ zip?: () => Promise<Blob> });
 
-export type ExportFormat = 'pdf' | 'png' | 'jpeg' | 'ora';
+export type ExportFormat = 'pdf' | 'png' | 'jpeg' | 'ora' | 'zip';
 
 interface Fragment { text: string; x: number; top: number; baseline: number; width: number; height: number; color: string }
 interface DrawingBlock { top: number; width: number; strokes: Drawing; image?: RasterDrawing }
@@ -286,6 +286,14 @@ async function createOra(source: PdfSource, signal: AbortSignal): Promise<File> 
   return new File([blob], `${name}.ora`, { type: 'image/openraster' });
 }
 
+async function createZip(source: PdfSource, signal: AbortSignal): Promise<File> {
+  if (source.kind !== 'image' || !source.zip) throw new Error('only visual documents export as a zipped folder.');
+  const blob = await source.zip();
+  signal.throwIfAborted();
+  const name = source.name.replace(/\.[^.]+$/, '') || source.name;
+  return new File([blob], `${name}.zip`, { type: 'application/zip' });
+}
+
 export function createExport(source: PdfSource, format: ExportFormat, signal: AbortSignal) {
-  return format === 'pdf' ? createPdf(source, signal) : format === 'ora' ? createOra(source, signal) : createRaster(source, format, signal);
+  return format === 'pdf' ? createPdf(source, signal) : format === 'ora' ? createOra(source, signal) : format === 'zip' ? createZip(source, signal) : createRaster(source, format, signal);
 }

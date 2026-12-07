@@ -128,13 +128,11 @@ test('layers form a tree: folders, en-folder, de-folder and relocate are saved i
   await expect.poll(shape).toBe('[{"folder 2":["layer 2"]},{"folder 1":["layer 3"]},"Layer 1"]');
 });
 
-test('ORA layers stay flat, and effects are written into the pixels on apply', async ({ page }) => {
+test('ORA effects are written into the pixels on apply', async ({ page }) => {
   await page.goto('/'); await seedImage(page, 'flat.ora', 400, 200); await page.locator('[data-action="open"] button').click();
   const canvas = page.getByRole('img', { name: 'drawing canvas for flat.ora' }); await expect(canvas.locator('canvas')).toBeVisible();
   await line(page, canvas);
   await button(page, 'layer').click();
-  await expect(button(page, 'en-folder')).toHaveCount(0);
-  await expect(button(page, 'add folder')).toHaveCount(0);
   await chooseEffect(page, 'blur');
   await expect.poll(() => previewing(canvas)).toBe(true);
   expect((await pixel(canvas, 200, 106))[3]).toBe(0);
@@ -231,4 +229,66 @@ test('export defaults to the whole project, can export only the active folder, a
   expect(folder.name).toBe('exported.folder 1.ora');
   expect(folder.xml).toContain('name="layer 2"');
   expect(folder.xml).not.toContain('name="Layer 1"');
+});
+
+const NESTED = '<stack name="group" composite-op="svg:multiply" opacity="0.5"><layer name="inner" src="data/layer0.png"/></stack><layer name="outer" src="data/layer1.png"/>';
+async function oraFileXml(page: Page, name: string) {
+  const bytes = await page.evaluate(async (name) => {
+    const documents = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('notework')).getDirectoryHandle('documents');
+    async function find(folder: FileSystemDirectoryHandle): Promise<File | undefined> {
+      for await (const entry of (folder as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
+        if (entry.kind === 'directory') { const found = await find(entry as FileSystemDirectoryHandle); if (found) return found; }
+        else if (entry.name === name) return (entry as FileSystemFileHandle).getFile();
+      }
+    }
+    const file = await find(documents); return file ? Array.from(new Uint8Array(await file.arrayBuffer())) : [];
+  }, name);
+  return bytes.length ? strFromU8(unzipSync(new Uint8Array(bytes))['stack.xml']) : '';
+}
+
+test('ORA groups open as folders, keep folder actions, and save back as groups', async ({ page }) => {
+  await page.goto('/'); await seedImage(page, 'nested.ora', 200, 100, 2, NESTED); await page.locator('[data-action="open"] button').click();
+  const canvas = page.getByRole('img', { name: 'drawing canvas for nested.ora' }); await expect(canvas.locator('canvas')).toBeVisible();
+  const shape = () => editor(canvas, (e) => JSON.stringify(e.root.map(function shape(node: Node): unknown { return node.children ? { [node.entry.name!]: node.children.map(shape) } : node.entry.name; })));
+  expect(await shape()).toBe('["outer",{"group":["inner"]}]');
+  await button(page, 'layer').click();
+  for (const action of ['add folder', 'en-folder', 'de-folder']) await expect(button(page, action)).toHaveCount(1);
+  await choose(page, 'active layer', 'group · folder');
+  await expect(activeTrigger(page)).toHaveText(/active folder: group/);
+  await choose(page, 'active layer', 'outer');
+  await button(page, 'en-folder').click();
+  await expect.poll(shape).toBe('[{"folder 1":["outer"]},{"group":["inner"]}]');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect.poll(() => oraFileXml(page, 'nested.ora')).toMatch(/<stack><stack name="group"[^>]*><layer name="inner" [^>]*\/><\/stack><stack name="folder 1"[^>]*><layer name="outer" /);
+  const xml = await oraFileXml(page, 'nested.ora');
+  expect(xml).toMatch(/<stack name="group"[^>]*opacity="0\.5"/); expect(xml).toMatch(/<stack name="group"[^>]*composite-op="svg:multiply"/);
+});
+
+test('an ORA opens as a new visual document beside it, keeping its groups; the ORA is unchanged', async ({ page }) => {
+  await page.goto('/'); await seedImage(page, 'art.ora', 200, 100, 2, NESTED);
+  const before = await oraFileXml(page, 'art.ora');
+  await page.locator('[data-action="open as visual document"] button').click();
+  const canvas = page.getByRole('img', { name: 'drawing canvas for art.visual' }); await expect(canvas.locator('canvas.visual-canvas')).toBeVisible();
+  const shape = () => editor(canvas, (e) => JSON.stringify(e.root.map(function shape(node: Node): unknown { return node.children ? { [node.entry.name!]: node.children.map(shape) } : node.entry.name; })));
+  expect(await shape()).toBe('["outer",{"group":["inner"]}]');
+  expect(await editor(canvas, (e) => e.serialize())).toMatch(/\\image_editor_folder\[name=group, opacity=0\.5, blend=multiply, \[\n {2}\\image_editor_raster\[art\.inner\.png/);
+  expect(await oraFileXml(page, 'art.ora')).toBe(before);
+});
+
+test('a visual document exports as a zip of its page folder', async ({ page }) => {
+  await folderSetup(page, 'zipped');
+  await page.keyboard.press('Escape');
+  await button(page, 'export').click();
+  const dialog = page.getByRole('dialog', { name: 'export', exact: true });
+  await choose(page, 'export format', 'ZIP (document folder)');
+  const download = dialog.getByRole('button', { name: 'download ZIP', exact: true });
+  await expect(download).toBeEnabled();
+  const downloaded = page.waitForEvent('download');
+  await download.click();
+  const file = await downloaded;
+  expect(file.suggestedFilename()).toBe('zipped.zip');
+  const entries = unzipSync(new Uint8Array(await readFile((await file.path())!)));
+  expect(Object.keys(entries).sort()).toEqual(['zipped/zipped.layer-1.png', 'zipped/zipped.layer-2.png', 'zipped/zipped.visual']);
+  expect(strFromU8(entries['zipped/zipped.visual'])).toMatch(/\\image_editor_raster\[zipped\.layer-1\.png, \d+, \d+, name=Layer 1\]\n\\image_editor_folder\[name=folder 1, \[\n {2}\\image_editor_raster\[zipped\.layer-2\.png/);
 });

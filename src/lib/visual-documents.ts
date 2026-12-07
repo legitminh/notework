@@ -10,7 +10,7 @@ import { isNativeHandle } from './native-fs';
 import { containingFolder, requireWrite, resolveFileReference, wikiCatalog } from './wiki';
 import { nodeId, ROOT, type StateNode, type Storage, type Workspace } from './workspace';
 import { GitHubDirectory, GitHubFile, gitBlobSha } from './github/repository';
-import type { ImageDocument } from './images';
+import { importLayers, readImage, type ImageDocument } from './images';
 
 /**
  * Notework host for visual.editor documents. A visual document is a page folder: `name/name.visual`
@@ -242,6 +242,31 @@ export async function createVisualDocument(folder: Directory, name: string, size
   const main = await directory.getFileHandle(`${name}${VISUAL_EXTENSION}`, { create: true });
   await writeResourceContent(main as unknown as LocalFile, storage, [newVisualDocumentText(size)]);
   return { directory, main: main as unknown as LocalFile };
+}
+
+/**
+ * Copy a layered image (ORA, groups as folders) into a new visual document beside it, named after
+ * it (`art.ora` → `art/art.visual`, or `art 2` when taken). The image file is left unchanged.
+ * Returns the new main file's node.
+ */
+export async function createVisualFromImage(workspace: Workspace, parent: StateNode | null, file: File) {
+  const image = await readImage(file);
+  const base = file.name.replace(/\.[^.]+$/, '').trim() || 'image';
+  const [{ createAsset }, { assetTypes }] = await Promise.all([import('./create-asset'), import('./asset-types')]);
+  const type = assetTypes.find((item) => item.id === 'visual')!;
+  let folder: StateNode | undefined, name = base;
+  for (let i = 2; !folder; i++) {
+    try { folder = await createAsset(workspace, parent, name, type); }
+    catch (error) { if (i > 50 || !(error instanceof Error && /already exists/.test(error.message))) throw error; name = `${base} ${i}`; }
+  }
+  const main = await workspace.node(nodeId(folder.sourceId, [...folder.path, `${name}${VISUAL_EXTENSION}`]));
+  const directory = await workspace.handle(folder.id) as unknown as Directory;
+  const existing: string[] = [];
+  for await (const entry of directory.values()) existing.push(entry.name);
+  const context = await visualContext(workspace, main, await workspace.handle(main.id) as LocalFile, directory);
+  const editor = VisualEditor.fromImages(name, image.width, image.height, await importLayers(image.layers), { document: true, existing });
+  await saveVisualDocument(context, editor, true);
+  return main;
 }
 
 /** Flattened preview used by navigation, inline pages and export. */

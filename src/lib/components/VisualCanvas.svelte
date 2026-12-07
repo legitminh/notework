@@ -22,11 +22,13 @@
   }
   type CanvasTool = 'brush' | 'eraser' | 'lasso' | 'pan' | 'transform';
 
-  let { editor, name, documentMode = false, layered = true, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
+  let { editor, name, documentMode = false, layered = true, folders = documentMode, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
     onSave, onCommit, onExit, onDelete, onExport, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
     editor: VisualEditor; name: string;
     /** Visual documents: vector layers, raw text, brush files. Plain images: raster layers only. */
-    documentMode?: boolean; layered?: boolean; library?: BrushLibraryHost; missingBrushes?: string[];
+    documentMode?: boolean; layered?: boolean;
+    /** Folder actions (visual documents and ORA images, whose groups are folders). */
+    folders?: boolean; library?: BrushLibraryHost; missingBrushes?: string[];
     initialDraft?: boolean; stylusOnly: boolean; autosaveMs: number;
     onSave: (requestWrite: boolean) => Promise<void>;
     onCommit?: () => Promise<void>; onExit?: () => void | Promise<void>; onDelete?: () => void | Promise<void>;
@@ -381,7 +383,7 @@
   }); });
   /** Tree picker labels: top of the stack first, children indented two spaces per level, folded folders marked with `>`. */
   const treeLabel = (node: LayerNode, depth: number) => node.id === ROOT_ID ? `${node.entry.kind === 'folder' && node.entry.folded ? '> ' : ''}root`
-    : `${'\u2003\u2003'.repeat(depth)}${isFolder(node) && node.entry.folded ? '> ' : ''}${nodeName(node)}${documentMode ? ` · ${kindLabel(node.entry.kind)}` : ''}${!isFolder(node) && node.missing ? ' (missing)' : ''}${node.entry.visible ? '' : ' (hidden)'}`;
+    : `${'\u2003\u2003'.repeat(depth)}${isFolder(node) && node.entry.folded ? '> ' : ''}${nodeName(node)}${documentMode ? ` · ${kindLabel(node.entry.kind)}` : isFolder(node) ? ' · folder' : ''}${!isFolder(node) && node.missing ? ' (missing)' : ''}${node.entry.visible ? '' : ' (hidden)'}`;
   /** Active-layer choice ids: `root`, then positions among the other entries, top first. */
   const outlineId = (index: number) => outline[index]?.node.id === ROOT_ID ? 'root' : String(index - 1);
   const outlineNode = (id: string) => id === 'root' ? editor.top : outline[Number(id) + 1]?.node;
@@ -749,17 +751,15 @@
               choices={outline.map(({ node, depth }, index) => ({ id: outlineId(index), label: treeLabel(node, depth) }))}
               onchange={(id) => { const node = outlineNode(id); relocateTarget = undefined; if (node) layerAction(() => editor.setActiveLayer(node.id)); }} />
             <Control onclick={() => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`))} disabled={nodeCount >= 100}>add layer</Control>
-            {#if documentMode}
-              <Control onclick={() => layerAction(() => editor.addLayer('vector'))} disabled={nodeCount >= 100}>add vector layer</Control>
-              <Control onclick={() => layerAction(() => editor.addFolder())} disabled={nodeCount >= 100}>add folder</Control>
-            {/if}
+            {#if documentMode}<Control onclick={() => layerAction(() => editor.addLayer('vector'))} disabled={nodeCount >= 100}>add vector layer</Control>{/if}
+            {#if folders}<Control onclick={() => layerAction(() => editor.addFolder())} disabled={nodeCount >= 100}>add folder</Control>{/if}
             <Control onclick={() => layerAction(() => editor.removeLayer())} disabled={!activeNode || editor.layers.every((layer) => editor.contains(activeNode, layer.id))}>{activeNode && isFolder(activeNode) ? 'delete folder' : 'delete layer'}</Control>
             {#if folderActive && activeNode}<Control onclick={() => layerAction(() => editor.setFolded(activeNode.id, !activeFolded))}>{activeFolded ? 'unfold' : 'fold'}</Control>{/if}
           {#if !rootActive}
             <Control onclick={() => layerAction(() => activeNode && editor.updateLayer(activeNode.id, { visible: !activeNode.entry.visible }))}>{activeEntry?.visible ? 'hide layer' : 'show layer'}</Control>
             <Control onclick={() => layerAction(() => activeNode && editor.moveLayer(activeNode.id, 1))} disabled={siblings.at(-1)?.id === activeId}>raise layer</Control>
             <Control onclick={() => layerAction(() => activeNode && editor.moveLayer(activeNode.id, -1))} disabled={siblings[0]?.id === activeId}>lower layer</Control>
-            {#if documentMode && activeNode}
+            {#if folders && activeNode}
               <ChoiceMenu label="relocate" trigger="relocate" value="" disabled={publishing} choices={relocateChoices} onchange={relocate} />
               <Control onclick={() => layerAction(() => editor.enfolder(activeNode.id))} disabled={nodeCount >= 100}>en-folder</Control>
               <Control onclick={() => layerAction(() => editor.defolder(activeNode.id))} disabled={!activeParent}>de-folder</Control>
@@ -780,14 +780,14 @@
             <ChoiceMenu glide label="blend mode" value={activeEntry?.blend ?? 'normal'} disabled={publishing}
               choices={BLEND_MODES.map((mode) => ({ id: mode, label: blendLabel(mode) }))}
               onchange={(mode) => { const node = editor.activeNode; if (node && mode !== (node.entry.blend ?? 'normal')) layerAction(() => editor.updateLayer(node.id, { blend: mode as BlendMode })); }} />
-            {#if documentMode}
+            {#if folders}
               <span class="stream-label">name</span>
               <!-- Names never keep leading or trailing spaces: the box re-renders with the trimmed name on every exit. -->
               {#key `${activeId}:${nameKey}`}
                 <TextBox singleLine value={activeEntry?.name ?? ''} label={folderActive ? 'folder name' : 'layer name'} placeholder="unnamed"
                   onexit={(text) => { const node = editor.activeNode, name = text.trim() || undefined; if (node && name !== node.entry.name) layerAction(() => editor.updateLayer(node.id, { name })); nameKey++; }} />
               {/key}
-              <span class="stream-label">{activeEntry?.kind === 'folder' ? 'folder' : activeEntry ? `${activeEntry.file} · ${kindLabel(activeEntry.kind)}` : ''}</span>
+              {#if documentMode}<span class="stream-label">{activeEntry?.kind === 'folder' ? 'folder' : activeEntry ? `${activeEntry.file} · ${kindLabel(activeEntry.kind)}` : ''}</span>{/if}
             {/if}
             <span class="stream-break" aria-hidden="true"></span>
             {#if effectsAvailable}

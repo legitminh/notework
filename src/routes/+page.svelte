@@ -51,7 +51,7 @@
   import { supportsBrowserDocuments, storageInfo, storageError } from '../lib/browser-documents';
   import { canDeleteResource, deleteResource } from '../lib/delete-resource';
   import { HiddenResource } from '../lib/text-resource';
-  import { supportsFilesystem, explainError, isMissing, type LocalSelection } from '../lib/filesystem';
+  import { supportsFilesystem, explainError, isMissing, type LocalSelection, type LocalFile } from '../lib/filesystem';
   import { FontLibrary, FONT_FILE_TYPES } from '../lib/fonts.svelte';
 
   let workspace = $state.raw(new Workspace());
@@ -567,6 +567,24 @@
     editing = true;
     editorHistory.visit(id);
     state_viewport.viewport?.scrollTo({ top: 0 });
+  }
+
+  /** Open a layered image (ORA) as a new visual document beside it; the image stays as it is. */
+  async function openAsVisual() {
+    if (current?.kind !== 'file' || busy || choosing || !/\.ora$/i.test(current.name)) return;
+    const image = current;
+    busy = true; message = '';
+    try {
+      const file = await (await workspace.handle(image.id) as LocalFile).getFile();
+      const parent = parentId(image) === ROOT ? null : await workspace.node(parentId(image));
+      const { createVisualFromImage } = await import('../lib/visual-documents');
+      const main = await createVisualFromImage(workspace, parent, file);
+      permissions[main.sourceId] = 'granted';
+      busy = false;
+      await openNode(main);
+      void updateStorage();
+    } catch (error) { message = error; }
+    finally { busy = false; }
   }
 
   async function openNode(node: StateNode, location?: PreviewLocation) {
@@ -1348,6 +1366,7 @@
           <h1 aria-label={current.name + (current.kind === 'directory' ? '/' : '')}>
             {#if current.kind === 'file' && !choosing}
               <span data-action="open"><Control onclick={() => openFile()} disabled={busy || loading}>open: {current.name}</Control></span>
+              {#if /\.ora$/i.test(current.name)}<Action label="open as visual document" onSelect={() => { void openAsVisual(); }} disabled={busy || loading} />{/if}
             {:else}{current.name}{current.kind === 'directory' ? '/' : ''}{/if}
           </h1>
           <p class="path">{workspace.label(current)} · {current.storage === 'local' ? 'computer' : storageLabel(current.storage)} · {current.kind === 'directory' ? 'folder' : 'file'}</p>

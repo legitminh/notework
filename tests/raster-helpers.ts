@@ -26,7 +26,7 @@ export async function expectInk(canvas:Locator, rows:number[], count:number) {
  * still opens and edits existing ones, so tests create an empty file of that name through the normal
  * create flow, write real image bytes into its app-owned OPFS file, reload, and select it.
  */
-export async function seedImage(page: Page, name: string, width = 1024, height = 512, layers = 1) {
+export async function seedImage(page: Page, name: string, width = 1024, height = 512, layers = 1, stack?: string) {
   const action = (label: string) => page.locator(`[data-action=${JSON.stringify(label)}] button, [data-action=${JSON.stringify('child: ' + label)}] button, button[data-action=${JSON.stringify(label)}]`);
   await action('create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
@@ -41,7 +41,8 @@ export async function seedImage(page: Page, name: string, width = 1024, height =
   }, [width, height, format === 'jpeg'] as const);
   const bytes = format === 'ora' ? Array.from(zipSync({
     mimetype: strToU8('image/openraster'),
-    'stack.xml': strToU8(`<image w="${width}" h="${height}"><stack>${Array.from({ length: layers }, (_, i) => `<layer name="layer ${layers - i}" src="data/layer${i}.png"/>`).join('')}</stack></image>`),
+    // `stack` replaces the default flat layer list (its layers use data/layer0.png …).
+    'stack.xml': strToU8(`<image w="${width}" h="${height}"><stack>${stack ?? Array.from({ length: layers }, (_, i) => `<layer name="layer ${layers - i}" src="data/layer${i}.png"/>`).join('')}</stack></image>`),
     ...Object.fromEntries(Array.from({ length: layers }, (_, i) => [`data/layer${i}.png`, new Uint8Array(png)]))
   }, { level: 0 })) : png;
   const written = await page.evaluate(async ([name, bytes]) => {

@@ -1,9 +1,10 @@
 import { canvasSize, type CanvasSize } from './canvas-size';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
-import { BLEND_MODES, compositeOperation, encodePng, type BlendMode, type ExportNode } from 'visual.editor';
+import { BLEND_MODES, compositeOperation, decodeImage, encodePng, type BlendMode, type ExportNode, type ImportNode, type VisualEditor } from 'visual.editor';
 
 export type ImageFormat = 'png' | 'jpeg' | 'heic' | 'ora';
-export interface ImageLayer { name: string; png: Blob; visible: boolean; opacity: number; blend?: BlendMode }
+/** A layer (`png`) or a group of layers (`children`, top first, as OpenRaster lists them). */
+export interface ImageLayer { name: string; png?: Blob; visible: boolean; opacity: number; blend?: BlendMode; children?: ImageLayer[] }
 /** OpenRaster `composite-op` names: SVG compositing names, with `svg:plus` for add. */
 const oraBlend = (mode: BlendMode = 'normal') => mode === 'normal' ? 'svg:src-over' : mode === 'add' ? 'svg:plus' : `svg:${mode}`;
 const blendFromOra = (op: string | null): BlendMode | undefined => op === null ? 'normal' : BLEND_MODES.find((mode) => oraBlend(mode) === op);
@@ -25,17 +26,39 @@ export async function paintBlob(context: CanvasRenderingContext2D, blob: Blob, x
   const bitmap = await createImageBitmap(blob);
   try { context.drawImage(bitmap, x, y); } finally { bitmap.close(); }
 }
+/** Draw the layers (top first) bottom to top; a group composites its children on its own canvas first. */
 export async function composite(document: ImageDocument, layers = document.layers) {
   const canvas = imageCanvas(document.width, document.height), context = canvas.getContext('2d')!;
   for (const layer of [...layers].reverse()) {
     if (!layer.visible) continue;
+    const group = layer.children ? await composite(document, layer.children) : undefined;
     context.globalAlpha = layer.opacity;
     context.globalCompositeOperation = compositeOperation(layer.blend);
-    await paintBlob(context, layer.png);
+    if (group) { context.drawImage(group, 0, 0); group.width = group.height = 0; }
+    else if (layer.png) await paintBlob(context, layer.png);
   }
   context.globalAlpha = 1;
   context.globalCompositeOperation = 'source-over';
   return canvas;
+}
+/** Count the layers and groups in a tree. */
+const countLayers = (layers: ImageLayer[]): number => layers.reduce((sum, layer) => sum + 1 + countLayers(layer.children ?? []), 0);
+/** Image layers (top first) as an editor tree (bottom first). */
+export async function importLayers(layers: ImageLayer[]): Promise<ImportNode[]> {
+  return Promise.all([...layers].reverse().map(async (layer): Promise<ImportNode> => ({
+    name: layer.name, visible: layer.visible, opacity: layer.opacity, blend: layer.blend,
+    ...(layer.children ? { children: await importLayers(layer.children) } : { image: await decodeImage(layer.png!) })
+  })));
+}
+/** An editor's tree (bottom first) as image layers (top first), each layer the size of the canvas. */
+export async function exportLayers(editor: VisualEditor, nodes = editor.root): Promise<ImageLayer[]> {
+  const out: ImageLayer[] = [];
+  for (const node of [...nodes].reverse()) {
+    const props = { name: node.entry.name ?? (node.entry.kind === 'folder' ? 'folder' : 'layer'), visible: node.entry.visible, opacity: node.entry.opacity, ...(node.entry.blend ? { blend: node.entry.blend } : {}) };
+    if ('children' in node) out.push({ ...props, children: await exportLayers(editor, node.children) });
+    else out.push({ ...props, png: new Blob([await encodePng(editor.layerPixels(node)) as BlobPart], { type: 'image/png' }) });
+  }
+  return out;
 }
 let heicSequence = 0;
 async function heic(type: 'decode' | 'encode', data: Uint8Array, width?: number, height?: number): Promise<{ data: Uint8Array; image: { width: number; height: number; data: Uint8Array } }> {
@@ -69,19 +92,29 @@ export async function readImage(file: File): Promise<ImageDocument> {
     const root = xml.documentElement, stack = root.querySelector(':scope > stack');
     const width = Number(root.getAttribute('w')), height = Number(root.getAttribute('h'));
     imageCanvas(width, height);
-    if (!stack || stack.querySelector('stack')) throw new Error('nested ORA layer groups are not supported. flatten the groups before opening.');
-    const layers: ImageLayer[] = [];
-    for (const layer of stack.children) {
-      if (layers.length >= 100) throw new Error('ORA files may have at most 100 layers.');
-      const blend = blendFromOra(layer.getAttribute('composite-op'));
-      if (layer.localName !== 'layer' || !blend) throw new Error('this ORA uses an unsupported layer blend mode.');
-      const data = archive[layer.getAttribute('src') ?? ''];
-      if (!data) throw new Error('an ORA layer image is missing.');
-      const canvas = imageCanvas(width, height);
-      await paintBlob(canvas.getContext('2d')!, new Blob([new Uint8Array(data)], { type: 'image/png' }), Number(layer.getAttribute('x') ?? 0), Number(layer.getAttribute('y') ?? 0));
-      layers.push({ name: layer.getAttribute('name') || `layer ${layers.length + 1}`, png: await canvasBlob(canvas), visible: layer.getAttribute('visibility') !== 'hidden', opacity: Math.max(0, Math.min(1, Number(layer.getAttribute('opacity') ?? 1))), ...(blend !== 'normal' ? { blend } : {}) });
+    if (!stack) throw new Error('the ORA layer stack is invalid.');
+    let count = 0;
+    // Groups (nested stacks) become folders; OpenRaster lists the top of each stack first, like ImageDocument.
+    async function read(element: Element, depth: number): Promise<ImageLayer[]> {
+      if (depth > 32) throw new Error('ORA layer groups are nested too deeply.');
+      const layers: ImageLayer[] = [];
+      for (const item of element.children) {
+        if (++count > 200) throw new Error('ORA files may have at most 200 layers and groups.');
+        const blend = blendFromOra(item.getAttribute('composite-op'));
+        if (!['layer', 'stack'].includes(item.localName) || !blend) throw new Error('this ORA uses an unsupported layer blend mode.');
+        const props = { name: item.getAttribute('name')?.trim() || `${item.localName === 'stack' ? 'folder' : 'layer'} ${layers.length + 1}`,
+          visible: item.getAttribute('visibility') !== 'hidden', opacity: Math.max(0, Math.min(1, Number(item.getAttribute('opacity') ?? 1))), ...(blend !== 'normal' ? { blend } : {}) };
+        if (item.localName === 'stack') { layers.push({ ...props, children: await read(item, depth + 1) }); continue; }
+        const data = archive[item.getAttribute('src') ?? ''];
+        if (!data) throw new Error('an ORA layer image is missing.');
+        const canvas = imageCanvas(width, height);
+        await paintBlob(canvas.getContext('2d')!, new Blob([new Uint8Array(data)], { type: 'image/png' }), Number(item.getAttribute('x') ?? 0), Number(item.getAttribute('y') ?? 0));
+        layers.push({ ...props, png: await canvasBlob(canvas) });
+      }
+      return layers;
     }
-    if (!layers.length || layers.length > 100) throw new Error('ORA files must have between 1 and 100 layers.');
+    const layers = await read(stack, 0);
+    if (!countLayers(layers)) throw new Error('ORA files must have at least one layer.');
     return { width, height, layers };
   }
   let canvas: HTMLCanvasElement;
@@ -104,13 +137,20 @@ export async function encodeImage(document: ImageDocument, format: ImageFormat):
       mimetype: [strToU8('image/openraster'), { level: 0 }],
       'mergedimage.png': new Uint8Array(await (await canvasBlob(canvas)).arrayBuffer())
     };
-    const layers: string[] = [];
-    for (const [index, layer] of document.layers.entries()) {
-      const src = `data/layer${index}.png`;
-      entries[src] = new Uint8Array(await layer.png.arrayBuffer());
-      layers.push(`<layer name="${escapeXml(layer.name)}" src="${src}" x="0" y="0" opacity="${layer.opacity}" visibility="${layer.visible ? 'visible' : 'hidden'}" composite-op="${oraBlend(layer.blend)}"/>`);
+    let index = 0;
+    // Folders are written as nested stacks, isolated like Notework draws them.
+    async function stack(layers: ImageLayer[]): Promise<string> {
+      const parts: string[] = [];
+      for (const layer of layers) {
+        const attributes = `name="${escapeXml(layer.name)}" opacity="${layer.opacity}" visibility="${layer.visible ? 'visible' : 'hidden'}" composite-op="${oraBlend(layer.blend)}"`;
+        if (layer.children) { parts.push(`<stack ${attributes} isolation="isolate">${await stack(layer.children)}</stack>`); continue; }
+        const src = `data/layer${index++}.png`;
+        entries[src] = new Uint8Array(await layer.png!.arrayBuffer());
+        parts.push(`<layer ${attributes} src="${src}" x="0" y="0"/>`);
+      }
+      return parts.join('');
     }
-    entries['stack.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><image version="0.0.3" w="${document.width}" h="${document.height}"><stack>${layers.join('')}</stack></image>`);
+    entries['stack.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><image version="0.0.3" w="${document.width}" h="${document.height}"><stack>${await stack(document.layers)}</stack></image>`);
     return new Blob([new Uint8Array(zipSync(entries))], { type: 'image/openraster' });
   }
   if (format === 'heic') {
