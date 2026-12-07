@@ -265,3 +265,22 @@ test('exit is a keyboard-routed toolbar button like the other tools', async ({ p
   await page.keyboard.type(route);
   await expect(page.getByRole('img', { name: 'drawing canvas for routes.visual' })).toHaveCount(0);
 });
+
+test('document folders have an open action in the nav that opens their main file', async ({ page }) => {
+  await createVisual(page, 'poster');
+  for (const [label, name] of [['create page folder', 'notes'], ['create folder', 'plain']]) {
+    await page.goto('/'); await button(page, 'create new file/folder').click();
+    await page.getByLabel('name', { exact: true }).fill(name);
+    await button(page, label).click();
+    await expect(page.getByRole('heading', { name: `${name}/`, exact: true })).toBeVisible();
+  }
+  await page.goto('/');
+  const row = (name: string) => page.locator('.file-navigation-row').filter({ has: button(page, `${name}/`) });
+  await expect(row('plain')).toHaveCount(0);
+  await expect(button(page, 'plain/')).toBeVisible();
+  await row('notes').locator('[data-action="open"] button').click();
+  await expect(page.getByRole('textbox', { name: 'edit notes.main', exact: true })).toBeVisible();
+  await page.goto('/');
+  await row('poster').locator('[data-action="open"] button').click();
+  await expect(page.getByRole('img', { name: 'drawing canvas for poster.visual' }).locator('canvas.visual-canvas')).toBeVisible();
+});

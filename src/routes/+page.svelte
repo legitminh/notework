@@ -63,6 +63,8 @@
   let pendingNavigation: Promise<void> | undefined;
   let edges = $state.raw<StateNode[]>([]);
   let children = $state.raw<StateNode[]>([]);
+  /** Main file of each listed document folder (a visual document's `.visual` or a page folder's `.main`). */
+  let mainFiles = $state.raw(new Map<string, StateNode>());
   let rootIds = $state.raw<string[]>([]);
   let permissions = $state<Record<string, PermissionState>>({});
   let panel = $state<'settings' | 'configure' | 'selection' | 'github' | null>(null);
@@ -459,6 +461,7 @@
     edges = reachable.nodes;
     children = direct;
     rootIds = [...workspace.data.rootIds];
+    void findMainFiles(current ? direct : reachable.nodes.filter((node) => rootIds.includes(node.id)), version);
     // Persist pruning so missing nodes/edges do not reappear after reload.
     try { await saveWorkspace(workspace.data); } catch { /* Explicit saves report storage failures. */ }
     if (reachable.errors.length && !(message instanceof GitHubApiError)) message = `${reachable.errors.length} connection(s) could not be read. Reconnect the source in app settings, or remove its shortcut. ${reachable.errors[0]}`;
@@ -585,6 +588,21 @@
       void updateStorage();
     } catch (error) { message = error; }
     finally { busy = false; }
+  }
+
+  // A document folder is treated as a file: its main file is named after it.
+  async function findMainFiles(nodes: StateNode[], version: number) {
+    const found = new Map<string, StateNode>();
+    await Promise.all(nodes.filter((node) => node.kind === 'directory').map(async (folder) => {
+      // Look up only the two candidate names: listing the folder would read every file in it.
+      for (const extension of ['.visual', '.main']) {
+        try {
+          const main = await workspace.node(nodeId(folder.sourceId, [...folder.path, folder.name + extension]));
+          if (main.kind === 'file') { found.set(folder.id, main); break; }
+        } catch { /* Missing or unreadable: try the next name. */ }
+      }
+    }));
+    if (version === refreshVersion) mainFiles = found;
   }
 
   async function openNode(node: StateNode, location?: PreviewLocation) {
@@ -1339,6 +1357,13 @@
             <div class="file-navigation-row">
               <Action label="open" onSelect={() => { void openNode(node); }} disabled={busy || loading} />
               <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading} />
+            </div>
+          {:else if !choosing && node.kind === 'directory' && directChildIds.has(node.id) && mainFiles.has(node.id)}
+            {@const main = mainFiles.get(node.id)!}
+            <div class="file-navigation-row">
+              <Action label="open" onSelect={() => { void openNode(main); }} disabled={busy || loading} />
+              <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading}
+                dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
           {:else}
             <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading}
