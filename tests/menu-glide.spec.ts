@@ -149,3 +149,35 @@ test('recent colors list only colors that were drawn with', async ({ page }) => 
   await button(page, 'brush').click();
   await expect(page.getByRole('button', { name: /^use recent color #/ })).toHaveCount(1);
 });
+
+test('svg drawings: glide from a tool into its settings, and releasing on a choice keeps it and closes the menu', async ({ page }) => {
+  await page.goto('/'); await button(page, 'create new file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill('glide.svg');
+  await button(page, 'create svg file').click();
+  await button(page, 'open: glide.svg').click();
+  await expect(page.getByRole('img', { name: 'drawing canvas for glide.svg', exact: true })).toBeVisible();
+  const swatches = page.getByRole('button', { name: /^use color #/ });
+  await press(page, button(page, 'brush'));
+  await expect(brushMenuOpen(page)).toBeVisible();
+  const second = (await swatches.nth(1).getAttribute('aria-label'))!;
+  await glideTo(page, swatches.nth(0));
+  await glideTo(page, swatches.nth(1));
+  await page.mouse.up();
+  await expect(brushMenuOpen(page)).toHaveCount(0);
+  await button(page, 'brush').click();
+  await expect(page.getByRole('button', { name: second, exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(brushMenuOpen(page)).toHaveCount(0);
+  // Shapes: the second press opens the settings; releasing on a shape picks it.
+  await button(page, 'shape (rectangle)').click();
+  await press(page, button(page, 'shape (rectangle)'));
+  await expect(page.getByRole('slider', { name: 'shape size', exact: true })).toBeVisible();
+  const oval = page.getByRole('button', { name: 'oval', exact: true });
+  // The menu opens over the toolbar, so leave the press point before gliding onto the shape.
+  const at = await center(oval);
+  await page.mouse.move(at.x + 200, at.y, { steps: 4 });
+  await glideTo(page, oval);
+  await page.mouse.up();
+  await expect(page.getByRole('slider', { name: 'shape size', exact: true })).toHaveCount(0);
+  await expect(button(page, 'shape (oval)')).toHaveAttribute('aria-pressed', 'true');
+});

@@ -594,10 +594,10 @@
     use:preserveContentFocus={() => !usingTools && document.activeElement === canvas}>
     {#if onExit}<Control persistent onclick={exit} disabled={saving || publishing}>exit</Control>{/if}
     {#each PAINT_TOOLS as kind (kind)}
-      <Control onclick={() => chooseTool(kind)} aria-pressed={tool === kind} aria-label={kind === 'shape' ? `shape (${shapeKind})` : kind}
+      <Control glide onclick={() => chooseTool(kind)} aria-pressed={tool === kind} aria-label={kind === 'shape' ? `shape (${shapeKind})` : kind}
         title={kind === 'brush' ? undefined : `${kind === 'shape' ? `shape (${shapeKind})` : kind} · choose again for settings`}><span class="tool-color" class:ink={!paints[kind].color} style:--pen={paints[kind].color} style:opacity={paints[kind].opacity / 100} aria-hidden="true"></span><ToolIcon name={kind === 'shape' ? shapeKind : kind} />{#if kind === 'brush'}<span class="shortcut-hint" aria-hidden="true">Command+B</span>{/if}</Control>
     {/each}
-    <Control onclick={() => chooseTool('eraser')} aria-pressed={tool === 'eraser'} aria-label="eraser"><ToolIcon name="eraser" /></Control>
+    <Control glide onclick={() => chooseTool('eraser')} aria-pressed={tool === 'eraser'} aria-label="eraser"><ToolIcon name="eraser" /></Control>
     <Control onclick={() => chooseTool('lasso')} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     {#if selection?.indices.size && !tracing}
       <Control onclick={clearSelection} disabled={saving || publishing || !!gesture} aria-label="clear selected strokes">clear</Control>
@@ -618,16 +618,16 @@
           {#if kind === 'shape'}
             <span class="stream-label">shape</span>
             {#each SHAPE_KINDS as shape (shape)}
-              <Control onclick={() => { shapeKind = shape; }} aria-pressed={shapeKind === shape} aria-label={shape}><ToolIcon name={shape} /></Control>
+              <Control glide terminal onclick={() => { shapeKind = shape; }} aria-pressed={shapeKind === shape} aria-label={shape}><ToolIcon name={shape} /></Control>
             {/each}
             <span class="stream-break" aria-hidden="true"></span>
           {/if}
           <span class="pair"><span class="stream-label">{sizeName} size</span><NumberBox bind:value={paints[kind].size} min={1} max={300} step={1} width="4ch" label={`${sizeName} size value`} /></span>
-          <HorizontalSlider bind:value={paints[kind].size} min={1} max={300} step={1} speed={40} label={`${sizeName} size`} />
+          <HorizontalSlider glide terminal bind:value={paints[kind].size} min={1} max={300} step={1} speed={40} label={`${sizeName} size`} />
           <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={paints[kind].opacity} min={1} max={100} step={1} width="4ch" label={`${kind} opacity value`} format={(value: number) => `${value}%`} /></span>
-          <HorizontalSlider bind:value={paints[kind].opacity} min={1} max={100} step={1} speed={50} label={`${kind} opacity`} />
+          <HorizontalSlider glide terminal bind:value={paints[kind].opacity} min={1} max={100} step={1} speed={50} label={`${kind} opacity`} />
           <span class="stream-break" aria-hidden="true"></span>
-          <ColorPalette value={paints[kind].color} {palette} recent={recentColors} ink inkPreview={INK_COLOR} onchange={(color) => chooseColor(kind, color)} onpalettechange={changePalette} />
+          <ColorPalette glide value={paints[kind].color} {palette} recent={recentColors} ink inkPreview={INK_COLOR} onchange={(color) => chooseColor(kind, color)} onpalettechange={changePalette} />
         </div>
       {/snippet}
     </SubKeyframe>
@@ -637,7 +637,7 @@
     {#snippet children()}
       <div class="tool-stream">
         <span class="pair"><span class="stream-label">eraser size</span><NumberBox bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
-        <HorizontalSlider bind:value={eraserSize} min={1} max={500} step={1} speed={60} label="eraser size" />
+        <HorizontalSlider glide terminal bind:value={eraserSize} min={1} max={500} step={1} speed={60} label="eraser size" />
       </div>
     {/snippet}
   </SubKeyframe>
