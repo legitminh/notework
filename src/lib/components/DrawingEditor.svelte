@@ -732,6 +732,8 @@
   .drawing-controls { position: relative; }
   .tool-color { display: inline-block; width: .7em; height: .7em; margin-right: .3em; border-radius: 50%; background: var(--pen); border: 1px solid var(--tertiary); vertical-align: -.05em; }
   .tool-color.ink { background: var(--primary); }
+  /* Long presses and drags on iPad must draw, not select the page or open the callout. */
+  .drawing-canvas-layer, .drawing-canvas-layer :global(*) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   .drawing-canvas-layer { position: relative; width: 100%; max-width: var(--page-max-width); }
   .drawing-canvas { max-width: 100%; }
   .drawing-canvas.image-canvas { background-image: conic-gradient(#ddd 25%, #fff 0 50%, #ddd 0 75%, #fff 0); background-size: 16px 16px; color: #202733; }

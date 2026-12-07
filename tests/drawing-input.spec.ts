@@ -185,3 +185,14 @@ test('touch cancellation still discards a tentative finger stroke', async ({ pag
   await expect(canvas.locator('polyline')).toHaveCount(0);
   await expect(page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'undo', exact: true })).toBeDisabled();
 });
+
+test('drawing surfaces cannot be text-selected or open the touch callout', async ({ page }) => {
+  for (const [name, format] of [['nosel.svg', 'svg'], ['nosel.png', 'png']] as const) {
+    const canvas = await create(page, name, format);
+    const style = await canvas.evaluate((element) => {
+      const css = getComputedStyle(element) as CSSStyleDeclaration & { webkitUserSelect?: string; webkitTouchCallout?: string };
+      return [css.userSelect || css.webkitUserSelect, css.webkitTouchCallout ?? 'none'];
+    });
+    expect(style).toEqual(['none', 'none']);
+  }
+});

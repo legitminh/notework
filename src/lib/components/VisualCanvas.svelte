@@ -868,6 +868,8 @@
   .visual-missing p { margin: 0; }
   .raster-surface { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden !important; }
   .raster-surface > :global(*) { flex-shrink: 0; }
+  /* Long presses and drags on iPad must draw, not select the page or open the callout. */
+  .raster-viewport, .raster-viewport :global(*) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   .raster-viewport { position: relative; flex: 1 1 auto !important; min-height: 64px; overflow: hidden; touch-action: none; overscroll-behavior: contain; background: color-mix(in srgb, var(--primary) 8%, var(--background)); isolation: isolate; }
   .visual-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .raster-selection { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
