@@ -67,3 +67,38 @@ export async function seedImage(page: Page, name: string, width = 1024, height =
   await action(name).click();
   await expect(action('open')).toBeVisible();
 }
+
+// SVG drawings are vector pages on the same canvas: one vector layer, in page units.
+type PageHooked = HTMLElement & { visualEditor: { layers: { vector?: { strokes: { points: number[]; color: string; size: number; opacity: number }[] } }[] }; visualView: { toScreen(x: number, y: number): [number, number] } };
+/** Screen position of a page point (`canvas` is the role=img viewport). */
+export async function pagePoint(canvas: Locator, x: number, y: number) {
+  return canvas.evaluate((node, [x, y]) => {
+    const rect = node.getBoundingClientRect(), [sx, sy] = (node as PageHooked).visualView.toScreen(x, y);
+    return { x: rect.x + sx, y: rect.y + sy };
+  }, [x, y]);
+}
+/** Each stroke of an SVG page as its `x,y` points (rounded to whole page units) joined by spaces. */
+export async function pageStrokes(canvas: Locator) {
+  return canvas.evaluate((node) => ((node as PageHooked).visualEditor.layers[0]?.vector?.strokes ?? []).map((stroke) => {
+    const pairs: string[] = [];
+    for (let i = 0; i < stroke.points.length; i += 3) pairs.push(`${Math.round(stroke.points[i])},${Math.round(stroke.points[i + 1])}`);
+    return pairs.join(' ');
+  }));
+}
+/** The paint of each stroke of an SVG page. */
+export async function pagePaints(canvas: Locator) {
+  return canvas.evaluate((node) => ((node as PageHooked).visualEditor.layers[0]?.vector?.strokes ?? []).map(({ color, size, opacity }) => ({ color, size, opacity })));
+}
+/** Points of each stroke saved in an SVG drawing file's text (`data-points`, pressure dropped). */
+export function fileStrokes(svg: string) {
+  return [...svg.matchAll(/data-points="([^"]*)"/g)].map((match) => match[1].trim().split(/\s+/).map((triple) => triple.split(',').slice(0, 2).join(',')).join(' '));
+}
+/** Draw a stroke through page points with the mouse. */
+export async function drawOnPage(page: Page, canvas: Locator, points: [number, number][]) {
+  for (const [index, [x, y]] of points.entries()) {
+    const at = await pagePoint(canvas, x, y);
+    await page.mouse.move(at.x, at.y, { steps: index ? 4 : 1 });
+    if (!index) await page.mouse.down();
+  }
+  await page.mouse.up();
+}

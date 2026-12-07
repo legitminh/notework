@@ -1,4 +1,4 @@
-import { rasterPoint, alpha, expectInk, seedImage } from './raster-helpers';
+import { rasterPoint, alpha, expectInk, seedImage, pagePoint, pageStrokes } from './raster-helpers';
 import { test, expect, type Page } from '@playwright/test';
 // Nav entries for direct children are labeled "child: <name>".
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
@@ -18,7 +18,7 @@ async function create(page: Page, name: string, format: 'svg' | 'png') {
   await expect(canvas).toBeVisible();
   // Record the real browser-assigned pointer ID, rather than assuming mouse/pen IDs.
   await canvas.evaluate((svg) => svg.addEventListener('pointerdown', (event) => {
-    (svg as SVGSVGElement).dataset.testPointerId = String((event as PointerEvent).pointerId);
+    (svg as HTMLElement).dataset.testPointerId = String((event as PointerEvent).pointerId);
   }, true));
   return canvas;
 }
@@ -32,14 +32,11 @@ for (const format of ['svg', 'png'] as const) for (const pointerType of ['pen', 
     const name = `remote-${pointerType}.${format}`;
     const canvas = await create(page, name, format);
     const protocol = await context.newCDPSession(page);
-    const strokes = canvas.locator(':scope > polyline');
-    const ink = async (count:number) => { if(format === 'svg') await expect(strokes).toHaveCount(count); else await expectInk(canvas,[50,110,170,230,290,350],count); };
+    const ink = async (count:number) => { if(format === 'svg') await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(count); else await expectInk(canvas,[50,110,170,230,290,350],count); };
+    const lastPoint = async () => (await pageStrokes(canvas)).at(-1)!.split(' ').at(-1);
     const tools = page.getByRole('group', { name: 'drawing toolbar', exact: true });
     const undo = tools.getByRole('button', { name: 'undo', exact: true });
-    const coords = (x: number, y: number) => format === 'png' ? rasterPoint(canvas,x,y) : canvas.evaluate((svg, [x, y]) => {
-      const p = new DOMPoint(x, y).matrixTransform((svg as SVGSVGElement).getScreenCTM()!);
-      return { x: p.x, y: p.y };
-    }, [x, y]);
+    const coords = (x: number, y: number) => format === 'png' ? rasterPoint(canvas,x,y) : pagePoint(canvas, x, y);
     // Full pressure, so pen ink is opaque under pressure-driven brushes like mouse ink.
     const down = async (y: number) => {
       await protocol.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType, button: 'left', buttons: 1, force: 1, ...await coords(80, y) });
@@ -50,7 +47,7 @@ for (const format of ['svg', 'png'] as const) for (const pointerType of ['pen', 
     };
     const terminal = (type: string) => canvas.evaluate((svg, { type, pointerType }) => {
       svg.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType,
-        pointerId: Number((svg as SVGSVGElement).dataset.testPointerId), buttons: 0, pressure: 0,
+        pointerId: Number((svg as HTMLElement).dataset.testPointerId), buttons: 0, pressure: 0,
         // Capture/cancellation events may have no useful terminal coordinates.
         clientX: 0, clientY: 0 }));
     }, { type, pointerType });
@@ -58,10 +55,10 @@ for (const format of ['svg', 'png'] as const) for (const pointerType of ['pen', 
     // Losing capture while still pressed must keep the draft and keep listening
     // when the remote input stream is retargeted outside the SVG element.
     await down(50);
-    await canvas.evaluate((svg) => svg.releasePointerCapture(Number((svg as SVGSVGElement).dataset.testPointerId)));
+    await canvas.evaluate((svg) => svg.releasePointerCapture(Number((svg as HTMLElement).dataset.testPointerId)));
     await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType, buttons: 1, force: 1, ...await coords(220, 50) });
     await canvas.evaluate((svg, { pointerType, p }) => {
-      const pointerId = Number((svg as SVGSVGElement).dataset.testPointerId);
+      const pointerId = Number((svg as HTMLElement).dataset.testPointerId);
       for (const type of ['pointermove', 'pointerup']) document.body.dispatchEvent(new PointerEvent(type, {
         bubbles: true, pointerId, pointerType, buttons: type === 'pointermove' ? 1 : 0,
         pressure: type === 'pointermove' ? .5 : 0, clientX: p.x, clientY: p.y
@@ -70,7 +67,7 @@ for (const format of ['svg', 'png'] as const) for (const pointerType of ['pen', 
     await release(50);
     await ink(1);
     await expect(undo).toBeEnabled();
-    if(format === 'svg') expect((await strokes.last().getAttribute('points'))!.split(' ').at(-1)).toBe('260,50'); else expect(await alpha(canvas,258,50)).toBeGreaterThan(0);
+    if(format === 'svg') expect(await lastPoint()).toBe('260,50'); else expect(await alpha(canvas,258,50)).toBeGreaterThan(0);
     await undo.click(); await ink(0);
     await tools.getByRole('button', { name: 'redo', exact: true }).click();
     await ink(1);
@@ -85,7 +82,7 @@ for (const format of ['svg', 'png'] as const) for (const pointerType of ['pen', 
       await undo.click(); await ink(index + 1);
       await tools.getByRole('button', { name: 'redo', exact: true }).click();
       await ink(index + 2);
-      if(format === 'svg') expect((await strokes.last().getAttribute('points'))!.split(' ').at(-1)).toBe(`200,${y}`); else expect(await alpha(canvas,199,y)).toBeGreaterThan(0);
+      if(format === 'svg') expect(await lastPoint()).toBe(`200,${y}`); else expect(await alpha(canvas,199,y)).toBeGreaterThan(0);
       await release(y);
       await ink(index + 2);
     }
@@ -131,47 +128,37 @@ for (const format of ['svg', 'png'] as const) for (const pointerType of ['pen', 
 test('a new pen contact recovers a missing release without joining two strokes', async ({ page, context }) => {
   const canvas = await create(page, 'missing-release.svg', 'svg');
   const protocol = await context.newCDPSession(page);
-  const coords = await canvas.evaluate((svg) => {
-    const matrix = (svg as SVGSVGElement).getScreenCTM()!;
-    return [[80, 50], [200, 50], [80, 150], [200, 150]].map(([x, y]) => {
-      const p = new DOMPoint(x, y).matrixTransform(matrix); return { x: p.x, y: p.y };
-    });
-  });
+  const coords = await Promise.all([[80, 50], [200, 50], [80, 150], [200, 150]].map(([x, y]) => pagePoint(canvas, x, y)));
   await protocol.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType: 'pen', button: 'left', buttons: 1, ...coords[0] });
   await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType: 'pen', buttons: 1, ...coords[1] });
-  await canvas.evaluate((svg) => svg.releasePointerCapture(Number((svg as SVGSVGElement).dataset.testPointerId)));
+  await canvas.evaluate((svg) => svg.releasePointerCapture(Number((svg as HTMLElement).dataset.testPointerId)));
   await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType: 'pen', buttons: 1, ...coords[1] });
   await canvas.evaluate((svg, [start, end]) => {
-    const pointerId = Number((svg as SVGSVGElement).dataset.testPointerId);
+    const pointerId = Number((svg as HTMLElement).dataset.testPointerId);
     svg.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId, pointerType: 'pen', button: 0, buttons: 1, pressure: .5, clientX: start.x, clientY: start.y }));
     svg.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId, pointerType: 'pen', buttons: 1, pressure: .5, clientX: end.x, clientY: end.y }));
     svg.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId, pointerType: 'pen', buttons: 0, pressure: 0, clientX: end.x, clientY: end.y }));
   }, coords.slice(2));
   await protocol.send('Input.dispatchMouseEvent', { type: 'mouseReleased', pointerType: 'pen', button: 'left', buttons: 0, ...coords[3] });
-  await expect(canvas.locator('polyline')).toHaveCount(2);
-  const paths = await canvas.locator('polyline').evaluateAll((lines) => lines.map((line) => line.getAttribute('points')));
-  expect(paths).toEqual(['80,50 200,50', '80,150 200,150']);
+  // Smoothing may add points along each line; the ends are where the pen went down and up.
+  const ends = async () => (await pageStrokes(canvas)).map((points) => { const list = points.split(' '); return `${list[0]} ${list.at(-1)}`; });
+  await expect.poll(ends).toEqual(['80,50 200,50', '80,150 200,150']);
   await page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'undo', exact: true }).click();
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(1);
 });
 
 test('resizing during desktop pen input retains the sampled document coordinates', async ({ page, context }) => {
   const canvas = await create(page, 'resize-pen.svg', 'svg');
   const protocol = await context.newCDPSession(page);
-  const coords = await canvas.evaluate((svg) => {
-    const matrix = (svg as SVGSVGElement).getScreenCTM()!;
-    return [[80, 50], [200, 50]].map(([x, y]) => {
-      const p = new DOMPoint(x, y).matrixTransform(matrix); return { x: p.x, y: p.y };
-    });
-  });
+  const coords = await Promise.all([[80, 50], [200, 50]].map(([x, y]) => pagePoint(canvas, x, y)));
   await protocol.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType: 'pen', button: 'left', buttons: 1, ...coords[0] });
   await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType: 'pen', buttons: 1, ...coords[1] });
-  await canvas.evaluate((svg) => { (svg as SVGSVGElement).style.width = '400px'; });
+  await page.setViewportSize({ width: 700, height: 600 });
   const undo = page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'undo', exact: true });
   await expect(undo).toBeEnabled();
   await protocol.send('Input.dispatchMouseEvent', { type: 'mouseReleased', pointerType: 'pen', button: 'left', buttons: 0, ...coords[1] });
-  await expect(canvas.locator('polyline')).toHaveAttribute('points', '80,50 200,50');
-  await undo.click(); await expect(canvas.locator('polyline')).toHaveCount(0);
+  await expect.poll(async () => (await pageStrokes(canvas)).map((points) => { const list = points.split(' '); return `${list[0]} ${list.at(-1)}`; })).toEqual(['80,50 200,50']);
+  await undo.click(); await expect.poll(() => pageStrokes(canvas)).toEqual([]);
 });
 
 test('touch cancellation still discards a tentative finger stroke', async ({ page, context }) => {
@@ -180,9 +167,9 @@ test('touch cancellation still discards a tentative finger stroke', async ({ pag
   const { x, y } = (await canvas.boundingBox())!;
   await protocol.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, x: x + 50, y: y + 50 }] });
   await protocol.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ id: 1, x: x + 150, y: y + 50 }] });
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(1);
   await protocol.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
-  await expect(canvas.locator('polyline')).toHaveCount(0);
+  await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(0);
   await expect(page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'undo', exact: true })).toBeDisabled();
 });
 

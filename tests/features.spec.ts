@@ -1,4 +1,4 @@
-import { sizeCanvas, rasterPoint, alpha, seedImage } from './raster-helpers';
+import { sizeCanvas, rasterPoint, alpha, seedImage, pagePoint, pageStrokes, pagePaints, fileStrokes, drawOnPage } from './raster-helpers';
 import { choiceMenu, chooseMenu, expectChoiceCount } from './menu-helpers';
 import { test, expect, type Page } from '@playwright/test';
 // Image codecs share the browser's raster resources; run these cases sequentially.
@@ -159,7 +159,8 @@ test('Draw SVG enters drawing immediately; Delete drawing removes its reference 
   await stroke(page); await page.keyboard.press('Control+s');
   await expect.poll(() => bytes(page, name)).not.toBeNull();
   page.once('dialog', (dialog) => dialog.accept());
-  await drawTools(page).getByRole('button', { name: 'delete drawing', exact: true }).click();
+  await drawTools(page).getByRole('button', { name: 'editor', exact: true }).click();
+  await page.getByRole('button', { name: 'delete drawing', exact: true }).click();
   await expect(textTools(page)).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'edit note.txt' })).not.toContainText('svgpage');
   expect(await bytes(page, name)).toBeNull();
@@ -430,11 +431,12 @@ test('pen size uses a nested Keyflow slider, remains scoped, and survives SVG sa
   const size = Number(await slider.getAttribute('aria-valuenow'));
   await page.keyboard.press('Escape');
   await expect(slider).toHaveCount(0);
-  await stroke(page);
-  await expect(page.locator('.drawing-canvas > polyline')).toHaveAttribute('stroke-width', String(size));
+  const canvas = page.getByRole('img', { name: /^drawing canvas for / });
+  await drawOnPage(page, canvas, [[40, 40], [180, 100]]);
+  await expect.poll(async () => (await pagePaints(canvas)).map((paint) => paint.size)).toEqual([size]);
   await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
   await action(page, 'open').click();
-  await expect(page.locator('.drawing-canvas > polyline')).toHaveAttribute('stroke-width', String(size));
+  await expect.poll(async () => (await pagePaints(canvas)).map((paint) => paint.size)).toEqual([size]);
 });
 
 test('editor toolbars are one button row tall on an iPad, with no space below', async ({ page }) => {
@@ -503,10 +505,11 @@ test('line numbers label an image display as one tall line at its top left', asy
 test('SVG drawings share the visual document color wheel, palette and recent colors, and keep stroke colors', async ({ page }) => {
   await create(page, 'colors.svg', 'svg file'); await action(page, 'open').click();
   const tools = drawTools(page);
-  const strokes = page.locator('.drawing-canvas > polyline');
+  const canvas = page.getByRole('img', { name: /^drawing canvas for / });
+  const colors = async () => (await pagePaints(canvas)).map((paint) => paint.color);
   // Ink is the default and follows the theme.
-  await stroke(page);
-  await expect(strokes.first()).toHaveAttribute('stroke', 'currentColor');
+  await drawOnPage(page, canvas, [[40, 40], [180, 100]]);
+  await expect.poll(colors).toEqual(['currentColor']);
   await tools.getByRole('button', { name: 'brush', exact: true }).click();
   await expect(page.getByRole('slider', { name: /^color wheel/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'use ink color (follows theme)', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -519,24 +522,19 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await page.getByRole('button', { name: 'add current color to palette', exact: true }).click();
   await expect(page.getByRole('button', { name: 'use color #0ca678', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
-  const canvas = page.getByRole('img', { name: /^drawing canvas for / });
-  const box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + 40, box.y + 160); await page.mouse.down();
-  await page.mouse.move(box.x + 200, box.y + 180, { steps: 5 }); await page.mouse.up();
-  await expect(strokes.nth(1)).toHaveAttribute('stroke', '#0ca678');
+  await drawOnPage(page, canvas, [[40, 160], [200, 180]]);
+  await expect.poll(colors).toEqual(['currentColor', '#0ca678']);
   await tools.getByRole('button', { name: 'brush', exact: true }).click();
   await expect(page.getByRole('button', { name: 'use recent color #0ca678', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   // Saved as standard SVG paint, so the preview and reopened editor keep it.
   // Exiting saves in the background; wait for the file to hold both strokes.
-  await expect.poll(async () => new TextDecoder().decode(new Uint8Array((await bytes(page, 'colors.svg')) ?? []))).toMatch(/stroke="#0ca678"/);
+  await expect.poll(async () => new TextDecoder().decode(new Uint8Array((await bytes(page, 'colors.svg')) ?? []))).toMatch(/fill="#0ca678"/);
   const saved = new TextDecoder().decode(new Uint8Array((await bytes(page, 'colors.svg'))!));
-  expect(saved).toMatch(/<polyline points="[^"]+" stroke-width="3"\/>/);
-  expect(saved).toMatch(/stroke="#0ca678"/);
+  expect(saved).toMatch(/<path id="[^"]+" fill="currentColor" data-brush="[^"]+" data-points="[^"]+" d="M[^"]+"\/>/);
   await action(page, 'open').click();
-  await expect(strokes.nth(1)).toHaveAttribute('stroke', '#0ca678');
-  await expect(strokes.first()).toHaveAttribute('stroke', 'currentColor');
+  await expect.poll(colors).toEqual(['currentColor', '#0ca678']);
   // The palette and pen color persist for every SVG drawing in this browser.
   await page.reload(); await action(page, 'colors.svg').click(); await action(page, 'open').click();
   await drawTools(page).getByRole('button', { name: 'brush', exact: true }).click();
@@ -548,52 +546,44 @@ test('SVG highlighter, straight line and shape tools sit beside the brush, with 
   const tools = drawTools(page);
   const canvas = page.getByRole('img', { name: /^drawing canvas for / });
   await expect(canvas).toBeVisible({ timeout: 30_000 });
-  const strokes = page.locator('.drawing-canvas > polyline');
-  const box = (await canvas.boundingBox())!;
-  const scale = box.width / 1024;
-  const drag = async (from: [number, number], to: [number, number], via?: [number, number]) => {
-    await page.mouse.move(box.x + from[0], box.y + from[1]); await page.mouse.down();
-    if (via) await page.mouse.move(box.x + via[0], box.y + via[1], { steps: 4 });
-    await page.mouse.move(box.x + to[0], box.y + to[1], { steps: 4 }); await page.mouse.up();
-  };
-  const points = async (index: number) => (await strokes.nth(index).getAttribute('points'))!.split(' ').map((pair) => pair.split(',').map(Number));
+  const count = async () => (await pageStrokes(canvas)).length;
+  const points = async (index: number) => (await pageStrokes(canvas))[index].split(' ').map((pair) => pair.split(',').map(Number));
 
   // The highlighter is wide, yellow and translucent by default.
   await tools.getByRole('button', { name: 'highlighter', exact: true }).click();
   await expect(tools.getByRole('button', { name: 'highlighter', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await drag([40, 40], [200, 60]);
-  await expect(strokes.nth(0)).toHaveAttribute('stroke', '#ffd43b');
-  await expect(strokes.nth(0)).toHaveAttribute('opacity', '0.4');
-  await expect(strokes.nth(0)).toHaveAttribute('stroke-width', '20');
+  await drawOnPage(page, canvas, [[40, 40], [200, 60]]);
+  await expect.poll(async () => (await pagePaints(canvas))[0]).toEqual({ color: '#ffd43b', opacity: 0.4, size: 20 });
   // Choosing it again opens its own settings; the brush's pen size is unchanged.
   await tools.getByRole('button', { name: 'highlighter', exact: true }).click();
   await expect(page.getByRole('slider', { name: 'highlighter size', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'use color #2f9e44', exact: true }).click();
   await page.keyboard.press('Escape');
-  await drag([40, 80], [200, 90]);
-  await expect(strokes.nth(1)).toHaveAttribute('stroke', '#2f9e44');
+  await drawOnPage(page, canvas, [[40, 80], [200, 90]]);
+  await expect.poll(async () => (await pagePaints(canvas))[1]?.color).toBe('#2f9e44');
 
   // A straight line keeps only its two ends, however the pointer wanders.
   await tools.getByRole('button', { name: 'line', exact: true }).click();
-  await drag([40, 140], [240, 160], [120, 260]);
-  expect(await points(2)).toHaveLength(2);
+  await drawOnPage(page, canvas, [[40, 140], [120, 260], [240, 160]]);
+  await expect.poll(count).toBe(3);
+  expect(await points(2)).toEqual([[40, 140], [240, 160]]);
   await tools.getByRole('button', { name: 'line', exact: true }).click();
   await expect(page.getByRole('slider', { name: 'line size', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
 
   // Shapes: choose square, rectangle, circle or oval in the shape settings.
   await tools.getByRole('button', { name: 'shape (rectangle)', exact: true }).click();
-  await drag([40, 300], [240, 360]);
-  const rectangle = await points(3);
-  expect(rectangle).toHaveLength(5);
-  expect(rectangle[0]).toEqual(rectangle[4]);
+  await drawOnPage(page, canvas, [[40, 300], [240, 360]]);
+  await expect.poll(count).toBe(4);
+  expect(await points(3)).toEqual([[40, 300], [240, 300], [240, 360], [40, 360], [40, 300]]);
   await tools.getByRole('button', { name: 'shape (rectangle)', exact: true }).click();
   await expect(page.getByRole('slider', { name: 'shape size', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'oval', exact: true }).click();
   await expect(page.getByRole('button', { name: 'oval', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await expect(tools.getByRole('button', { name: 'shape (oval)', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await drag([300, 300], [500, 380]);
+  await drawOnPage(page, canvas, [[300, 300], [500, 380]]);
+  await expect.poll(count).toBe(5);
   const oval = await points(4);
   expect(oval.length).toBeGreaterThan(20);
   expect(oval[0]).toEqual(oval.at(-1));
@@ -602,20 +592,20 @@ test('SVG highlighter, straight line and shape tools sit beside the brush, with 
   await tools.getByRole('button', { name: 'shape (oval)', exact: true }).click();
   await page.getByRole('button', { name: 'square', exact: true }).click();
   await page.keyboard.press('Escape');
-  await drag([40, 420], [240, 460]);
-  const square = await points(5);
-  expect(square[1][0] - square[0][0]).toBeCloseTo(40 / scale, 0);
-  expect(square[2][1] - square[1][1]).toBeCloseTo(40 / scale, 0);
+  await drawOnPage(page, canvas, [[40, 420], [240, 460]]);
+  await expect.poll(count).toBe(6);
+  expect(await points(5)).toEqual([[40, 420], [80, 420], [80, 460], [40, 460], [40, 420]]);
   // A click without a drag adds no shape.
-  await page.mouse.click(box.x + 600, box.y + 100);
-  await expect(strokes).toHaveCount(6);
+  const at = await pagePoint(canvas, 600, 100);
+  await page.mouse.click(at.x, at.y);
+  await expect.poll(count).toBe(6);
 
   // Everything saves as ordinary SVG strokes and reopens.
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
-  await expect.poll(async () => (new TextDecoder().decode(new Uint8Array((await bytes(page, 'shapes.svg')) ?? [])).match(/<polyline /g) ?? []).length).toBe(6);
+  await expect.poll(async () => fileStrokes(new TextDecoder().decode(new Uint8Array((await bytes(page, 'shapes.svg')) ?? []))).length).toBe(6);
   await action(page, 'open').click();
-  await expect(strokes).toHaveCount(6);
-  await expect(strokes.nth(0)).toHaveAttribute('stroke', '#ffd43b');
+  await expect.poll(count).toBe(6);
+  expect((await pagePaints(canvas))[0].color).toBe('#ffd43b');
   // Tool settings persist in this browser.
   await page.reload(); await action(page, 'shapes.svg').click(); await action(page, 'open').click();
   await expect(drawTools(page).getByRole('button', { name: 'shape (square)', exact: true })).toBeVisible();
@@ -625,31 +615,23 @@ test('SVG lasso works like visual documents: Clear, Deselect, Delete key, and La
   await create(page, 'select.svg', 'svg file'); await action(page, 'open').click();
   const tools = drawTools(page);
   const canvas = page.getByRole('img', { name: /^drawing canvas for / });
-  const strokes = canvas.locator('polyline');
-  const box = (await canvas.boundingBox())!;
-  for (const dx of [60, 260]) {
-    await page.mouse.move(box.x + dx, box.y + 60); await page.mouse.down();
-    await page.mouse.move(box.x + dx + 40, box.y + 80, { steps: 3 }); await page.mouse.up();
-  }
-  await expect(strokes).toHaveCount(2);
-  const lasso = async (left: number) => {
-    await page.mouse.move(box.x + left, box.y + 30); await page.mouse.down();
-    for (const [dx, dy] of [[left + 100, 30], [left + 100, 120], [left, 120], [left, 30]]) await page.mouse.move(box.x + dx, box.y + dy);
-    await page.mouse.up();
-  };
+  await expect(canvas).toBeVisible({ timeout: 30_000 });
+  const count = async () => (await pageStrokes(canvas)).length;
+  for (const x of [60, 260]) await drawOnPage(page, canvas, [[x, 60], [x + 40, 80]]);
+  await expect.poll(count).toBe(2);
+  const lasso = (left: number) => drawOnPage(page, canvas, [[left, 30], [left + 100, 30], [left + 100, 120], [left, 120], [left, 30]]);
   await tools.getByRole('button', { name: 'lasso', exact: true }).click();
   await lasso(40);
   await expect(tools.getByRole('button', { name: 'clear selected strokes', exact: true })).toBeVisible();
   await tools.getByRole('button', { name: 'deselect', exact: true }).click();
-  await expect(canvas.locator('.lasso-frame')).toHaveCount(0);
   await expect(tools.getByRole('button', { name: 'deselect', exact: true })).toHaveCount(0);
   await lasso(240);
-  // The selection outline is drawn with marching dashes while strokes are selected.
-  await expect(canvas.locator('.lasso-dashes').first()).toHaveCSS('stroke', 'rgb(17, 17, 17)');
+  // The selection outline is drawn with marching ants while strokes are selected.
+  await expect(canvas.locator('.ants').first()).toBeVisible();
   await canvas.focus();
   await page.keyboard.press('Delete');
-  await expect(strokes).toHaveCount(1);
-  await expect(canvas.locator('.lasso-dashes')).toHaveCount(0);
+  await expect.poll(count).toBe(1);
+  await expect(canvas.locator('.ants')).toHaveCount(0);
   await tools.getByRole('button', { name: 'lasso', exact: true }).click();
   await expect(tools.getByRole('button', { name: 'lasso', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await expect(tools.getByRole('button', { name: 'brush', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -811,13 +793,12 @@ test('a click low in a drawing preview opens that drawing point without adding i
   await page.mouse.click(box.x + box.width / 2, box.y + 2400 / 1024 * box.width);
   const canvas = page.getByRole('img', { name: 'drawing canvas for tall.svg', exact: true });
   await expect(canvas).toBeVisible();
-  await expect.poll(() => canvas.evaluate(svg => {
-    const point = new DOMPoint(512, 2400).matrixTransform((svg as SVGSVGElement).getScreenCTM()!);
-    const surface = svg.closest('.drawing-surface')!.getBoundingClientRect();
-    return point.y > surface.top && point.y < surface.bottom;
-  })).toBe(true);
-  await expect(canvas.locator('polyline')).toHaveCount(1);
-  expect(await page.locator('.drawing-surface').evaluate(surface => surface.scrollTop)).toBeGreaterThan(500);
+  await expect.poll(async () => {
+    const point = await pagePoint(canvas, 512, 2400), box = (await canvas.boundingBox())!;
+    return point.y > box.y && point.y < box.y + box.height;
+  }).toBe(true);
+  expect(await pageStrokes(canvas)).toHaveLength(1);
+  expect(await page.locator('.page-scroller').evaluate(scroller => scroller.scrollTop)).toBeGreaterThan(500);
 });
 
 test('page completion offers text targets and renaming updates the saved page directive', async ({ page }) => {
@@ -849,11 +830,7 @@ for (const format of ['svg', 'png']) {
     const canvas = page.getByRole('img', { name: `drawing canvas for continuous.${format}` });
     await expect(canvas).toBeVisible();
     const protocol = await context.newCDPSession(page);
-    const position = async (y: number) => format === 'png' ? { ...await rasterPoint(canvas,80,y),end:(await rasterPoint(canvas,200,y)).x } : canvas.evaluate((svg, y) => {
-      const matrix = (svg as SVGSVGElement).getScreenCTM()!;
-      const a = new DOMPoint(80, y).matrixTransform(matrix), b = new DOMPoint(200, y).matrixTransform(matrix);
-      return { x: a.x, y: a.y, end: b.x };
-    }, y);
+    const position = async (y: number) => format === 'png' ? { ...await rasterPoint(canvas,80,y),end:(await rasterPoint(canvas,200,y)).x } : { ...await pagePoint(canvas, 80, y), end: (await pagePoint(canvas, 200, y)).x };
     const draw = async (y: number) => {
       const p = await position(y);
       await page.mouse.move(p.x, p.y); await page.mouse.down();
@@ -876,7 +853,7 @@ for (const format of ['svg', 'png']) {
     await expect.poll(() => page.evaluate(() => Reflect.get(window, 'drawingSaveStarted'))).toBe(true);
     await expect(page.getByText('saving drawing…', { exact: true })).toBeVisible();
     await draw(120);
-    if (format === 'svg') await expect(canvas.locator(':scope > polyline')).toHaveCount(2); else expect(await alpha(canvas,140,120)).toBe(255);
+    if (format === 'svg') await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(2); else expect(await alpha(canvas,140,120)).toBe(255);
     await page.evaluate(() => Reflect.get(window, 'releaseDrawingSave')());
     await expect(page.getByText('saving drawing…', { exact: true })).toHaveCount(0);
     const p = await position(180);
@@ -894,11 +871,11 @@ for (const format of ['svg', 'png']) {
       svg.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: contacts, changedTouches: contacts }));
       svg.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], changedTouches: contacts }));
     });
-    if (format === 'svg') await expect(canvas.locator(':scope > polyline')).toHaveCount(3); else expect(await alpha(canvas,140,180)).toBe(255);
+    if (format === 'svg') await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(3); else expect(await alpha(canvas,140,180)).toBe(255);
     await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
     await expect(action(page, 'open')).toBeVisible();
     const data = (await bytes(page, `continuous.${format}`))!;
-    if (format === 'svg') expect(Buffer.from(data).toString().match(/<polyline/g)).toHaveLength(3);
+    if (format === 'svg') expect(fileStrokes(Buffer.from(data).toString())).toHaveLength(3);
     else expect(await page.evaluate(async data => {
       const bitmap = await createImageBitmap(new Blob([new Uint8Array(data)], { type: 'image/png' }));
       const canvas = document.createElement('canvas'); canvas.width = bitmap.width; canvas.height = bitmap.height;

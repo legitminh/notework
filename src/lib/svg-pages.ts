@@ -2,7 +2,8 @@ import { imageLoadingIndicator } from './image-loading';
 import { StateEffect, StateField, type EditorState, type Text } from '@codemirror/state';
 import { BlockType, Decoration, EditorView, GutterMarker, WidgetType, lineNumberWidgetMarker } from '@codemirror/view';
 import { foldsChanged, insideFold } from './indent-folding';
-import { DRAWING_WIDTH, DRAWING_PAGE_HEIGHT, strokeWidth, drawingBottom, strokePoints, svgPagePattern, type Drawing } from './drawing';
+import { outlinePath } from 'visual.editor';
+import { DRAWING_WIDTH, DRAWING_PAGE_HEIGHT, drawingBottom, svgPagePattern, type Drawing } from './drawing';
 
 export interface SvgPage { from: number; to: number; name: string }
 interface ActivePage { from: number; host: HTMLElement }
@@ -29,14 +30,12 @@ class SvgPageWidget extends WidgetType {
     svg.setAttribute('height', String(height));
     svg.setAttribute('aria-hidden', 'true');
     for (const stroke of this.drawing ?? []) {
-      const path = document.createElementNS(svgNamespace, 'polyline');
-      path.setAttribute('points', strokePoints(stroke));
-      path.setAttribute('stroke', stroke.color ?? 'currentColor');
-      if (stroke.opacity !== undefined) path.setAttribute('stroke-opacity', String(stroke.opacity));
-      path.setAttribute('fill', 'none');
-      path.setAttribute('stroke-width', String(strokeWidth(stroke)));
-      path.setAttribute('stroke-linecap', 'round');
-      path.setAttribute('stroke-linejoin', 'round');
+      // Each stroke is its own filled outline, so a translucent stroke does not darken where it overlaps itself.
+      const path = document.createElementNS(svgNamespace, 'path');
+      path.setAttribute('d', outlinePath(stroke));
+      path.setAttribute('fill', stroke.color);
+      path.setAttribute('fill-rule', 'nonzero');
+      if (stroke.opacity !== 1) path.setAttribute('fill-opacity', String(stroke.opacity));
       svg.append(path);
     }
     if (this.image) {

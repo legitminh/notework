@@ -1,4 +1,5 @@
 import { choiceMenu, chooseMenu, expectChoiceCount } from './menu-helpers';
+import { drawOnPage, pagePoint, pageStrokes } from './raster-helpers';
 import { test, expect, type Page, type Download } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { PDFDocument, PDFArray, PDFRawStream, PDFName, decodePDFRawStream } from 'pdf-lib';
@@ -86,12 +87,7 @@ test('PDF export includes the whole unsaved draft, styled links, and vector SVG 
   const name = (await preview.getAttribute('aria-label'))!.slice('edit drawing '.length);
   await preview.click();
   const canvas = page.getByRole('img', { name: `drawing canvas for ${name}` });
-  const matrix = await canvas.evaluate((el) => {
-    const m = (el as SVGSVGElement).getScreenCTM()!; return { a: m.a, d: m.d, e: m.e, f: m.f };
-  });
-  await page.mouse.move(matrix.e + 100 * matrix.a, matrix.f + 50 * matrix.d); await page.mouse.down();
-  await page.mouse.move(matrix.e + 500 * matrix.a, matrix.f + 200 * matrix.d);
-  await page.mouse.move(matrix.e + 100 * matrix.a, matrix.f + 200 * matrix.d); await page.mouse.up();
+  await drawOnPage(page, canvas, [[100, 50], [500, 200], [100, 200]]);
   const drawingTools = page.getByRole('group', { name: 'drawing toolbar' });
   await page.keyboard.press('ControlOrMeta+s');
   await drawingTools.getByRole('button', { name: 'exit', exact: true }).click();
@@ -117,8 +113,8 @@ test('PDF export includes the whole unsaved draft, styled links, and vector SVG 
   expect(translations.some((match) => Math.abs(Number(match[1]) - dimensions.minBox * .75) < .001)).toBe(true);
   expect(pdfPage.getHeight()).toBeGreaterThan(1500);
   expect(operators).toContain(' Do'); // Font-matched text tiles.
-  expect(operators).toContain(' l'); // Vector stroke geometry, not an SVG source literal.
-  expect(operators).toContain('S');
+  expect(operators).toMatch(/ [lc]\n/); // Vector stroke outlines, not an SVG source literal.
+  expect(operators).toMatch(/\bf\n/);
   await download.saveAs('/tmp/notework-export-qa.pdf');
   await expect(editor).toBeEditable();
   await editor.press('ControlOrMeta+End');
@@ -267,9 +263,7 @@ test('inline export uses the current unsaved drawing and leaves its source draft
   await page.keyboard.insertText('below');
   await page.getByRole('button', { name: /^edit drawing drawing-/ }).click();
   const canvas = page.getByRole('img', { name: /^drawing canvas for drawing-/ });
-  const box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + 40, box.y + 40); await page.mouse.down();
-  await page.mouse.move(box.x + 140, box.y + 100); await page.mouse.up();
+  await drawOnPage(page, canvas, [[40, 40], [140, 100]]);
   const drawingTools = page.getByRole('group', { name: 'drawing toolbar' });
   await drawingTools.getByRole('button', { name: 'export', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'export', exact: true });
@@ -279,10 +273,11 @@ test('inline export uses the current unsaved drawing and leaves its source draft
   const download = await downloaded;
   expect(download.suggestedFilename()).toBe('inline.pdf');
   const { operators } = await readPdf(download);
-  expect(operators).toContain(' l'); expect(operators).toContain(' Do');
-  await expect(canvas.locator('polyline')).toHaveCount(1);
-  await expect(page.getByText('unsaved drawing changes', { exact: true })).toBeVisible();
-  await expect(editor).not.toBeEditable();
+  expect(operators).toMatch(/ [lc]\n/); expect(operators).toContain(' Do');
+  expect(await pageStrokes(canvas)).toHaveLength(1);
+  await expect(page.getByText('unsaved drawing changes', { exact: true })).toBeAttached();
+  // The page takes the note's place while it is drawn on.
+  await expect(editor).toBeHidden();
 });
 
 test('tall notes stay on a single PDF page, and cancelling preparation leaves the draft editable', async ({ page }) => {
@@ -329,13 +324,12 @@ test('independent PDF margins persist in min-boxes and pad drawing exports witho
   await action(page, 'create svg file').click(); await action(page, 'open').click();
   const canvas = page.getByRole('img', { name: 'drawing canvas for margins.svg' });
   await expect(canvas).toBeVisible();
-  const matrix = await canvas.evaluate((el) => {
-    const m = (el as SVGSVGElement).getScreenCTM()!; return { a: m.a, d: m.d, e: m.e, f: m.f };
+  await drawOnPage(page, canvas, [[100, 100], [300, 200]]);
+  // The page is as tall as the stroke's outline (its round ends included).
+  const bottom = await canvas.evaluate((node) => {
+    const box = (node as unknown as { visualEditor: { layers: { vector?: { bounds(): { y: number; height: number } } }[] } }).visualEditor.layers[0].vector!.bounds();
+    return Math.ceil(box.y + box.height);
   });
-  await page.mouse.move(matrix.e + 100 * matrix.a, matrix.f + 100 * matrix.d); await page.mouse.down();
-  await page.mouse.move(matrix.e + 300 * matrix.a, matrix.f + 200 * matrix.d); await page.mouse.up();
-  const points = (await canvas.locator('polyline').getAttribute('points'))!.split(' ').map((point) => point.split(',').map(Number));
-  const bottom = Math.ceil(Math.max(...points.map((point) => point[1])) + 1.5);
   const width = await page.locator('.drawing-page-viewport').evaluate((el) => el.clientWidth);
   const drawingTools = page.getByRole('group', { name: 'drawing toolbar' });
   async function exported() {
@@ -349,12 +343,13 @@ test('independent PDF margins persist in min-boxes and pad drawing exports witho
   const custom = await exported();
   expect(custom.page.getWidth()).toBeCloseTo((width + (values.left + values.right) * minBox) * .75, 3);
   expect(custom.page.getHeight()).toBeCloseTo((bottom * width / 1024 + (values.top + values.bottom) * minBox) * .75, 3);
-  const stroke = custom.operators.match(/([\d.-]+) ([\d.-]+) m\n([\d.-]+) ([\d.-]+) l\nS/)!;
-  expect(stroke).not.toBeNull();
-  expect(Number(stroke[1])).toBeCloseTo((values.left * minBox + points[0][0] * width / 1024) * .75, 3);
-  expect(Number(stroke[2])).toBeCloseTo(custom.page.getHeight() - (values.top * minBox + points[0][1] * width / 1024) * .75, 3);
-  expect((Number(stroke[3]) - Number(stroke[1])) / (Number(stroke[2]) - Number(stroke[4])))
-    .toBeCloseTo((points[1][0] - points[0][0]) / (points[1][1] - points[0][1]), 3);
+  // The stroke's outline is placed at the margins and scaled from page units, without stretching.
+  const placed = custom.operators.match(/1 0 0 1 ([\d.-]+) ([\d.-]+) cm\n1 0 0 1 0 0 cm\n([\d.]+) 0 0 (-[\d.]+) 0 0 cm\n/)!;
+  expect(placed).not.toBeNull();
+  expect(Number(placed[1])).toBeCloseTo(values.left * minBox * .75, 3);
+  expect(Number(placed[2])).toBeCloseTo(custom.page.getHeight() - values.top * minBox * .75, 3);
+  expect(Number(placed[3])).toBeCloseTo(width / 1024 * .75, 3);
+  expect(Number(placed[4])).toBeCloseTo(-width / 1024 * .75, 3);
   await page.keyboard.press('ControlOrMeta+s');
   await drawingTools.getByRole('button', { name: 'exit', exact: true }).click();
   await action(page, '..').click(); await action(page, 'app settings').click(); await action(page, 'export').click();

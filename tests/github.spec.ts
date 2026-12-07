@@ -1,8 +1,8 @@
-import { rasterPoint, pixel as rasterPixel } from './raster-helpers';
+import { rasterPoint, pixel as rasterPixel, pageStrokes } from './raster-helpers';
 import { expectChoiceCount } from './menu-helpers';
 import { createHash } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { serializeDrawing } from '../src/lib/drawing';
+import { lineStroke, serializeDrawing } from '../src/lib/drawing';
 import { zipSync, strToU8 } from 'fflate';
 
 const api = 'https://api.github.com/repos/example/notebook';
@@ -513,20 +513,20 @@ test('SVG drawing conflicts use drawing editors and keep the selected edited str
   const repo = await github(page, { [name]: serializeDrawing([]) });
   await connect(page); await openNote(page, name);
   await drawVersion(page, page.getByRole('img', { name: `drawing canvas for ${name}` }));
-  repo.advance({ [name]: serializeDrawing([[[500, 300], [600, 350]]]) });
+  repo.advance({ [name]: serializeDrawing([lineStroke([[500, 300], [600, 350]])]) });
   await exit(page, 'drawing toolbar').click();
   await page.getByRole('button', { name: 'review GitHub conflict', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'GitHub conflict' });
   const local = dialog.getByRole('region', { name: 'your version', exact: true });
   const remote = dialog.getByRole('region', { name: 'GitHub version', exact: true });
   await expect(local.getByRole('img')).toBeVisible();
-  await expect(remote.locator('polyline')).toHaveAttribute('points', '500,300 600,350');
+  await expect.poll(() => pageStrokes(remote.getByRole('img'))).toEqual(['500,300 600,350']);
   await expect(dialog.getByRole('textbox')).toHaveCount(0);
   await drawVersion(page, local.getByRole('img'));
   await local.getByRole('button', { name: 'keep your version', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => repo.messages).toEqual([`edit: ${name}`]);
-  expect(repo.content(name)?.match(/<polyline/g)).toHaveLength(2);
+  expect(repo.content(name)?.match(/data-points=/g)).toHaveLength(2);
 });
 
 test('repeated saves keep a recoverable draft; Exit shows progress and publishes it once', async ({ page }) => {
@@ -644,7 +644,7 @@ test('drawing saves stay local until Exit publishes all strokes in one commit', 
   await expect(action(page, 'open')).toBeVisible();
   await expect(syncProgress(page)).toHaveCount(0);
   await expect.poll(() => repo.messages).toEqual(['edit: ink.svg']);
-  await expect.poll(() => repo.content('ink.svg')?.match(/<polyline/g)).toHaveLength(2);
+  await expect.poll(() => repo.content('ink.svg')?.match(/data-points=/g)).toHaveLength(2);
 });
 
 test('entering an inline drawing syncs the changed note and exiting publishes the asset in the background', async ({ page }) => {
@@ -669,7 +669,7 @@ test('entering an inline drawing syncs the changed note and exiting publishes th
   await exit(page, 'drawing toolbar').click();
   await expect(note).toBeEditable();
   await expect.poll(() => repo.messages).toEqual(['edit: note.txt', 'edit: ink.svg']);
-  await expect.poll(() => repo.content('ink.svg')).toContain('<polyline');
+  await expect.poll(() => repo.content('ink.svg')).toContain('data-points=');
   await expect(syncProgress(page)).toHaveCount(0);
   // The note caches this drawing resource across separate edits. Its earlier
   // publication must become the base for another edit on this same device.
@@ -681,7 +681,7 @@ test('entering an inline drawing syncs the changed note and exiting publishes th
   await page.mouse.move(second.x + 25, second.y + 100); await page.mouse.down();
   await page.mouse.move(second.x + 90, second.y + 130, { steps: 4 }); await page.mouse.up();
   await exit(page, 'drawing toolbar').click();
-  await expect.poll(() => repo.content('ink.svg')?.match(/<polyline/g)).toHaveLength(2);
+  await expect.poll(() => repo.content('ink.svg')?.match(/data-points=/g)).toHaveLength(2);
   await expect(syncProgress(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'review GitHub conflict', exact: true })).toHaveCount(0);
   await exit(page).click();
@@ -713,7 +713,7 @@ test('a new drawing in an unsynced note exits immediately while both sync silent
     await expect(note).toBeEditable();
     await expect(syncProgress(page)).toHaveCount(0);
   } finally { held.resume(); }
-  await expect.poll(() => repo.content('fresh.svg')).toContain('<polyline');
+  await expect.poll(() => repo.content('fresh.svg')).toContain('data-points=');
   await expect.poll(() => repo.content('note.txt')).toBe('Start\n\\svgpage[fresh.svg]\n');
   await expect(page.getByRole('button', { name: 'review GitHub conflict', exact: true })).toHaveCount(0);
   await exit(page).click();
@@ -841,7 +841,7 @@ test('normal folder actions and drawing editing publish to GitHub', async ({ pag
   await page.mouse.move(box.x + 90, box.y + 75, { steps: 6 }); await page.mouse.up();
   await exit(page, 'drawing toolbar').click();
   await expect(action(page, 'open')).toBeVisible();
-  await expect.poll(() => repo.content('ink.svg')).toContain('<polyline');
+  await expect.poll(() => repo.content('ink.svg')).toContain('data-points=');
   await expect.poll(() => repo.messages.at(-1)).toBe('edit: ink.svg');
 });
 
@@ -1010,7 +1010,7 @@ test('a conflict on one file does not hold back syncing other files', async ({ p
   await page.mouse.move(box.x + 90, box.y + 75, { steps: 4 }); await page.mouse.up();
   await exit(page, 'drawing toolbar').click();
   await expect(action(page, 'open')).toBeVisible();
-  await expect.poll(() => repo.content('ink.svg')).toContain('<polyline');
+  await expect.poll(() => repo.content('ink.svg')).toContain('data-points=');
   expect(repo.content('note.txt')).toBe('Upstream edit');
   await expect(page.getByRole('button', { name: 'review GitHub conflict', exact: true })).toBeVisible();
 });

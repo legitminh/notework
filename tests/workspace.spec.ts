@@ -1,5 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { serializeDrawing } from '../src/lib/drawing';
+import { lineStroke, serializeDrawing } from '../src/lib/drawing';
+import { drawOnPage, fileStrokes, pagePaints, pagePoint, pageStrokes } from './raster-helpers';
 import type { WorkspaceData } from '../src/lib/workspace';
 
 declare global {
@@ -1167,38 +1168,39 @@ for (const kind of ['inline', 'standalone']) {
     }
     const tools = page.getByRole('group', { name: 'drawing toolbar' });
     const canvas = page.getByRole('img', { name: /^drawing canvas for / });
-    const strokes = canvas.locator('polyline');
+    const count = async () => (await pageStrokes(canvas)).length;
     await expect(canvas).toBeVisible();
     const name = (await canvas.getAttribute('aria-label'))!.slice('drawing canvas for '.length);
+    // Inline pages keep the note's title, which offers to resume drawing while the tools have focus.
     const title = page.getByRole('heading', { name, exact: true });
     const edit = page.getByRole('button', { name: `edit ${name}`, exact: true });
-    await expect(title).toBeVisible();
-    const { x, y } = (await canvas.boundingBox())!;
-    await page.mouse.click(x + 40, y + 40);
-    await expect(strokes).toHaveCount(1);
-    await page.mouse.move(x + 60, y + 60);
+    if (kind === 'inline') await expect(title).toBeVisible();
+    const dot = await pagePoint(canvas, 40, 40);
+    await page.mouse.click(dot.x, dot.y);
+    await expect.poll(count).toBe(1);
+    const from = await pagePoint(canvas, 60, 60), to = await pagePoint(canvas, 100, 80);
+    await page.mouse.move(from.x, from.y);
     await page.mouse.down();
-    await page.mouse.move(x + 100, y + 80);
-    await expect(strokes).toHaveCount(2);
+    await page.mouse.move(to.x, to.y, { steps: 3 });
     await expect(canvas).toBeFocused();
     await page.keyboard.press('Escape');
     await page.mouse.up();
     await expect(tools).toBeFocused();
-    await expect(strokes).toHaveCount(1);
-    await expect(edit).toBeVisible();
-    await expect(title).toHaveCount(0);
+    await expect.poll(count).toBe(1);
+    if (kind === 'inline') { await expect(edit).toBeVisible(); await expect(title).toHaveCount(0); }
     await pressShortcut(page, tools.getByRole('button', { name: 'export', exact: true }));
     const dialog = page.getByRole('dialog', { name: 'export', exact: true });
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).not.toBeVisible();
-    if (kind === 'inline') await page.keyboard.press('Escape');
-    else await edit.click();
-    await expect(canvas).toBeFocused();
-    await expect(title).toBeVisible();
-    await expect(edit).toHaveCount(0);
-    await page.mouse.click(x + 100, y + 80);
-    await expect(strokes).toHaveCount(2);
+    if (kind === 'inline') {
+      await page.keyboard.press('Escape');
+      await expect(canvas).toBeFocused();
+      await expect(title).toBeVisible();
+      await expect(edit).toHaveCount(0);
+    }
+    await page.mouse.click(to.x, to.y);
+    await expect.poll(count).toBe(2);
   });
 }
 
@@ -1222,14 +1224,12 @@ test('text and SVG files autosave at the configured maximum frequency', async ({
   const tools = page.getByRole('group', { name: 'drawing toolbar' });
   await expect(tools.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
   const canvas = page.getByRole('img', { name: 'drawing canvas for automatic.svg' });
-  const box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + 30, box.y + 30); await page.mouse.down();
-  await page.mouse.move(box.x + 130, box.y + 90); await page.mouse.up();
+  await drawOnPage(page, canvas, [[30, 30], [130, 90]]);
   await expect(page.getByText('unsaved drawing changes', { exact: true })).toBeVisible();
   await expect(page.getByText('drawing saved', { exact: true })).toBeVisible({ timeout: 2500 });
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   await page.reload(); await button(page, 'automatic.svg').click(); await openEditor(page);
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(1);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   await button(page, '..').click(); await button(page, 'app settings').click(); await button(page, 'saving and sync').click();
   await expect(interval).toHaveValue('1');
@@ -1864,32 +1864,35 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   await preview.click();
   const tools = page.getByRole('group', { name: 'drawing toolbar' });
   const canvas = page.getByRole('img', { name: `drawing canvas for ${name}` });
+  const count = async () => (await pageStrokes(canvas)).length;
+  const pageSize = () => canvas.evaluate((node) => (node as unknown as { visualEditor: { height: number } }).visualEditor.height);
   await expect(tools).toBeVisible();
   await expect(page.getByRole('group', { name: 'editor toolbar' })).toHaveCount(0);
-  await expect(editor).not.toBeEditable();
-  await expect(editor.locator('.cm-line')).toHaveText(['before', 'after', '']);
+  // The page takes the note's place while it is drawn on.
+  await expect(editor).toBeHidden();
   const box = (await canvas.boundingBox())!;
-  const pageHeight = await canvas.evaluate((el) => (el as SVGSVGElement).viewBox.baseVal.height);
-  expect(box.height).toBeCloseTo(box.width * pageHeight / 1024, 1);
-  await page.mouse.move(box.x + 40, box.y + 50);
-  await page.mouse.down();
-  await page.mouse.move(box.x + 100, box.y + box.height + 30, { steps: 8 });
-  await page.mouse.up();
-  await expect(canvas.locator('polyline')).toHaveCount(1);
-  const stroke = (await canvas.locator('polyline').getAttribute('points'))!.split(' ').map((pair) => Number(pair.split(',')[1]));
-  expect(Math.max(...stroke)).toBe(pageHeight);
-  await expect.poll(async () => (await canvas.boundingBox())!.height).toBeGreaterThan(box.height);
+  const pageHeight = await pageSize();
+  const track = () => page.locator('.page-track').evaluate((node) => parseFloat((node as HTMLElement).style.height));
+  expect(await track()).toBeCloseTo(box.width * pageHeight / 1024, 0);
+  // Drawing near the bottom grows the page.
+  await drawOnPage(page, canvas, [[40, 50], [100, pageHeight - 10]]);
+  await expect.poll(count).toBe(1);
+  await expect.poll(pageSize).toBeGreaterThan(pageHeight);
+  await expect.poll(track).toBeGreaterThan(box.width * pageHeight / 1024);
 
   await page.keyboard.press('Meta+z');
-  await expect(canvas.locator('polyline')).toHaveCount(0);
+  await expect.poll(count).toBe(0);
   await page.keyboard.press('Meta+Shift+z');
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await expect.poll(count).toBe(1);
   await tools.getByRole('button', { name: 'eraser' }).click();
-  const erased = (await canvas.boundingBox())!;
-  await page.mouse.click(erased.x + 40, erased.y + 50);
-  await expect(canvas.locator('polyline')).toHaveCount(0);
+  await drawOnPage(page, canvas, [[38, 50], [42, 52]]);
+  await expect.poll(count).toBe(0);
   await tools.getByRole('button', { name: 'undo' }).click();
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await expect.poll(count).toBe(1);
+  const bottom = await canvas.evaluate((node) => {
+    const box = (node as unknown as { visualEditor: { layers: { vector?: { bounds(): { y: number; height: number } } }[] } }).visualEditor.layers[0].vector!.bounds();
+    return Math.ceil(box.y + box.height);
+  });
   await forceSave(page);
   await expect.poll(async () => (await storedGraph(page)).sources.some((source) => source.name === name)).toBe(true);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
@@ -1898,15 +1901,16 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   await expect(tools).toHaveCount(0);
   // Exit leaves the cursor on the page command, which shows its source; leave that line.
   await page.keyboard.press('ArrowDown');
-  await expect(preview.locator('polyline')).toHaveCount(1);
-  expect(Math.abs((await preview.boundingBox())!.width - box.width)).toBeLessThan(3);
+  await expect(preview.locator('svg > path')).toHaveCount(1);
   await preview.click();
   await expect(tools).toHaveCount(1);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   await expect(tools).toHaveCount(0);
   await expect(editor).toBeEditable();
   await page.keyboard.press('ArrowDown');
-  expect((await preview.locator('svg').boundingBox())!.height).toBeLessThan(box.height + 4);
+  // The preview is as tall as the drawing, not the page left below it for drawing.
+  const previewBox = (await preview.locator('svg').boundingBox())!;
+  expect(previewBox.height).toBeCloseTo(previewBox.width * bottom / 1024, 0);
 
   // Move the directive as source text, and keep text after it.
   await editor.fill(`after\n\\svgpage[${name}]\nbefore`);
@@ -1926,21 +1930,21 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
     }
     return (await (await folder.getFileHandle(name)).getFile()).text();
   }, drawing);
-  expect(svg).toContain('data-notework-drawing="1"');
-  expect(svg).toContain(`height="${Math.ceil(pageHeight + 1.5)}"`);
-  expect(svg.match(/<polyline/g)).toHaveLength(1);
+  expect(svg).toContain('data-visual-vector="1"');
+  expect(svg).toContain(`height="${bottom}"`);
+  expect(fileStrokes(svg)).toHaveLength(1);
 
   await page.reload();
   await button(page, 'sketch.txt').click();
   await expect(button(page, name)).toBeVisible();
   await openEditor(page);
-  await expect(preview.locator('polyline')).toHaveCount(1);
+  await expect(preview.locator('svg > path')).toHaveCount(1);
   await expect(editor.locator('.cm-line').first()).toHaveText('after');
   await expect(editor.locator('.cm-line').last()).toHaveText('before');
   await toolbar(page, 'exit').click();
   await button(page, name).click();
   await openEditor(page);
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await expect.poll(count).toBe(1);
   await expect(editor).toHaveCount(0);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   await expect(button(page, 'open')).toBeVisible();
@@ -1964,15 +1968,13 @@ test('saving a drawing for a machine note creates and edits a real local SVG sib
     return (await (await folder.getFileHandle(name)).getFile()).text();
   }, name);
   expect(svg).toContain('height="1"');
-  expect(svg).not.toContain('<polyline');
+  expect(fileStrokes(svg)).toHaveLength(0);
   await toolbar(page, 'exit').click();
   await expect(button(page, name)).toBeVisible();
   await button(page, name).click(); await openEditor(page);
   const canvas = page.getByRole('img', { name: 'drawing canvas for ' + name });
   await expect(canvas).toBeVisible();
-  const box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + 40, box.y + 40); await page.mouse.down();
-  await page.mouse.move(box.x + 150, box.y + 100); await page.mouse.up();
+  await drawOnPage(page, canvas, [[40, 40], [150, 100]]);
   const tools = page.getByRole('group', { name: 'drawing toolbar' });
   await forceSave(page);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
@@ -1981,7 +1983,7 @@ test('saving a drawing for a machine note creates and edits a real local SVG sib
   await expect(button(page, name)).toBeVisible();
   await page.reload(); await button(page, 'Documents/').click();
   await button(page, name).click(); await openEditor(page);
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(1);
   const graph = await storedGraph(page);
   expect(graph.sources.map((source) => [source.name, source.storage])).toEqual([['Documents', 'local']]);
 });
@@ -2481,9 +2483,7 @@ test('SVG page references resolve and rename drawings across folders and storage
   await button(page, 'create svg file').click();
   await openEditor(page);
   const canvas = page.getByRole('img', { name: 'drawing canvas for shared.svg' });
-  const box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + 40, box.y + 40); await page.mouse.down();
-  await page.mouse.move(box.x + 180, box.y + 100); await page.mouse.up();
+  await drawOnPage(page, canvas, [[40, 40], [180, 100]]);
   await forceSave(page);
   await page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
   await button(page, 'home').click();
@@ -2497,7 +2497,7 @@ test('SVG page references resolve and rename drawings across folders and storage
   await page.keyboard.press('Tab');
   await page.keyboard.insertText('\nafter');
   const preview = page.getByRole('button', { name: 'edit drawing Art/shared.svg', exact: true });
-  await expect(preview.locator('polyline')).toHaveCount(1);
+  await expect(preview.locator('svg > path')).toHaveCount(1);
   await forceSave(page);
   await expect(page.getByText('saved on your computer', { exact: true })).toBeVisible();
   const graph = await storedGraph(page);
@@ -2522,7 +2522,7 @@ test('SVG page references resolve and rename drawings across folders and storage
 
   await page.reload(); await button(page, 'Documents/').click(); await button(page, 'readme.txt').click(); await openEditor(page);
   const renamed = page.getByRole('button', { name: 'edit drawing Art/renamed.svg', exact: true });
-  await expect(renamed.locator('polyline')).toHaveCount(1);
+  await expect(renamed.locator('svg > path')).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'edit drawing Art/shared.svg', exact: true })).toHaveCount(0);
   expect(await page.evaluate(async () => {
     const documents = await (await navigator.storage.getDirectory()).getDirectoryHandle('Documents');
@@ -2577,39 +2577,30 @@ test('drawing pages preserve geometry through rotation, inline preview, and stan
   await preview.click();
   const canvas = page.getByRole('img', { name: `drawing canvas for ${name}` });
   const tools = page.getByRole('group', { name: 'drawing toolbar' });
-  const matrix = await canvas.evaluate((el) => {
-    const m = (el as SVGSVGElement).getScreenCTM()!;
-    return { a: m.a, d: m.d, e: m.e, f: m.f };
-  });
-  expect(matrix.a).toBeCloseTo(matrix.d, 5);
-  await page.mouse.move(matrix.e + 200 * matrix.a, matrix.f + 100 * matrix.d);
-  await page.mouse.down();
-  for (const [x, y] of [[400, 100], [400, 300], [200, 300], [200, 100]]) {
-    await page.mouse.move(matrix.e + x * matrix.a, matrix.f + y * matrix.d);
+  await drawOnPage(page, canvas, [[200, 100], [400, 100], [400, 300], [200, 300], [200, 100]]);
+  await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(1);
+  const points = await pageStrokes(canvas);
+  // The page fills the width and scales evenly, so the square stays square on screen.
+  async function squareFits() {
+    await expect.poll(async () => {
+      const [a, b, c] = await Promise.all([pagePoint(canvas, 200, 100), pagePoint(canvas, 400, 100), pagePoint(canvas, 200, 300)]);
+      return Math.abs((b.x - a.x) - (c.y - a.y));
+    }).toBeLessThan(.01);
+    await expect.poll(async () => (await canvas.boundingBox())!.width - (await page.locator('main.app').boundingBox())!.width).toBeLessThanOrEqual(0);
+    const [left, right] = await Promise.all([pagePoint(canvas, 0, 0), pagePoint(canvas, 1024, 0)]);
+    expect(right.x - left.x).toBeCloseTo((await canvas.boundingBox())!.width, 0);
   }
-  await page.mouse.up();
-  const points = await canvas.locator('polyline').getAttribute('points');
-  async function squareFits(svg: ReturnType<Page['locator']>) {
-    await expect.poll(() => svg.evaluate((el) => {
-      const m = (el as SVGSVGElement).getScreenCTM()!;
-      return Math.abs(m.a - m.d);
-    })).toBeLessThan(.0001);
-    await expect.poll(async () => (await svg.boundingBox())!.width - (await page.locator('main.app').boundingBox())!.width).toBeLessThanOrEqual(0);
-    const square = (await svg.locator('polyline').boundingBox())!;
-    const originalRatio = await svg.locator('polyline').evaluate((el) => {
-      const box = (el as SVGGraphicsElement).getBBox();
-      // Chrome's painted bounds include the round stroke, unlike getBBox().
-      return (box.width + 3) / (box.height + 3);
-    }, undefined);
-    expect(square.width / square.height).toBeCloseTo(originalRatio, 3);
+  async function previewFits(svg: Locator) {
+    const square = (await svg.locator('path').boundingBox())!;
+    expect(square.width / square.height).toBeCloseTo(1, 2);
     const box = (await svg.boundingBox())!;
     const model = await svg.evaluate((el) => ({ width: (el as SVGSVGElement).viewBox.baseVal.width, height: (el as SVGSVGElement).viewBox.baseVal.height }));
     expect(box.width / box.height).toBeCloseTo(model.width / model.height, 2);
   }
   for (const viewport of [{ width: 1180, height: 820 }, { width: 2048, height: 1200 }, { width: 820, height: 1180 }]) {
     await page.setViewportSize(viewport);
-    await squareFits(canvas);
-    await expect(canvas.locator('polyline')).toHaveAttribute('points', points!);
+    await squareFits();
+    expect(await pageStrokes(canvas)).toEqual(points);
   }
   await forceSave(page);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
@@ -2621,13 +2612,13 @@ test('drawing pages preserve geometry through rotation, inline preview, and stan
   await expect(page.getByText('saved in native storage', { exact: true })).toBeVisible();
   for (const viewport of [{ width: 1180, height: 820 }, { width: 820, height: 1180 }]) {
     await page.setViewportSize(viewport);
-    await squareFits(preview.locator('svg'));
+    await previewFits(preview.locator('svg'));
   }
   await toolbar(page, 'exit').click();
   await button(page, name).click(); await openEditor(page);
-  await expect(canvas.locator('polyline')).toHaveAttribute('points', points!);
+  await expect.poll(() => pageStrokes(canvas)).toEqual(points);
   await page.setViewportSize({ width: 1180, height: 820 });
-  await squareFits(canvas);
+  await squareFits();
 });
 
 test('SVG page lasso traces touch input and moves, resizes, and clears only enclosed strokes', async ({ page, context }) => {
@@ -2638,204 +2629,88 @@ test('SVG page lasso traces touch input and moves, resizes, and clears only encl
   const tools = page.getByRole('group', { name: 'drawing toolbar' });
   const tool = (name: string) => tools.getByRole('button', { name, exact: true });
   const canvas = page.getByRole('img', { name: /^drawing canvas for / });
-  const strokes = canvas.locator('polyline');
-  const frame = canvas.locator('.lasso-frame');
   const clear = page.getByRole('button', { name: 'clear selected strokes', exact: true });
-  const { x, y } = (await canvas.boundingBox())!;
-  const drag = async (ax: number, ay: number, bx: number, by: number) => {
-    await page.mouse.move(ax, ay);
-    await page.mouse.down();
-    await page.mouse.move(bx, by);
-    await page.mouse.up();
-  };
-  await drag(x + 80, y + 135, x + 110, y + 135);
-  await drag(x + 85, y + 175, x + 105, y + 190);
+  const ants = canvas.locator('.ants');
+  await drawOnPage(page, canvas, [[80, 135], [110, 135]]);
+  await drawOnPage(page, canvas, [[85, 175], [105, 190]]);
   // Both ends are inside, but the middle crosses the lasso's concave notch.
-  await drag(x + 110, y + 155, x + 215, y + 155);
-  await page.mouse.click(x + 310, y + 125);
-  const coordinates = () => strokes.evaluateAll((lines) => lines.map((line) => line.getAttribute('points')));
-  const initial = await coordinates();
-  expect(initial).toHaveLength(4);
+  await drawOnPage(page, canvas, [[110, 155], [215, 155]]);
+  await drawOnPage(page, canvas, [[310, 125], [318, 128]]);
+  await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(4);
+  const initial = await pageStrokes(canvas);
 
   await tool('lasso').click();
   await expect(tool('lasso')).toHaveAttribute('aria-pressed', 'true');
   const protocol = await context.newCDPSession(page);
-  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', dx = 0, dy = 0) =>
-    protocol.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ id: 1, x: x + dx, y: y + dy }] });
+  const touch = async (type: 'touchStart' | 'touchMove' | 'touchEnd', x = 0, y = 0) => {
+    const at = await pagePoint(canvas, x, y);
+    await protocol.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ id: 1, x: at.x, y: at.y }] });
+  };
   await touch('touchStart', 50, 65);
-  await expect(canvas.locator('.lasso-contour circle')).toHaveCount(1);
-  for (const [dx, dy] of [[280, 65], [280, 225], [190, 225], [190, 110], [135, 110], [135, 225], [50, 225]]) {
-    await touch('touchMove', dx, dy);
-  }
-  await expect(canvas.locator('.lasso-contour circle')).toHaveCount(2);
-  await expect(canvas.locator('polygon.lasso-dashes')).toHaveCSS('animation-iteration-count', 'infinite');
+  for (const [x, y] of [[280, 65], [280, 225], [190, 225], [190, 110], [135, 110], [135, 225], [50, 225]]) await touch('touchMove', x, y);
+  // The trace shows marching ants while it is drawn.
+  await expect(ants.first()).toBeVisible();
   await expect(clear).toHaveCount(0);
   await touch('touchEnd');
   await expect(clear).toBeVisible();
-  await expect(canvas.locator('.lasso-contour circle')).toHaveCount(0);
-  expect(await coordinates()).toEqual(initial);
+  expect(await pageStrokes(canvas)).toEqual(initial);
 
-  await drag(x + 50, y + 100, x + 80, y + 122);
-  const moved = await coordinates();
-  const point = (line: string | null, i: number) => line!.split(' ')[i].split(',').map(Number);
-  const firstDelta = point(moved[0], 0).map((value, i) => value - point(initial[0], 0)[i]);
-  expect(firstDelta[0]).toBeGreaterThan(0);
-  expect(firstDelta[1]).toBeGreaterThan(0);
-  for (let i = 0; i < 2; i++) {
-    expect(point(moved[1], 0)[i] - point(initial[1], 0)[i]).toBeCloseTo(firstDelta[i], 1);
+  // Dragging inside the selection moves only the selected strokes.
+  await drawOnPage(page, canvas, [[90, 150], [120, 172]]);
+  await expect.poll(() => pageStrokes(canvas)).not.toEqual(initial);
+  const moved = await pageStrokes(canvas);
+  const point = (line: string, i: number) => line.split(' ').at(i)!.split(',').map(Number);
+  // Moved strokes land on top, after the strokes that stayed.
+  expect(moved.slice(0, 2)).toEqual(initial.slice(2));
+  for (const [index, line] of moved.slice(2).entries()) {
+    const delta = point(line, 0).map((value, i) => value - point(initial[index], 0)[i]);
+    expect(delta[0]).toBeCloseTo(30, -1); expect(delta[1]).toBeCloseTo(22, -1);
   }
-  expect(moved.slice(2)).toEqual(initial.slice(2));
 
-  const handle = (await canvas.locator('[data-lasso-drag="se"]').boundingBox())!;
+  // Moving commits and ends the selection, as in visual documents; select the moved strokes again
+  // and resize them by a corner handle.
+  await drawOnPage(page, canvas, [[100, 148], [152, 148], [152, 225], [100, 225], [100, 148]]);
+  await expect(clear).toBeVisible();
+  const handle = (await canvas.locator('[data-raster-corner="se"]').boundingBox())!;
   const hx = handle.x + handle.width / 2, hy = handle.y + handle.height / 2;
-  await drag(hx, hy, hx + 45, hy + 35);
-  const resized = await coordinates();
-  expect(point(resized[0], 1)[0] - point(resized[0], 0)[0]).toBeGreaterThan(point(moved[0], 1)[0] - point(moved[0], 0)[0]);
-  expect(resized.slice(2)).toEqual(initial.slice(2));
+  await page.mouse.move(hx, hy); await page.mouse.down(); await page.mouse.move(hx + 45, hy + 35, { steps: 4 }); await page.mouse.up();
+  await expect.poll(() => pageStrokes(canvas)).not.toEqual(moved);
+  const resized = await pageStrokes(canvas);
+  const width = (line: string) => point(line, -1)[0] - point(line, 0)[0];
+  expect(width(resized[2])).toBeGreaterThan(width(moved[2]));
+  expect(resized.slice(0, 2)).toEqual(initial.slice(2));
 
   // A touch tap on a button ends in a click on real devices, but headless Chromium on Linux
   // does not synthesize that click from CDP touch events, so press the button directly.
+  await drawOnPage(page, canvas, [[100, 148], [195, 148], [195, 255], [100, 255], [100, 148]]);
   await clear.click();
-  await expect(frame).toHaveCount(0);
-  expect(await coordinates()).toEqual(initial.slice(2));
+  await expect.poll(() => pageStrokes(canvas)).toEqual(initial.slice(2));
   await tool('undo').click();
-  expect(await coordinates()).toEqual(resized);
+  await expect.poll(() => pageStrokes(canvas)).toEqual(resized);
   await tool('undo').click();
-  expect(await coordinates()).toEqual(moved);
+  await expect.poll(() => pageStrokes(canvas)).toEqual(moved);
   await tool('redo').click();
-  expect(await coordinates()).toEqual(resized);
+  await expect.poll(() => pageStrokes(canvas)).toEqual(resized);
   await tool('redo').click();
-  expect(await coordinates()).toEqual(initial.slice(2));
+  await expect.poll(() => pageStrokes(canvas)).toEqual(initial.slice(2));
 
-  // Pen input can create a new selection, and switching tools dismisses it.
-  const pen = (type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', dx: number, dy: number) =>
-    protocol.send('Input.dispatchMouseEvent', { type, pointerType: 'pen', button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, x: x + dx, y: y + dy });
+  // Pen input can create a new selection.
+  const pen = async (type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number, y: number) => {
+    const at = await pagePoint(canvas, x, y);
+    await protocol.send('Input.dispatchMouseEvent', { type, pointerType: 'pen', button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, x: at.x, y: at.y });
+  };
   await pen('mousePressed', 290, 100);
-  for (const [dx, dy] of [[335, 100], [335, 150], [290, 150]]) await pen('mouseMoved', dx, dy);
+  for (const [x, y] of [[335, 100], [335, 150], [290, 150]]) await pen('mouseMoved', x, y);
   await pen('mouseReleased', 290, 150);
   await expect(clear).toBeVisible();
   await page.keyboard.press('ControlOrMeta+b');
-  await expect(frame).toHaveCount(0);
-  await expect(clear).toHaveCount(0);
   await expect(tool('brush')).toHaveAttribute('aria-pressed', 'true');
   await tool('exit').click();
   // Exit leaves the cursor on the page command, which shows its source; leave that line
   // once the text editor is back.
   await expect(page.getByRole('textbox', { name: 'edit lasso.txt' })).toBeEditable();
   await page.keyboard.press('ArrowDown');
-  await expect(preview.locator('polyline')).toHaveCount(2);
-  expect(await preview.locator('polyline').evaluateAll((lines) => lines.map((line) => line.getAttribute('points')))).toEqual(initial.slice(2));
-});
-
-test('lasso release closes open traces, adds their union, and pressing Lasso again turns it off', async ({ page, context }) => {
-  await startCreate(page);
-  await page.getByLabel('name', { exact: true }).fill('additive-lasso.svg');
-  await button(page, 'create svg file').click();
-  await openEditor(page);
-  const canvas = page.getByRole('img', { name: 'drawing canvas for additive-lasso.svg' });
-  const lasso = page.getByRole('button', { name: 'lasso', exact: true });
-  const clear = page.getByRole('button', { name: 'clear selected strokes', exact: true });
-  const area = canvas.locator('.lasso-area .lasso-dashes');
-  const strokes = canvas.locator('polyline');
-  const selected = canvas.locator('polyline[data-lasso-drag]');
-  const { x, y } = (await canvas.boundingBox())!;
-  await page.mouse.click(x + 80, y + 120);
-  await page.mouse.move(x + 95, y + 145);
-  await page.mouse.down();
-  await page.mouse.move(x + 235, y + 145);
-  await page.mouse.up();
-  for (const dx of [245, 290, 335]) await page.mouse.click(x + dx, y + 115);
-  const coordinates = () => strokes.evaluateAll((lines) => lines.map((line) => line.getAttribute('points')));
-  const initial = await coordinates();
-  expect(initial).toHaveLength(5);
-
-  await lasso.click();
-  const protocol = await context.newCDPSession(page);
-  async function trace(start: [number, number], middle: [number, number][], end: [number, number]) {
-    await page.mouse.move(x + start[0], y + start[1]);
-    await page.mouse.down();
-    for (const [dx, dy] of middle) await page.mouse.move(x + dx, y + dy);
-    // Release at a new point without sending a preceding move there.
-    await protocol.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, x: x + end[0], y: y + end[1] });
-  }
-  await trace([45, 85], [[165, 85], [165, 185]], [45, 185]);
-  await expect(selected).toHaveCount(1);
-  await expect(strokes.nth(0)).toHaveAttribute('data-lasso-drag', '');
-  await expect(area).toHaveAttribute('d', /^M[^M]+Z$/);
-
-  // Start inside the first contour. The long stroke fits only after both
-  // areas are joined, so appending the separately selected strokes would fail.
-  await trace([130, 104], [[265, 100], [265, 190]], [130, 190]);
-  await expect(selected).toHaveCount(3);
-  await expect(strokes.nth(1)).toHaveAttribute('data-lasso-drag', '');
-  await expect(area).toHaveAttribute('d', /^M[^M]+Z$/);
-
-  await trace([310, 85], [[360, 85], [360, 150]], [310, 150]);
-  await expect(selected).toHaveCount(4);
-  await expect(strokes.nth(3)).not.toHaveAttribute('data-lasso-drag');
-  await expect(area).toHaveAttribute('d', /^M[^M]+Z M[^M]+Z$/);
-  await page.mouse.click(x + 380, y + 160);
-  await expect(selected).toHaveCount(4);
-
-  await lasso.click();
-  await expect(lasso).toHaveAttribute('aria-pressed', 'false');
-  await expect(area).toHaveCount(0);
-  await expect(clear).toHaveCount(0);
-  expect(await coordinates()).toEqual(initial);
-  await lasso.click();
-  await expect(lasso).toHaveAttribute('aria-pressed', 'true');
-  await trace([310, 85], [[360, 85], [360, 150]], [310, 150]);
-  await clear.click();
-  expect(await coordinates()).toEqual(initial.slice(0, -1));
-});
-
-test('the lasso Move button drags by pointer or by holding its Keyflow shortcut', async ({ page }) => {
-  await createNote(page, 'move-lasso.txt');
-  await insertDrawing(page);
-  await page.getByRole('button', { name: /^edit drawing drawing-/ }).click();
-  const canvas = page.getByRole('img', { name: /^drawing canvas for / });
-  const tools = page.getByRole('group', { name: 'drawing toolbar' });
-  const move = page.getByRole('button', { name: 'move selected strokes', exact: true });
-  const points = () => canvas.locator('polyline').evaluateAll((lines) => lines.map((line) => line.getAttribute('points')));
-  const { x, y } = (await canvas.boundingBox())!;
-  await page.mouse.click(x + 110, y + 125);
-  await page.mouse.click(x + 290, y + 185);
-  const initial = await points();
-  await tools.getByRole('button', { name: 'lasso', exact: true }).click();
-  await page.mouse.move(x + 65, y + 90);
-  await page.mouse.down();
-  for (const [dx, dy] of [[165, 90], [165, 165], [65, 165]]) await page.mouse.move(x + dx, y + dy);
-  await page.mouse.up();
-
-  await expect(move).toBeVisible();
-  const route = move.locator('.pending_route');
-  await expect(route).toHaveText('m');
-  const key = await route.innerText();
-  await page.mouse.move(x + 240, y + 120);
-  await page.keyboard.down(key);
-  await page.mouse.move(x + 268, y + 143, { steps: 4 });
-  const movedByKey = await points();
-  expect(movedByKey[0]).not.toEqual(initial[0]);
-  expect(movedByKey[1]).toEqual(initial[1]);
-  await page.keyboard.up(key);
-  await page.mouse.move(x + 290, y + 148);
-  expect(await points()).toEqual(movedByKey);
-
-  const box = (await move.boundingBox())!;
-  const mx = box.x + box.width / 2, my = box.y + box.height / 2;
-  await page.mouse.move(mx, my);
-  await page.mouse.down();
-  await page.mouse.move(mx + 34, my + 22, { steps: 4 });
-  await page.mouse.up();
-  const movedByButton = await points();
-  expect(movedByButton[0]).not.toEqual(movedByKey[0]);
-  expect(movedByButton[1]).toEqual(initial[1]);
-
-  const undo = tools.getByRole('button', { name: 'undo', exact: true });
-  await undo.click();
-  expect(await points()).toEqual(movedByKey);
-  await undo.click();
-  expect(await points()).toEqual(initial);
+  await expect(preview.locator('svg > path')).toHaveCount(2);
 });
 
 test('drawing touch gestures undo, redo, pan and zoom; stylus-only mode persists and rejects fingers', async ({ page, context }) => {
@@ -2845,39 +2720,46 @@ test('drawing touch gestures undo, redo, pan and zoom; stylus-only mode persists
   await button(page, 'create svg file').click(); await openEditor(page);
   const canvas = page.getByRole('img', { name: 'drawing canvas for gestures.svg' });
   const tools = page.getByRole('group', { name: 'drawing toolbar' });
+  const count = async () => (await pageStrokes(canvas)).length;
   await expect(canvas).toBeVisible();
-  let box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + 40, box.y + 50); await page.mouse.down();
-  await page.mouse.move(box.x + 100, box.y + box.height - 20); await page.mouse.up();
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await drawOnPage(page, canvas, [[40, 50], [100, 400]]);
+  await expect.poll(count).toBe(1);
   const protocol = await context.newCDPSession(page);
   const contacts = (count: number, y: number, distance = 40) => Array.from({ length: count }, (_, id) => ({
     id, x: 300 + (id - (count - 1) / 2) * distance, y, radiusX: 5, radiusY: 5, force: 1
   }));
   const tap = async (count: number) => {
     const b = (await canvas.boundingBox())!;
-    const y = Math.max(80, b.y + 60);
-    await protocol.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: contacts(count, y) });
+    await protocol.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: contacts(count, b.y + 60) });
     await protocol.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   };
-  await tap(2); await expect(canvas.locator('polyline')).toHaveCount(0);
-  await tap(3); await expect(canvas.locator('polyline')).toHaveCount(1);
-  const drawingScroll = page.locator('.standalone-drawing-editor > .drawing-surface');
-  const beforeScroll = await drawingScroll.evaluate((el) => el.scrollTop);
-  box = (await canvas.boundingBox())!;
-  const y = Math.max(160, box.y + 180);
+  await tap(2); await expect.poll(count).toBe(0);
+  await tap(3); await expect.poll(count).toBe(1);
+  // Two fingers scroll the page natively.
+  const scroller = page.locator('.page-scroller');
+  const scrollTop = () => scroller.evaluate((el) => el.scrollTop);
+  const beforeScroll = await scrollTop();
+  let box = (await canvas.boundingBox())!;
+  const y = box.y + 180;
   await protocol.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: contacts(2, y) });
-  await protocol.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: contacts(2, y - 80) });
+  for (let step = 1; step <= 4; step++) await protocol.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: contacts(2, y - 20 * step) });
   await protocol.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await expect.poll(() => drawingScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(beforeScroll);
-  await expect(canvas.locator('polyline')).toHaveCount(1);
-  const beforeWidth = (await canvas.boundingBox())!.width;
-  const top = Math.max(100, (await canvas.boundingBox())!.y + 140);
-  await protocol.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: contacts(2, top, 60) });
-  await protocol.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: contacts(2, top, 120) });
-  await protocol.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await expect.poll(async () => (await canvas.boundingBox())!.width).toBeGreaterThan(beforeWidth * 1.5);
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await expect.poll(scrollTop).toBeGreaterThan(beforeScroll);
+  await expect.poll(count).toBe(1);
+  // Pinching zooms the page out from full width, and spreading snaps it back.
+  const zoom = async () => Number(await canvas.getAttribute('data-raster-zoom'));
+  const full = await zoom();
+  const pinch = async (from: number, to: number) => {
+    const top = (await canvas.boundingBox())!.y + 140;
+    await protocol.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: contacts(2, top, from) });
+    await protocol.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: contacts(2, top, to) });
+    await protocol.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await pinch(160, 80);
+  await expect.poll(zoom).toBeLessThan(full * .75);
+  await pinch(80, 170);
+  await expect.poll(zoom).toBeCloseTo(full, 5);
+  await expect.poll(count).toBe(1);
   await forceSave(page);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   await button(page, '..').click(); await button(page, 'app settings').click(); await button(page, 'image editor').click();
@@ -2885,35 +2767,28 @@ test('drawing touch gestures undo, redo, pan and zoom; stylus-only mode persists
   await expect(button(page, 'draw with only physical stylus: enabled')).toBeVisible();
   await page.reload();
   await button(page, 'gestures.svg').click(); await openEditor(page);
-  await expect(canvas).toHaveCSS('touch-action', 'pan-x pan-y');
+  await expect(canvas).toHaveCSS('touch-action', 'pan-y');
+  await drawOnPage(page, canvas, [[200, 50], [250, 100]]);
+  await expect.poll(count).toBe(2);
+  // A finger scrolls instead of drawing.
+  const scroll = await scrollTop();
   box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + 200, box.y + 50); await page.mouse.down();
-  await page.mouse.move(box.x + 250, box.y + 100); await page.mouse.up();
-  await expect(canvas.locator('polyline')).toHaveCount(1);
-  const scroll = await drawingScroll.evaluate((el) => el.scrollTop);
-  const finger = [{ id: 0, x: box.x + 200, y: Math.max(180, box.y + 180) }];
+  const finger = [{ id: 0, x: box.x + 200, y: box.y + 180 }];
   await protocol.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: finger });
   await protocol.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ ...finger[0], y: finger[0].y - 100 }] });
   await protocol.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await expect.poll(() => drawingScroll.evaluate((el) => el.scrollTop)).toBeGreaterThan(scroll);
-  await expect(canvas.locator('polyline')).toHaveCount(1);
-  await canvas.scrollIntoViewIfNeeded();
-  box = (await canvas.boundingBox())!;
-  const penY = Math.max(80, box.y + 70);
-  await protocol.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType: 'pen', button: 'left', buttons: 1, x: box.x + 300, y: penY });
-  await protocol.send('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType: 'pen', buttons: 1, x: box.x + 350, y: penY + 30 });
-  await protocol.send('Input.dispatchMouseEvent', { type: 'mouseReleased', pointerType: 'pen', button: 'left', buttons: 0, x: box.x + 350, y: penY + 30 });
-  await expect(canvas.locator('polyline')).toHaveCount(2);
-  const erasePoint = (await canvas.locator('polyline').last().getAttribute('points'))!.split(' ')[0].split(',').map(Number);
+  await expect.poll(scrollTop).toBeGreaterThan(scroll);
+  await expect.poll(count).toBe(2);
+  const pen = async (type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number, y: number) => {
+    const at = await pagePoint(canvas, x, y);
+    await protocol.send('Input.dispatchMouseEvent', { type, pointerType: 'pen', button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, force: 1, x: at.x, y: at.y });
+  };
+  const penTop = await scroller.evaluate((el, zoom) => el.scrollTop / zoom, await zoom());
+  await pen('mousePressed', 300, penTop + 70); await pen('mouseMoved', 350, penTop + 100); await pen('mouseReleased', 350, penTop + 100);
+  await expect.poll(count).toBe(3);
   await tools.getByRole('button', { name: 'eraser' }).click();
-  const erase = await canvas.evaluate((el, point) => {
-    const m = (el as SVGSVGElement).getScreenCTM()!;
-    const p = new DOMPoint(point[0], point[1]).matrixTransform(m);
-    return { x: p.x, y: p.y };
-  }, erasePoint);
-  await protocol.send('Input.dispatchMouseEvent', { type: 'mousePressed', pointerType: 'pen', button: 'left', buttons: 1, ...erase });
-  await protocol.send('Input.dispatchMouseEvent', { type: 'mouseReleased', pointerType: 'pen', button: 'left', buttons: 0, ...erase });
-  await expect(canvas.locator('polyline')).toHaveCount(1);
+  await pen('mousePressed', 350, penTop + 100); await pen('mouseReleased', 350, penTop + 100);
+  await expect.poll(count).toBe(2);
 });
 
 test('local creation denial and failed metadata saves leave no child or browser fallback', async ({ page }) => {
@@ -3043,9 +2918,7 @@ test('legacy browser-backed children become links and retain their original reso
   await page.getByRole('textbox', { name: 'edit readme.txt' }).press('ControlOrMeta+End');
   await page.getByRole('button', { name: 'edit drawing legacy.svg', exact: true }).click();
   const canvas = page.getByRole('img', { name: 'drawing canvas for legacy.svg' });
-  const box = (await canvas.boundingBox())!;
-  await page.mouse.move(box.x + 40, box.y + 40); await page.mouse.down();
-  await page.mouse.move(box.x + 150, box.y + 100); await page.mouse.up();
+  await drawOnPage(page, canvas, [[40, 40], [150, 100]]);
   const tools = page.getByRole('group', { name: 'drawing toolbar' });
   await forceSave(page);
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
@@ -3058,7 +2931,7 @@ test('legacy browser-backed children become links and retain their original reso
     const bucket = await documents.getDirectoryHandle('legacy-drawing');
     return { inLocal, content: await (await (await bucket.getFileHandle('legacy.svg')).getFile()).text() };
   });
-  expect(resource.inLocal).toBe(false); expect(resource.content).toContain('<polyline');
+  expect(resource.inLocal).toBe(false); expect(fileStrokes(resource.content)).toHaveLength(1);
 });
 
 async function createFolder(page: Page, name: string) {

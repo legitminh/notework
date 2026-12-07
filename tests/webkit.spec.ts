@@ -1,4 +1,4 @@
-import { rasterPoint, alpha as rasterAlpha, seedImage } from './raster-helpers';
+import { rasterPoint, alpha as rasterAlpha, seedImage, drawOnPage, pagePoint, pageStrokes } from './raster-helpers';
 import { chooseMenu } from './menu-helpers';
 import { test, expect, webkit } from '@playwright/test';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -81,29 +81,17 @@ test('WebKit persistent storage creates folders, text, and drawings without clon
     const drawingToolbar = page.getByRole('group', { name: 'drawing toolbar' });
     await expect(drawingToolbar).toBeVisible();
     const canvas = page.getByRole('img', { name: 'drawing canvas for sketch.svg' });
-    const model = await canvas.evaluate((el) => {
-      const m = (el as SVGSVGElement).getScreenCTM()!;
-      return { a: m.a, d: m.d, e: m.e, f: m.f };
-    });
-    expect(model.a).toBeCloseTo(model.d, 5);
-    await page.mouse.move(model.e + 200 * model.a, model.f + 100 * model.d);
-    await page.mouse.down();
-    for (const [x, y] of [[400, 100], [400, 300], [200, 300], [200, 100]]) {
-      await page.mouse.move(model.e + x * model.a, model.f + y * model.d);
-    }
-    await page.mouse.up();
+    await drawOnPage(page, canvas, [[200, 100], [400, 100], [400, 300], [200, 300], [200, 100]]);
+    await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(1);
+    const points = await pageStrokes(canvas);
     for (const viewport of [{ width: 1180, height: 820 }, { width: 820, height: 1180 }]) {
       await page.setViewportSize(viewport);
-      await expect.poll(() => canvas.evaluate((el) => {
-        const m = (el as SVGSVGElement).getScreenCTM()!;
-        return Math.abs(m.a - m.d);
-      })).toBeLessThan(.0001);
-      const square = (await canvas.locator('polyline').boundingBox())!;
-      const originalRatio = await canvas.locator('polyline').evaluate((el) => {
-        const box = (el as SVGGraphicsElement).getBBox();
-        return box.width / box.height;
-      });
-      expect(square.width / square.height).toBeCloseTo(originalRatio, 3);
+      // The page scales evenly, so the square stays square on screen.
+      await expect.poll(async () => {
+        const [a, b, c] = await Promise.all([pagePoint(canvas, 200, 100), pagePoint(canvas, 400, 100), pagePoint(canvas, 200, 300)]);
+        return Math.abs((b.x - a.x) - (c.y - a.y));
+      }).toBeLessThan(.01);
+      expect(await pageStrokes(canvas)).toEqual(points);
     }
     await page.keyboard.press('ControlOrMeta+s');
     await drawingToolbar.getByRole('button', { name: 'exit', exact: true }).click();

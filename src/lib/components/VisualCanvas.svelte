@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { get_input_frame, active_input_frame, min_box, SubKeyframe, HorizontalSlider, BoundedText, TextBox, NumberBox, type SubKeyframeController } from '@legitminh/keyflow';
   import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, isFolder, ROOT_ID, type LayerEffect, type LayerEffectKind, type LayerNode, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
+    INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
   import Control from './Control.svelte';
@@ -20,21 +21,24 @@
     import(file: File): Promise<{ reference: string; brush: Brush }>;
     save(reference: string, brush: Brush): Promise<void>;
   }
-  type CanvasTool = 'brush' | 'eraser' | 'lasso' | 'pan' | 'transform';
+  type CanvasTool = 'brush' | 'eraser' | 'lasso' | 'pan' | 'transform' | PaintTool;
 
-  let { editor, name, documentMode = false, layered = true, folders = documentMode, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
+  let { editor, name, documentMode = false, layered = true, folders = documentMode, page = false, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
     onSave, onCommit, onExit, onDelete, onExport, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
     editor: VisualEditor; name: string;
     /** Visual documents: vector layers, raw text, brush files. Plain images: raster layers only. */
     documentMode?: boolean; layered?: boolean;
     /** Folder actions (visual documents and ORA images, whose groups are folders). */
-    folders?: boolean; library?: BrushLibraryHost; missingBrushes?: string[];
+    folders?: boolean;
+    /** A page (SVG drawings): pinned to the left edge, scrolled up and down natively, zoomed out down to a quarter
+     * and snapping back to full width; it grows as it is drawn on, and ink follows the theme. */
+    page?: boolean;
+    library?: BrushLibraryHost; missingBrushes?: string[];
     initialDraft?: boolean; stylusOnly: boolean; autosaveMs: number;
     onSave: (requestWrite: boolean) => Promise<void>;
     onCommit?: () => Promise<void>; onExit?: () => void | Promise<void>; onDelete?: () => void | Promise<void>;
     onExport?: () => void; onRawText?: () => void; surfaceTarget?: HTMLElement; usingTools?: boolean; initialPoint?: Point;
   } = $props();
-  void initialPoint;
 
   const frame = get_input_frame(), withDraft = draftQueue();
   const view = new ViewTransform(editor.width, editor.height);
@@ -52,7 +56,7 @@
   let dirty = $state(false), notice = $state('');
   let trace = $state.raw<[number, number][]>([]);
   let gestureCount = $state(0);
-  let active = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0, space = false;
+  let active = false, timer: ReturnType<typeof setTimeout> | undefined, lastSave = 0, space = false, shift = false;
   /** The pan tool is a view mode, not a document choice, so it is not persisted. */
   let panTool = $state(false);
   let transformTool = $state(false), allCanvas = $state(false);
@@ -89,7 +93,7 @@
   const activeFolded = $derived(activeEntry?.kind === 'folder' && !!activeEntry.folded);
   const rootActive = $derived(activeId === ROOT_ID);
   // Selecting a folder leaves the brush and eraser, which folders do not have, for the lasso.
-  $effect(() => { if (folderActive) untrack(() => { if (editor.state.tool === 'brush' || editor.state.tool === 'eraser') editor.setState({ tool: 'lasso' }); }); });
+  $effect(() => { if (folderActive) untrack(() => { const current = editor.state.tool; if (current === 'brush' || current === 'eraser' || isPaintTool(current)) editor.setState({ tool: 'lasso' }); }); });
   const layerTitle = $derived(activeNode ? nodeName(activeNode) : '');
   const title = $derived(documentMode && layerTitle ? `${layerTitle} · ${name}` : name);
 
@@ -102,6 +106,7 @@
     if (change === 'state' || change === 'brushes') stateVersion++;
     if (change === 'selection') selectionVersion++;
     if (change !== 'content' || !gesture) { refreshDirty(); schedule(); }
+    if (page && (change === 'content' || change === 'history')) fitPage();
   });
 
   function redraw() { viewVersion++; renderer?.request(); }
@@ -155,9 +160,10 @@
         } else { editor.deselect(); gesture = { kind: 'lasso', origin: p }; trace = [p]; }
         return;
       }
-      if (current !== 'brush' && current !== 'eraser') return;
+      if (current !== 'brush' && current !== 'eraser' && !isPaintTool(current)) return;
       if (!inside(p)) return;
       if (editor.beginStroke(p[0], p[1], point.pressure, current)) gesture = { kind: 'paint', origin: p };
+      else if (editor.activeLayer && !editor.canPaint(current)) notice = `the ${current} draws on vector layers. choose or add a vector layer.`;
       else if (!editor.activeLayer) notice = 'a folder is selected. choose a layer to draw on.';
       else if (editor.activeLayer.missing) notice = 'this layer’s file is missing, so it cannot be edited.';
       else if (!editor.isShown(editor.activeLayer.id)) notice = 'show the layer and its folders before drawing on it.';
@@ -166,7 +172,7 @@
     strokeMove(point) {
       const p = docPoint(point.x, point.y);
       if (!gesture) return;
-      if (gesture.kind === 'paint') editor.strokeTo(p[0], p[1], point.pressure);
+      if (gesture.kind === 'paint') editor.strokeTo(p[0], p[1], point.pressure, shift);
       else if (gesture.kind === 'lasso') { const last = trace.at(-1)!; if (Math.hypot(p[0] - last[0], p[1] - last[1]) * view.zoom >= 1) trace = [...trace, p]; }
       else if (gesture.kind === 'quad') dragQuad(gesture, p);
       else resizeBox(gesture, p);
@@ -175,7 +181,7 @@
       const current = gesture; gesture = undefined;
       if (!current) return;
       const p = docPoint(point.x, point.y);
-      if (current.kind === 'paint') { editor.strokeTo(p[0], p[1], point.pressure); editor.endStroke(); gestureCount++; }
+      if (current.kind === 'paint') { editor.strokeTo(p[0], p[1], point.pressure, shift); editor.endStroke(); gestureCount++; }
       else if (current.kind === 'lasso') { editor.lasso(trace); trace = []; if (!editor.selection) notice = 'nothing selected: the lasso selects pixels, or strokes lying fully inside it.'; }
       else if (current.kind === 'quad') { dragQuad(current, p); gestureCount++; }
       else { resizeBox(current, p); editor.commitTransform(); gestureCount++; }
@@ -187,9 +193,14 @@
       else if (current?.kind === 'move' || current?.kind === 'resize') editor.cancelTransform();
       else if (current?.kind === 'quad' && current.quad) editor.setTransformQuad(current.quad);
     },
-    pan(dx, dy) { view.panBy(dx, dy); redraw(); },
+    pan(dx, dy) {
+      if (page) { if (scroller) scroller.scrollTop -= dy; syncPage(); redraw(); return; }
+      view.panBy(dx, dy); redraw();
+    },
     pinch(phase, scale, x, y) {
-      if (phase === 'begin') pinchStart = { zoom: view.zoom, anchor: view.toDocument(x, y) };
+      if (phase === 'begin') pinchStart = { zoom: page ? pageRatio : view.zoom, anchor: view.toDocument(x, y) };
+      // The row first under the fingers follows them, so two fingers also scroll the page.
+      else if (phase === 'move' && pinchStart && page) pageZoom(pinchStart.zoom * scale, y, pinchStart.anchor[1]);
       else if (phase === 'move' && pinchStart) { view.anchor(pinchStart.anchor[0], pinchStart.anchor[1], x, y, pinchStart.zoom * scale); redraw(); }
       else pinchStart = undefined;
     },
@@ -222,6 +233,7 @@
   function pointer(event: PointerEvent, phase: 'down' | 'move' | 'up' | 'cancel') {
     if (!viewport) return;
     if (event.pointerType === 'pen') lastPenAt = Date.now();
+    shift = event.shiftKey;
     if (phase === 'down') {
       if (event.button > 2 || publishing) return;
       event.preventDefault();
@@ -242,7 +254,7 @@
   /** Leave the transform tool, asking first when content ended up outside the canvas. Returns false when cancelled. */
   async function finishTransform(): Promise<boolean> {
     if (!transformTool) return true;
-    if (editor.transform && editor.transformOutsideCanvas()) {
+    if (editor.transform && editor.transformOutsideCanvas() && !page) {
       const keep = await new Promise<boolean | undefined>((resolve) => { outsidePrompt = { resolve }; });
       outsidePrompt = undefined;
       if (keep === undefined) return false;
@@ -256,7 +268,7 @@
   async function chooseTool(next: CanvasTool) {
     input.interrupt();
     // Folders have no brush or eraser: they are drawn from their layers.
-    if ((next === 'brush' || next === 'eraser') && !editor.activeLayer) { notice = 'folders have no brush or eraser. choose a layer to draw on.'; return; }
+    if ((next === 'brush' || next === 'eraser' || isPaintTool(next)) && !editor.activeLayer) { notice = 'folders have no drawing tools. choose a layer to draw on.'; return; }
     // Re-selecting the active brush/eraser opens its panel; coming back from pan/transform only switches.
     const reselect = !panTool && !transformTool && next === editor.state.tool;
     if (next === 'transform') {
@@ -274,6 +286,8 @@
       editor.setState({ tool: lastPaintTool });
     } else if (reselect && (next === 'brush' || next === 'eraser')) {
       usingTools = true; void (next === 'brush' ? brushMenu : eraserMenu)?.enter();
+    } else if (reselect && isPaintTool(next)) {
+      usingTools = true; void paintMenus[next]?.enter();
     } else editor.setState({ tool: next });
     syncInputOptions();
   }
@@ -305,8 +319,48 @@
   });
   function settleScale() { setTimeout(() => { lastScale = 0; scaleStep = 0; }, 0); }
 
-  function zoomBy(factor: number) { view.zoomAt(view.zoom * factor); redraw(); }
-  function fit() { view.fit(); redraw(); }
+  function zoomBy(factor: number) { if (page) { pageZoom(pageRatio * factor); return; } view.zoomAt(view.zoom * factor); redraw(); }
+  function fit() { if (page) { pageZoom(1); return; } view.fit(); redraw(); }
+
+  // ------------------------------------------------------------------ page mode
+  // The page fills the width at zoom 1 (its natural size); `pageRatio` zooms out from there. Scrolling is
+  // the scroller's own: the canvas stays put (sticky) while the view follows the scroll position.
+  let scroller = $state<HTMLDivElement>(), pageRatio = $state(1), trackHeight = $state(0), visibleHeight = $state(0);
+  const PAGE_MIN = 0.25, PAGE_SNAP = 0.92;
+  /** One more page below the lowest stroke, as SVG pages always had. */
+  const pageStep = () => editor.width / 2;
+  function fitPage() {
+    if (!page) return;
+    let bottom = 0;
+    for (const layer of editor.layers) { const box = layer.vector?.bounds(); if (box) bottom = Math.max(bottom, box.y + box.height); }
+    const height = Math.ceil(bottom + pageStep());
+    // Grow while drawing; shrink only between gestures, so the page does not jump under the pen.
+    if (height > editor.height || (!gesture && height !== editor.height)) { editor.resizeCanvas(editor.width, height); view.contentHeight = height; syncPage(); }
+  }
+  function syncPage() {
+    if (!page || !viewport || !scroller) return;
+    view.zoom = viewport.clientWidth / editor.width * pageRatio;
+    view.panX = 0; view.panY = -scroller.scrollTop;
+    trackHeight = Math.ceil(editor.height * view.zoom);
+    visibleHeight = scroller.clientHeight;
+  }
+  /** Zoom the page, keeping the document row under `anchor` (viewport y) in place; near full width it snaps back to it. */
+  /** Zoom the page, keeping page row `row` (by default the one under `anchor`) at screen height `anchor`. */
+  function pageZoom(ratio: number, anchor = (viewport?.clientHeight ?? 0) / 2, row = (anchor - view.panY) / view.zoom) {
+    if (!scroller || !Number.isFinite(ratio)) return;
+    pageRatio = ratio >= PAGE_SNAP ? 1 : Math.max(PAGE_MIN, ratio);
+    syncPage();
+    const top = Math.max(0, row * view.zoom - anchor);
+    void tick().then(() => { if (scroller) scroller.scrollTop = top; syncPage(); redraw(); });
+    redraw();
+  }
+  function followTheme() {
+    if (!page || !viewport) return;
+    const style = getComputedStyle(viewport);
+    editor.ink = style.color;
+    renderer?.setOptions?.({ pageColor: getComputedStyle(scroller ?? viewport).backgroundColor });
+    redraw();
+  }
   function clearSelection() { if (editor.clearSelection()) gestureCount++; }
   export function focusToolbar() { usingTools = true; toolbar?.focus({ preventScroll: true }); }
   export function resumeEditing() { usingTools = false; viewport?.focus({ preventScroll: true }); }
@@ -324,6 +378,13 @@
   $effect(() => { const size = penSize; untrack(() => { if (size !== editor.brushSize('brush')) editor.setState({ brushSize: size }); }); });
   $effect(() => { const size = eraserSize; untrack(() => { if (size !== editor.brushSize('eraser')) editor.setState({ eraserSize: size }); }); });
   $effect(() => { const value = penOpacity / 100; untrack(() => { if (Math.abs(value - (editor.state.brushOpacity ?? editor.currentBrush.opacity)) > 1e-6) editor.setState({ brushOpacity: value }); }); });
+  // ------------------------------------------------------------------ highlighter, line and shape panels
+  let paintMenus = $state<Partial<Record<PaintTool, SubKeyframeController>>>({});
+  const paints = $derived(read(stateVersion, Object.fromEntries(PAINT_TOOLS.map((kind) => [kind, editor.paint(kind)])) as Record<PaintTool, ReturnType<VisualEditor['paint']>>));
+  const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
+  const inkPreview = $derived(read(stateVersion, viewVersion, editor.ink));
+  /** Palettes show ink (`currentColor`) as "no color": the ink swatch. */
+  const swatch = (value: string) => value === INK ? undefined : value;
   function chooseBrush(kind: 'brush' | 'eraser', reference: string) {
     const brush = editor.brushes.get(reference);
     if (!brush) return;
@@ -527,17 +588,29 @@
   onMount(() => {
     active = true; githubPending = initialDraft; lastSave = Date.now();
     view.minimumVisible = min_box.value;
-    renderer = new CanvasRenderer(canvas!, editor, view);
+    renderer = new CanvasRenderer(canvas!, editor, view, { page });
     let initialized = false;
     const resize = new ResizeObserver(() => {
       if (!viewport) return;
       const width = viewport.clientWidth, height = viewport.clientHeight;
       if (width !== view.viewportWidth || height !== view.viewportHeight) input.interrupt();
       renderer!.resize(width, height, devicePixelRatio || 1);
-      if (!initialized && width > 1 && height > 1) { initialized = true; view.fit(); }
+      if (page) {
+        syncPage();
+        if (!initialized && width > 1 && height > 1) {
+          initialized = true; fitPage(); followTheme();
+          // Open at the requested point (a search hit), a third of the way down the screen.
+          // Wait for the track to take its height, or the scroll is clamped to the empty page.
+          const point = initialPoint;
+          if (point && scroller) void tick().then(() => { if (!scroller) return; scroller.scrollTop = Math.max(0, point[1] * view.zoom - scroller.clientHeight / 3); syncPage(); redraw(); });
+        }
+      } else if (!initialized && width > 1 && height > 1) { initialized = true; view.fit(); }
       redraw();
     });
     resize.observe(viewport!);
+    if (scroller) resize.observe(scroller);
+    const theme = new MutationObserver(followTheme), scheme = matchMedia('(prefers-color-scheme: dark)');
+    if (page) { theme.observe(document.documentElement, { attributes: true }); scheme.addEventListener('change', followTheme); }
     const keys = (event: KeyboardEvent) => {
       if ($active_input_frame !== frame) return;
       const modal = shortcutScope.dialog, target = event.target;
@@ -557,8 +630,15 @@
     const unload = (event: BeforeUnloadEvent) => { if (editor.dirty || gesture || publishing || editor.transform) { event.preventDefault(); event.returnValue = ''; } };
     const move = (event: PointerEvent) => pointer(event, 'move'), up = (event: PointerEvent) => pointer(event, 'up'), cancel = (event: PointerEvent) => pointer(event, 'cancel');
     const wheel = (event: WheelEvent) => {
-      event.preventDefault(); input.interrupt();
       const rect = viewport!.getBoundingClientRect();
+      if (page) {
+        // A page scrolls natively; Ctrl/Cmd + wheel (and trackpad pinch) zooms it.
+        if (!event.ctrlKey && !event.metaKey) return;
+        event.preventDefault(); input.interrupt();
+        pageZoom(pageRatio * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * .01), event.clientY - rect.top);
+        return;
+      }
+      event.preventDefault(); input.interrupt();
       if (event.ctrlKey || event.metaKey || !event.shiftKey) view.zoomAt(view.zoom * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * .01), event.clientX - rect.left, event.clientY - rect.top);
       else view.panBy(-event.deltaX, -event.deltaY);
       redraw();
@@ -596,7 +676,7 @@
     // Test and automation hook: the engine behind this canvas.
     Object.assign(viewport!, { visualEditor: editor, visualView: view });
     return () => {
-      active = false; clearTimeout(timer); resize.disconnect(); off(); renderer?.destroy();
+      active = false; clearTimeout(timer); resize.disconnect(); theme.disconnect(); scheme.removeEventListener('change', followTheme); off(); renderer?.destroy();
       window.removeEventListener('keydown', keys, true); window.removeEventListener('keyup', release, true);
       window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', cancel, true);
       window.removeEventListener('blur', blur); window.removeEventListener('beforeunload', unload);
@@ -651,7 +731,7 @@
       <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={penOpacity} min={1} max={100} step={1} width="4ch" label="brush opacity value" format={(value) => `${value}%`} /></span>
       <HorizontalSlider glide terminal bind:value={penOpacity} min={1} max={100} step={1} speed={50} label="brush opacity" />
       <span class="stream-break" aria-hidden="true"></span>
-      <ColorPalette glide value={color} palette={paletteColors} recent={openRecent} onchange={(value) => { if (value) editor.setState({ color: value }); }}
+      <ColorPalette glide value={swatch(color)} ink={page} {inkPreview} palette={paletteColors} recent={openRecent} onchange={(value) => { if (value || page) editor.setState({ color: value ?? INK }); }}
         onpalettechange={(palette) => editor.setConfig({ palette })} />
     {:else}
       <span class="pair"><span class="stream-label">eraser size</span><NumberBox bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
@@ -685,15 +765,41 @@
   </div>
 {/snippet}
 
+{#snippet paintPanel(kind: PaintTool)}
+  {@const paint = paints[kind]}
+  <div class="tool-stream">
+    {#if kind === 'shape'}
+      <span class="stream-label">shape</span>
+      {#each SHAPE_KINDS as shape (shape)}
+        <Control glide terminal onclick={() => editor.setState({ shape })} aria-pressed={shapeKind === shape} aria-label={shape}><ToolIcon name={shape} /></Control>
+      {/each}
+      <span class="stream-break" aria-hidden="true"></span>
+    {/if}
+    <span class="pair"><span class="stream-label">{kind} size</span><NumberBox bind:value={() => paint.size, (size) => editor.setPaint(kind, { size })} min={1} max={300} step={1} width="4ch" label={`${kind} size value`} /></span>
+    <HorizontalSlider glide terminal bind:value={() => paint.size, (size) => editor.setPaint(kind, { size })} min={1} max={300} step={1} speed={40} label={`${kind} size`} />
+    <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} width="4ch" label={`${kind} opacity value`} format={(value: number) => `${value}%`} /></span>
+    <HorizontalSlider glide terminal bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} speed={50} label={`${kind} opacity`} />
+    <span class="stream-break" aria-hidden="true"></span>
+    <ColorPalette glide value={swatch(paint.color)} ink={page} {inkPreview} palette={paletteColors} recent={openRecent}
+      onchange={(value) => { if (value || page) editor.setPaint(kind, { color: value ?? INK }); }} onpalettechange={(palette) => editor.setConfig({ palette })} />
+  </div>
+{/snippet}
+
 <!-- A menu glide can release the scale slider anywhere; settle the relative nudge then too. -->
 <svelte:window onpointerup={() => { if (transformTool && scaleStep !== 0) settleScale(); }} />
 <div class="visual-bar drawing-bar">
   <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label="drawing toolbar" tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === viewport}>
-    <span class="visual-title" class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
+    <span class="visual-title" class:page-title={page} class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
     <Control onclick={() => { usingTools = true; void editorMenu?.enter(); }} aria-label="editor" title="editor settings"><ToolIcon name="settings" /></Control>
     {#if onExit}<Control persistent onclick={() => { void save(true); }} disabled={saving || publishing}>exit</Control>{/if}
     <Control glide onclick={() => { void chooseTool('brush'); }} disabled={folderActive} aria-pressed={tool === 'brush'} aria-label="brush" title={`brush · ${shortName(currentBrush)}`}><ToolIcon name="brush" /></Control>
+    {#if documentMode || page}
+      {#each PAINT_TOOLS as kind (kind)}
+        <Control glide onclick={() => { void chooseTool(kind); }} disabled={folderActive} aria-pressed={tool === kind} aria-label={kind === 'shape' ? `shape (${shapeKind})` : kind}
+          title={`${kind === 'shape' ? `shape (${shapeKind})` : kind} · choose again for settings`}><ToolIcon name={kind === 'shape' ? shapeKind : kind} /></Control>
+      {/each}
+    {/if}
     <Control glide onclick={() => { void chooseTool('eraser'); }} disabled={folderActive} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
@@ -704,7 +810,7 @@
       </span>
       <Control onclick={() => { void toggleAllCanvas(); }} aria-pressed={allCanvas}>all canvas</Control>
     {:else if selection}
-      <Control onclick={clearSelection} disabled={saving || publishing} aria-label="clear selected pixels">clear</Control><Control onclick={() => editor.deselect()}>deselect</Control>
+      <Control onclick={clearSelection} disabled={saving || publishing} aria-label={activeLayer?.vector ? 'clear selected strokes' : 'clear selected pixels'}>clear</Control><Control onclick={() => editor.deselect()}>deselect</Control>
     {/if}
     {#if outsidePrompt}
       <span class="outside-prompt" role="alertdialog" aria-label="content outside the canvas">keep content moved outside the canvas?</span>
@@ -741,6 +847,13 @@
   <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
   </SubKeyframe>
+  {#if documentMode || page}
+    {#each PAINT_TOOLS as kind (kind)}
+      <SubKeyframe presentation="inline" label={`${kind} settings`} showTrigger={false} enterTrigger={null} bind:this={paintMenus[kind]} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
+        {#snippet children()}{@render paintPanel(kind)}{/snippet}
+      </SubKeyframe>
+    {/each}
+  {/if}
   {#if layered}
     <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onopen={freezeMenuOrder} onclose={() => { cancelEffect(); resumeEditing(); }} disabled={publishing}>
       {#snippet children()}
@@ -828,8 +941,9 @@
   </div>
 {/if}
 {#if error}<StorageNotice {error} />{/if}
-<div class="drawing-surface raster-surface visual-surface" use:portal={surfaceTarget}>
-  <div class="raster-viewport" bind:this={viewport} role="img" aria-label={`drawing canvas for ${name}`} tabindex="-1"
+{#snippet canvasViewport()}
+  <div class="raster-viewport" class:page-viewport={page} bind:this={viewport} style:height={page ? `${visibleHeight}px` : undefined}
+    style:touch-action={page && stylusOnly ? 'pan-y' : undefined} role="img" aria-label={`drawing canvas for ${name}`} tabindex="-1"
     onpointerdown={(event) => pointer(event, 'down')} onlostpointercapture={(event) => { if (!(event.buttons & 3) && !event.pressure) input.interrupt(); }}
     data-raster-revision={revision} data-raster-operations={gestureCount} data-raster-zoom={read(viewVersion, view.zoom)} data-visual-tool={tool}>
     <canvas class="visual-canvas" bind:this={canvas}></canvas>
@@ -857,6 +971,16 @@
       </g>
     </svg>
   </div>
+{/snippet}
+<div class="drawing-surface raster-surface visual-surface" class:page-surface={page} use:portal={surfaceTarget}>
+  {#if page}
+    <!-- Native vertical scrolling: the canvas sticks to the top while the track scrolls past it. -->
+    <div class="drawing-page-viewport page-scroller native-scroll" bind:this={scroller} onscroll={() => { syncPage(); redraw(); }}>
+      <!-- A zero-height sticky pin holds the canvas: Keyflow treats sticky boxes as edge overlays, and an
+           empty one hides no toolbar shortcuts. -->
+      <div class="page-track" style:height={`${trackHeight}px`}><div class="page-pin">{@render canvasViewport()}</div></div>
+    </div>
+  {:else}{@render canvasViewport()}{/if}
 </div>
 
 <style>
@@ -868,6 +992,10 @@
   .visual-missing p { margin: 0; }
   .raster-surface { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden !important; }
   .raster-surface > :global(*) { flex-shrink: 0; }
+  .page-scroller { flex: 1 1 auto !important; flex-shrink: 1 !important; min-height: 0; overflow-x: hidden; overflow-y: auto; background: var(--background); }
+  .page-track { position: relative; min-height: 100%; }
+  .page-pin { position: sticky; top: 0; height: 0; }
+  .raster-viewport.page-viewport { position: absolute; top: 0; left: 0; right: 0; color: var(--primary); background: color-mix(in srgb, var(--primary) 6%, var(--background)); }
   /* Long presses and drags on iPad must draw, not select the page or open the callout. */
   .raster-viewport, .raster-viewport :global(*) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   .raster-viewport { position: relative; flex: 1 1 auto !important; min-height: 64px; overflow: hidden; touch-action: none; overscroll-behavior: contain; background: color-mix(in srgb, var(--primary) 8%, var(--background)); isolation: isolate; }
@@ -882,4 +1010,6 @@
   .handle { fill: #fff; stroke: #1c7ed6; stroke-width: 2px; pointer-events: all; cursor: grab; }
   @keyframes ants { to { stroke-dashoffset: -10; } }
   @media (prefers-reduced-motion: reduce) { .ants { animation: none; } }
+  /* A page's tools fill an iPad row; the file name gives way on narrow screens so they stay one row. */
+  @media (max-width: 900px) { .visual-title.page-title { display: none; } }
 </style>

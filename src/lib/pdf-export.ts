@@ -3,7 +3,8 @@ import {
   setStrokingColor, setLineWidth, setLineCap, setLineJoin, LineCapStyle, LineJoinStyle,
   moveTo, lineTo, stroke
 } from 'pdf-lib';
-import { DRAWING_WIDTH, DRAWING_PAGE_HEIGHT, strokeWidth, drawingBottom, svgPagePattern, type Drawing } from './drawing';
+import { INK, outlinePath } from 'visual.editor';
+import { DRAWING_WIDTH, DRAWING_PAGE_HEIGHT, drawingBottom, svgPagePattern, type Drawing } from './drawing';
 import { wikiPattern } from './wiki';
 import { renderSymbolShorthands } from './symbol-shorthand';
 
@@ -180,26 +181,11 @@ export async function createPdf(source: PdfSource, signal: AbortSignal): Promise
       page.drawImage(image, { x: left * scale, y: page.getHeight() - (top + drawing.top + height) * scale, width: drawing.width * scale, height: height * scale });
     }
     const unit = drawing.width / DRAWING_WIDTH * scale;
-    for (const points of drawing.strokes) {
-      if (!points.length) continue;
-      const at = ([x, y]: readonly number[]) => ({ x: left * scale + x * unit, y: page.getHeight() - (top + drawing.top) * scale - y * unit });
-      const paint = points.color ? color(points.color) : ink, alpha = points.opacity ?? 1;
-      if (points.length === 1) {
-        page.drawCircle({ ...at(points[0]), size: strokeWidth(points) / 2 * unit, color: paint, opacity: alpha });
-        continue;
-      }
-      const start = at(points[0]);
-      if (alpha < 1) {
-        // pdf-lib has no stroke-alpha operator of its own; draw the polyline as an SVG path with opacity.
-        const path = points.map(([x, y], i) => `${i ? 'L' : 'M'}${x * unit} ${y * unit}`).join(' ');
-        page.drawSvgPath(path, { x: left * scale, y: page.getHeight() - (top + drawing.top) * scale, borderColor: paint,
-          borderWidth: strokeWidth(points) * unit, borderOpacity: alpha, borderLineCap: LineCapStyle.Round });
-        continue;
-      }
-      page.pushOperators(pushGraphicsState(), setStrokingColor(paint), setLineWidth(strokeWidth(points) * unit),
-        setLineCap(LineCapStyle.Round), setLineJoin(LineJoinStyle.Round), moveTo(start.x, start.y));
-      for (const point of points.slice(1)) { const { x, y } = at(point); page.pushOperators(lineTo(x, y)); }
-      page.pushOperators(stroke(), popGraphicsState());
+    for (const item of drawing.strokes) {
+      if (!item.points.length) continue;
+      // The stroke's filled outline, in drawing units; pdf-lib flips SVG's downward y.
+      page.drawSvgPath(outlinePath(item), { x: left * scale, y: page.getHeight() - (top + drawing.top) * scale, scale: unit,
+        color: item.color === INK ? ink : color(item.color), opacity: item.opacity, borderWidth: 0 });
     }
   }
   signal.throwIfAborted();
@@ -237,10 +223,6 @@ export async function createRaster(source: PdfSource, format: 'png' | 'jpeg', si
     context.fillStyle = item.color;
     context.fillText(item.text, left + item.x, top + item.baseline);
   }
-  context.strokeStyle = source.style.foreground;
-  context.fillStyle = source.style.foreground;
-  context.lineCap = 'round';
-  context.lineJoin = 'round';
   for (const drawing of content.drawings) {
     signal.throwIfAborted();
     if (drawing.image) {
@@ -249,21 +231,14 @@ export async function createRaster(source: PdfSource, format: 'png' | 'jpeg', si
       finally { bitmap.close(); }
     }
     const unit = drawing.width / DRAWING_WIDTH;
-    for (const points of drawing.strokes) {
-      if (!points.length) continue;
-      context.strokeStyle = context.fillStyle = points.color ?? source.style.foreground;
-      context.globalAlpha = points.opacity ?? 1;
-      context.lineWidth = strokeWidth(points) * unit;
-      const at = ([x, y]: readonly number[]) => [left + x * unit, top + drawing.top + y * unit] as const;
-      if (points.length === 1) {
-        const [x, y] = at(points[0]);
-        context.beginPath(); context.arc(x, y, strokeWidth(points) / 2 * unit, 0, Math.PI * 2); context.fill();
-        continue;
-      }
-      const [x, y] = at(points[0]);
-      context.beginPath(); context.moveTo(x, y);
-      for (const point of points.slice(1)) { const [nextX, nextY] = at(point); context.lineTo(nextX, nextY); }
-      context.stroke();
+    for (const item of drawing.strokes) {
+      if (!item.points.length) continue;
+      context.fillStyle = item.color === INK ? source.style.foreground : item.color;
+      context.globalAlpha = item.opacity;
+      context.save();
+      context.translate(left, top + drawing.top); context.scale(unit, unit);
+      context.fill(new Path2D(outlinePath(item)), 'nonzero');
+      context.restore();
     }
   }
   context.globalAlpha = 1;

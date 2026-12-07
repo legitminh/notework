@@ -889,7 +889,7 @@
             } }} />
         {:else}
         <DrawingEditor initialPoint={initialDrawingPoint} bind:this={drawingEditor} bind:usingTools {stylusOnly} {autosaveMs} name={inlineDrawing.page.name} initial={inlineDrawing.resource?.strokes ?? []}
-          initialDraft={hasDrawingDraft(inlineDrawing.resource)} surfaceTarget={inlineDrawing.host}
+          initialDraft={hasDrawingDraft(inlineDrawing.resource)} surfaceTarget={rasterHost}
           onExport={(strokes) => openExport(strokes)} onSave={saveInlineDrawing} onExit={closeInlineDrawing} onDelete={deleteInlineDrawing}
           onCommit={(inlineDrawing.resource?.storage ?? node.storage) === 'github' ? commitInlineDrawing : undefined} />
         {/if}
@@ -908,7 +908,7 @@
       {:else if !error}saved {node.storage === 'browser' || node.storage === 'native' ? 'in native storage' : 'on your computer'}{/if}
     </p>
     {#if error}<StorageNotice {error} />{/if}
-    <div class="raster-inline-slot" hidden={!inlineDrawing?.resource?.image} bind:this={rasterHost}></div>
+    <div class="raster-inline-slot" hidden={!inlineDrawing} bind:this={rasterHost}></div>
     <div class="editor-container" class:line-index-editor={showLineIndex} bind:this={container}></div>
   </div>
 </div>
