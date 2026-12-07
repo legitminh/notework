@@ -543,6 +543,84 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await expect(page.getByRole('button', { name: 'use color #0ca678', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('SVG highlighter, straight line and shape tools sit beside the brush, with their own settings', async ({ page }) => {
+  await create(page, 'shapes.svg', 'svg file'); await action(page, 'open').click();
+  const tools = drawTools(page);
+  const canvas = page.getByRole('img', { name: /^drawing canvas for / });
+  await expect(canvas).toBeVisible({ timeout: 30_000 });
+  const strokes = page.locator('.drawing-canvas > polyline');
+  const box = (await canvas.boundingBox())!;
+  const scale = box.width / 1024;
+  const drag = async (from: [number, number], to: [number, number], via?: [number, number]) => {
+    await page.mouse.move(box.x + from[0], box.y + from[1]); await page.mouse.down();
+    if (via) await page.mouse.move(box.x + via[0], box.y + via[1], { steps: 4 });
+    await page.mouse.move(box.x + to[0], box.y + to[1], { steps: 4 }); await page.mouse.up();
+  };
+  const points = async (index: number) => (await strokes.nth(index).getAttribute('points'))!.split(' ').map((pair) => pair.split(',').map(Number));
+
+  // The highlighter is wide, yellow and translucent by default.
+  await tools.getByRole('button', { name: 'highlighter', exact: true }).click();
+  await expect(tools.getByRole('button', { name: 'highlighter', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await drag([40, 40], [200, 60]);
+  await expect(strokes.nth(0)).toHaveAttribute('stroke', '#ffd43b');
+  await expect(strokes.nth(0)).toHaveAttribute('opacity', '0.4');
+  await expect(strokes.nth(0)).toHaveAttribute('stroke-width', '20');
+  // Choosing it again opens its own settings; the brush's pen size is unchanged.
+  await tools.getByRole('button', { name: 'highlighter', exact: true }).click();
+  await expect(page.getByRole('slider', { name: 'highlighter size', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'use color #2f9e44', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await drag([40, 80], [200, 90]);
+  await expect(strokes.nth(1)).toHaveAttribute('stroke', '#2f9e44');
+
+  // A straight line keeps only its two ends, however the pointer wanders.
+  await tools.getByRole('button', { name: 'line', exact: true }).click();
+  await drag([40, 140], [240, 160], [120, 260]);
+  expect(await points(2)).toHaveLength(2);
+  await tools.getByRole('button', { name: 'line', exact: true }).click();
+  await expect(page.getByRole('slider', { name: 'line size', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Shapes: choose square, rectangle, circle or oval in the shape settings.
+  await tools.getByRole('button', { name: 'shape (rectangle)', exact: true }).click();
+  await drag([40, 300], [240, 360]);
+  const rectangle = await points(3);
+  expect(rectangle).toHaveLength(5);
+  expect(rectangle[0]).toEqual(rectangle[4]);
+  await tools.getByRole('button', { name: 'shape (rectangle)', exact: true }).click();
+  await expect(page.getByRole('slider', { name: 'shape size', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'oval', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'oval', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await expect(tools.getByRole('button', { name: 'shape (oval)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await drag([300, 300], [500, 380]);
+  const oval = await points(4);
+  expect(oval.length).toBeGreaterThan(20);
+  expect(oval[0]).toEqual(oval.at(-1));
+  const xs = oval.map(([x]) => x), ys = oval.map(([, y]) => y);
+  expect((Math.max(...xs) - Math.min(...xs)) / (Math.max(...ys) - Math.min(...ys))).toBeCloseTo(200 / 80, 0);
+  await tools.getByRole('button', { name: 'shape (oval)', exact: true }).click();
+  await page.getByRole('button', { name: 'square', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await drag([40, 420], [240, 460]);
+  const square = await points(5);
+  expect(square[1][0] - square[0][0]).toBeCloseTo(40 / scale, 0);
+  expect(square[2][1] - square[1][1]).toBeCloseTo(40 / scale, 0);
+  // A click without a drag adds no shape.
+  await page.mouse.click(box.x + 600, box.y + 100);
+  await expect(strokes).toHaveCount(6);
+
+  // Everything saves as ordinary SVG strokes and reopens.
+  await tools.getByRole('button', { name: 'exit', exact: true }).click();
+  await expect.poll(async () => (new TextDecoder().decode(new Uint8Array((await bytes(page, 'shapes.svg')) ?? [])).match(/<polyline /g) ?? []).length).toBe(6);
+  await action(page, 'open').click();
+  await expect(strokes).toHaveCount(6);
+  await expect(strokes.nth(0)).toHaveAttribute('stroke', '#ffd43b');
+  // Tool settings persist in this browser.
+  await page.reload(); await action(page, 'shapes.svg').click(); await action(page, 'open').click();
+  await expect(drawTools(page).getByRole('button', { name: 'shape (square)', exact: true })).toBeVisible();
+});
+
 test('SVG lasso works like visual documents: Clear, Deselect, Delete key, and Lasso again turns it off', async ({ page }) => {
   await create(page, 'select.svg', 'svg file'); await action(page, 'open').click();
   const tools = drawTools(page);
