@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { get_input_frame, active_input_frame, min_box, SubKeyframe, HorizontalSlider, BoundedText, TextBox, NumberBox, type SubKeyframeController } from '@legitminh/keyflow';
-  import { CanvasRenderer, InputController, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
+  import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
-    type VisualEditor, type Brush, type Rect, type Quad } from 'visual.editor';
+    type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
   import Control from './Control.svelte';
   import ToolIcon from './ToolIcon.svelte';
   import ColorPalette from './ColorPalette.svelte';
@@ -609,6 +609,9 @@
           {#if activeLayer}
             <span class="pair"><span class="stream-label">layer opacity</span><NumberBox bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
             <HorizontalSlider glide terminal bind:value={layerOpacity} min={0} max={100} step={1} speed={50} label="layer opacity" />
+            <ChoiceMenu glide label="blend mode" value={activeLayer.entry.blend ?? 'normal'} disabled={publishing}
+              choices={BLEND_MODES.map((mode) => ({ id: mode, label: blendLabel(mode) }))}
+              onchange={(mode) => { const layer = editor.activeLayer; if (layer && mode !== (layer.entry.blend ?? 'normal')) layerAction(() => editor.updateLayer(layer.id, { blend: mode as BlendMode })); }} />
             {#if documentMode}
               <span class="stream-label">name</span>
               <TextBox singleLine value={activeLayer.entry.name ?? ''} label="layer name" placeholder="unnamed"

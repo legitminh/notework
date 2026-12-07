@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { rasterPoint, alpha, seedImage } from './raster-helpers';
+import { unzipSync, strFromU8 } from 'fflate';
 // Nav entries for direct children are labeled "child: <name>".
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const button = (page:Page,name:string) => page.getByRole('button',{ name: entryName(name) });
@@ -62,6 +63,37 @@ test('ORA uses pixel layers with undo across layer switches and layer operations
   await button(page,'layer').click();await button(page,'add layer').click();await page.keyboard.press('Escape');expect(await alpha(canvas,100,50)).toBe(0);await drag(page,canvas,[[50,100],[150,100]]);
   await button(page,'undo').click();expect(await alpha(canvas,100,100)).toBe(0);await button(page,'undo').click();await expect(canvas.locator('canvas.visual-canvas')).toBeVisible();expect(await canvas.evaluate(node=>(node as unknown as {visualEditor:{layers:unknown[]}}).visualEditor.layers.length)).toBe(1);expect(await alpha(canvas,100,50)).toBe(255);
   await button(page,'undo').click();expect(await alpha(canvas,100,50)).toBe(0);await button(page,'redo').click();expect(await alpha(canvas,100,50)).toBe(255);
+});
+
+test('ORA layer blend modes are chosen in the layer menu and saved as composite-op',async({page})=>{
+  await page.goto('/');await seedImage(page,'blended.ora',100,100,2);await page.locator('[data-action="open"] button').click();
+  const canvas=page.getByRole('img',{name:'drawing canvas for blended.ora'});await expect(canvas.locator('canvas')).toBeVisible();
+  const blend=()=>canvas.evaluate(node=>(node as unknown as {visualEditor:{activeLayer:{entry:{blend?:string}}}}).visualEditor.activeLayer.entry.blend);
+  await button(page,'layer').click();
+  const trigger=page.locator('[data-choice="blend mode"] .subkeyframe-trigger');
+  await expect(trigger).toHaveText(/blend mode: normal/);
+  await trigger.click();
+  const options=page.locator('[data-choice="blend mode"] [data-choice-option]');
+  await expect(options).toHaveText(['normal','add','multiply','screen','overlay','darken','lighten','color dodge','color burn','hard light','soft light','difference','exclusion','hue','saturation','color','luminosity']);
+  await options.filter({hasText:/^multiply$/}).click();
+  await expect.poll(blend).toBe('multiply');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect.poll(async()=>{
+    const bytes=await page.evaluate(async()=>{
+      const documents=await(await(await navigator.storage.getDirectory()).getDirectoryHandle('notework')).getDirectoryHandle('documents');
+      async function find(folder:FileSystemDirectoryHandle):Promise<File|undefined>{
+        for await(const entry of (folder as unknown as {values():AsyncIterable<FileSystemHandle>}).values()){
+          if(entry.kind==='directory'){const found=await find(entry as FileSystemDirectoryHandle);if(found)return found;}
+          else if(entry.name==='blended.ora')return (entry as FileSystemFileHandle).getFile();
+        }
+      }
+      const file=await find(documents);return file?Array.from(new Uint8Array(await file.arrayBuffer())):[];
+    });
+    if(!bytes.length)return '';
+    try{return strFromU8(unzipSync(new Uint8Array(bytes))['stack.xml']);}catch{return '';}
+  }).toMatch(/name="layer 2"[^>]*composite-op="svg:multiply"/);
+  await button(page,'undo').click();await expect.poll(blend).toBeUndefined();
 });
 
 test('raster touch taps undo/redo while a pinch with one stationary finger preserves ink',async({page,context})=>{

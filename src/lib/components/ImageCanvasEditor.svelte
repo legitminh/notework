@@ -31,7 +31,7 @@
     const layers = [];
     for (const layer of [...source.layers].reverse()) {
       const png = new Blob([await encodePng(source.layerPixels(layer)) as BlobPart], { type: 'image/png' });
-      layers.push({ name: layer.entry.name ?? 'layer', png, visible: layer.entry.visible, opacity: layer.entry.opacity });
+      layers.push({ name: layer.entry.name ?? 'layer', png, visible: layer.entry.visible, opacity: layer.entry.opacity, blend: layer.entry.blend });
     }
     return { width: source.width, height: source.height, layers };
   }
@@ -40,7 +40,7 @@
     let active = true;
     void (async () => {
       try {
-        const layers = await Promise.all([...initial.layers].reverse().map(async (layer) => ({ name: layer.name, visible: layer.visible, opacity: layer.opacity, image: await decodeImage(layer.png) })));
+        const layers = await Promise.all([...initial.layers].reverse().map(async (layer) => ({ name: layer.name, visible: layer.visible, opacity: layer.opacity, blend: layer.blend, image: await decodeImage(layer.png) })));
         if (!active) return;
         const created = VisualEditor.fromImages(name.replace(/\.[^.]+$/, ''), initial.width, initial.height, layers);
         // Keep the image editor's familiar defaults: a 3 px pen and 16 px eraser.

@@ -1,8 +1,12 @@
 import { canvasSize, type CanvasSize } from './canvas-size';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
+import { BLEND_MODES, compositeOperation, type BlendMode } from 'visual.editor';
 
 export type ImageFormat = 'png' | 'jpeg' | 'heic' | 'ora';
-export interface ImageLayer { name: string; png: Blob; visible: boolean; opacity: number }
+export interface ImageLayer { name: string; png: Blob; visible: boolean; opacity: number; blend?: BlendMode }
+/** OpenRaster `composite-op` names: SVG compositing names, with `svg:plus` for add. */
+const oraBlend = (mode: BlendMode = 'normal') => mode === 'normal' ? 'svg:src-over' : mode === 'add' ? 'svg:plus' : `svg:${mode}`;
+const blendFromOra = (op: string | null): BlendMode | undefined => op === null ? 'normal' : BLEND_MODES.find((mode) => oraBlend(mode) === op);
 export interface ImageDocument { width: number; height: number; layers: ImageLayer[] }
 export const imageFormats: ImageFormat[] = ['png', 'jpeg', 'heic', 'ora'];
 export function imageFormat(name: string): ImageFormat | undefined {
@@ -26,9 +30,11 @@ export async function composite(document: ImageDocument, layers = document.layer
   for (const layer of [...layers].reverse()) {
     if (!layer.visible) continue;
     context.globalAlpha = layer.opacity;
+    context.globalCompositeOperation = compositeOperation(layer.blend);
     await paintBlob(context, layer.png);
   }
   context.globalAlpha = 1;
+  context.globalCompositeOperation = 'source-over';
   return canvas;
 }
 let heicSequence = 0;
@@ -67,12 +73,13 @@ export async function readImage(file: File): Promise<ImageDocument> {
     const layers: ImageLayer[] = [];
     for (const layer of stack.children) {
       if (layers.length >= 100) throw new Error('ORA files may have at most 100 layers.');
-      if (layer.localName !== 'layer' || ![null, 'svg:src-over'].includes(layer.getAttribute('composite-op'))) throw new Error('this ORA uses an unsupported layer blend mode.');
+      const blend = blendFromOra(layer.getAttribute('composite-op'));
+      if (layer.localName !== 'layer' || !blend) throw new Error('this ORA uses an unsupported layer blend mode.');
       const data = archive[layer.getAttribute('src') ?? ''];
       if (!data) throw new Error('an ORA layer image is missing.');
       const canvas = imageCanvas(width, height);
       await paintBlob(canvas.getContext('2d')!, new Blob([new Uint8Array(data)], { type: 'image/png' }), Number(layer.getAttribute('x') ?? 0), Number(layer.getAttribute('y') ?? 0));
-      layers.push({ name: layer.getAttribute('name') || `layer ${layers.length + 1}`, png: await canvasBlob(canvas), visible: layer.getAttribute('visibility') !== 'hidden', opacity: Math.max(0, Math.min(1, Number(layer.getAttribute('opacity') ?? 1))) });
+      layers.push({ name: layer.getAttribute('name') || `layer ${layers.length + 1}`, png: await canvasBlob(canvas), visible: layer.getAttribute('visibility') !== 'hidden', opacity: Math.max(0, Math.min(1, Number(layer.getAttribute('opacity') ?? 1))), ...(blend !== 'normal' ? { blend } : {}) });
     }
     if (!layers.length || layers.length > 100) throw new Error('ORA files must have between 1 and 100 layers.');
     return { width, height, layers };
@@ -101,7 +108,7 @@ export async function encodeImage(document: ImageDocument, format: ImageFormat):
     for (const [index, layer] of document.layers.entries()) {
       const src = `data/layer${index}.png`;
       entries[src] = new Uint8Array(await layer.png.arrayBuffer());
-      layers.push(`<layer name="${escapeXml(layer.name)}" src="${src}" x="0" y="0" opacity="${layer.opacity}" visibility="${layer.visible ? 'visible' : 'hidden'}" composite-op="svg:src-over"/>`);
+      layers.push(`<layer name="${escapeXml(layer.name)}" src="${src}" x="0" y="0" opacity="${layer.opacity}" visibility="${layer.visible ? 'visible' : 'hidden'}" composite-op="${oraBlend(layer.blend)}"/>`);
     }
     entries['stack.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><image version="0.0.3" w="${document.width}" h="${document.height}"><stack>${layers.join('')}</stack></image>`);
     return new Blob([new Uint8Array(zipSync(entries))], { type: 'image/openraster' });
