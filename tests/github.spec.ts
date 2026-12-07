@@ -107,6 +107,7 @@ async function github(page: Page, initial: FixtureFiles) {
       const next = new Map(files());
       for (const { path, contents } of fileChanges.additions) next.set(path, blob(Buffer.from(contents, 'base64')));
       const treeId = tree(next);
+      if (lagAfterPush) { lagging = { head, reads: lagAfterPush }; lagAfterPush = 0; }
       head = commit(treeId, message.headline, head); messages.push(message.headline);
       if (loseResponse) { loseResponse = false; return route.abort('failed'); }
       return respond({ data: { createCommitOnBranch: { commit: { oid: head, tree: { oid: treeId } } } } });
@@ -1234,4 +1235,22 @@ test('a GitHub login GitHub no longer accepts offers to log in again instead of 
   await expect(page.getByText('the GitHub login expired or was revoked. log in with GitHub again.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'log in with GitHub', exact: true })).toBeVisible();
   await expect(page.getByText('logged in as octo')).toHaveCount(0);
+});
+
+test('text and svg files created one after another in a subfolder survive lagging branch reads', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('notework:github-poll-seconds', '3600'));
+  const repo = await github(page, { 'art/a.txt': 'x' });
+  await connect(page);
+  await action(page, 'art/').click();
+  for (const [name, label] of [['one.txt', 'create text file'], ['two.svg', 'create svg file'], ['three.txt', 'create text file']]) {
+    repo.lagReadsAfterPush(3);
+    await action(page, 'create new file/folder').click();
+    await page.getByLabel('name', { exact: true }).fill(name);
+    await action(page, label).click();
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+    await expect(page.getByText('missing resource removed from the graph.')).toHaveCount(0);
+    await action(page, '..').click();
+    await expect(action(page, name)).toBeVisible();
+  }
+  expect(repo.messages.slice(-3)).toEqual(['create: one.txt', 'create: two.svg', 'create: three.txt']);
 });

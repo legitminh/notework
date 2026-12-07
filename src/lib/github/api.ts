@@ -163,7 +163,7 @@ export class GitHubApi {
     const next = await this.request<{ sha: string }>('/git/trees', 'create the changed tree', 'POST', { base_tree: base.tree, tree });
     const commit = await this.request<{ sha: string }>('/git/commits', 'create the commit', 'POST',
       { message, tree: next.sha, parents: [base.head] });
-    if (await this.head() !== base.head) throw new GitHubApiError(409, 'update the branch');
+    // No head re-read here: branch reads can lag a publish. `force: false` already refuses anything but a fast-forward from `base.head`.
     try {
       await this.request(`/git/refs/${this.branchRef()}`, 'update the branch', 'PATCH', { sha: commit.sha, force: false });
     } catch (error) {
