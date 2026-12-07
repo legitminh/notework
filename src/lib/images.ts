@@ -1,6 +1,6 @@
 import { canvasSize, type CanvasSize } from './canvas-size';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
-import { BLEND_MODES, compositeOperation, type BlendMode } from 'visual.editor';
+import { BLEND_MODES, compositeOperation, encodePng, type BlendMode, type ExportNode } from 'visual.editor';
 
 export type ImageFormat = 'png' | 'jpeg' | 'heic' | 'ora';
 export interface ImageLayer { name: string; png: Blob; visible: boolean; opacity: number; blend?: BlendMode }
@@ -126,4 +126,31 @@ export async function encodeImage(document: ImageDocument, format: ImageFormat):
 export async function blankImage(format: ImageFormat, size: CanvasSize = canvasSize()) {
   const canvas = imageCanvas(size.width, size.height);
   return encodeImage({ ...size, layers: [{ name: 'Layer 1', png: await canvasBlob(canvas), visible: true, opacity: 1 }] }, format);
+}
+
+/**
+ * A layered OpenRaster file from a visual document's tree: folders become nested stacks and layers
+ * keep their name, offset, opacity, visibility and blend mode. `merged` is the flattened image.
+ */
+export async function encodeOraStack(width: number, height: number, nodes: ExportNode[], merged: Blob): Promise<Blob> {
+  const entries: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {
+    mimetype: [strToU8('image/openraster'), { level: 0 }],
+    'mergedimage.png': new Uint8Array(await merged.arrayBuffer())
+  };
+  let count = 0;
+  const attributes = (node: ExportNode) => `name="${escapeXml(node.name)}" opacity="${node.opacity}" visibility="${node.visible ? 'visible' : 'hidden'}" composite-op="${oraBlend(node.blend)}"`;
+  // OpenRaster lists the top of each stack first; the editor's tree is bottom to top.
+  async function stack(items: ExportNode[]): Promise<string> {
+    const parts: string[] = [];
+    for (const node of [...items].reverse()) {
+      if (node.children) { parts.push(`<stack ${attributes(node)} isolation="isolate">${await stack(node.children)}</stack>`); continue; }
+      const src = `data/layer${count++}.png`;
+      entries[src] = await encodePng(node.image!);
+      parts.push(`<layer ${attributes(node)} src="${src}" x="${node.x ?? 0}" y="${node.y ?? 0}"/>`);
+    }
+    return parts.join('');
+  }
+  const body = await stack(nodes);
+  entries['stack.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><image version="0.0.3" w="${width}" h="${height}"><stack>${body}</stack></image>`);
+  return new Blob([new Uint8Array(zipSync(entries))], { type: 'image/openraster' });
 }

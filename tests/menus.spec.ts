@@ -159,12 +159,13 @@ test('image-layer menu owns Escape and keyboard selection while the drawing edit
   const layer = choiceMenu(page, 'active layer');
   const trigger = layer.locator('.subkeyframe-trigger');
   await trigger.focus(); await trigger.press('Enter');
-  await expect(layer.locator('[data-choice-option]')).toHaveCount(2);
+  await expect(layer.locator('[data-choice-option]')).toHaveCount(3);
   await page.keyboard.press('Escape');
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await expect(trigger).toBeFocused();
   await trigger.press('Enter');
-  await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
+  // The list starts with the root folder, then the layers from the top.
+  await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
   await expect(layer).toHaveAttribute('data-value', '1');
   await expect(button(page, 'add layer')).toBeEnabled();
   await expect(trigger).toBeFocused();

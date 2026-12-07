@@ -174,7 +174,7 @@ for (const format of ['png', 'jpeg', 'ora']) {
       await drawTools(page).getByRole('button', { name: 'layer', exact: true }).click();
       await page.getByRole('button', { name: 'add layer', exact: true }).click();
       await expect(choiceMenu(page, 'active layer')).toHaveAttribute('data-value', '0');
-      await expectChoiceCount(page, 'active layer', 2);
+      await expectChoiceCount(page, 'active layer', 3);
       await page.keyboard.press('Escape');
       await stroke(page);
     }
@@ -186,7 +186,7 @@ for (const format of ['png', 'jpeg', 'ora']) {
     if (format === 'ora') expect(data.slice(0, 2)).toEqual([80, 75]);
     await page.reload(); await action(page, `picture.${format}`).click(); await action(page, 'open').click();
     await expect(page.getByRole('img', { name: `drawing canvas for picture.${format}` })).toBeVisible();
-    if (format === 'ora') { await drawTools(page).getByRole('button', { name: 'layer', exact: true }).click(); await expectChoiceCount(page, 'active layer', 2); }
+    if (format === 'ora') { await drawTools(page).getByRole('button', { name: 'layer', exact: true }).click(); await expectChoiceCount(page, 'active layer', 3); }
     await expect(page.locator('canvas.visual-canvas')).toBeVisible();
   });
 }

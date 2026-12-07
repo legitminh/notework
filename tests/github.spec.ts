@@ -447,10 +447,11 @@ for (const format of ['png', 'jpeg', 'ora']) {
     if (format === 'ora') {
       await remote.getByRole('button', { name: 'layer', exact: true }).click();
       await remote.getByRole('button', { name: 'add layer', exact: true }).click();
-      await expectChoiceCount(remote, 'active layer', 2);
+      // Each list starts with the root folder.
+      await expectChoiceCount(remote, 'active layer', 3);
       await page.keyboard.press('Escape');
       await local.getByRole('button', { name: 'layer', exact: true }).click();
-      await expectChoiceCount(local, 'active layer', 1);
+      await expectChoiceCount(local, 'active layer', 2);
       await page.keyboard.press('Escape');
     }
     await remote.getByRole('button', { name: 'brush', exact: true }).click();
@@ -477,7 +478,7 @@ for (const format of ['png', 'jpeg', 'ora']) {
     expect(repo.bytes(name)).not.toEqual(upstream);
     await action(page, 'open').click();
     await expect(page.getByRole('img', { name: `drawing canvas for ${name}` })).toBeVisible();
-    if (format === 'ora') { await page.getByRole('button', { name: 'layer', exact: true }).click(); await expectChoiceCount(page, 'active layer', 2); }
+    if (format === 'ora') { await page.getByRole('button', { name: 'layer', exact: true }).click(); await expectChoiceCount(page, 'active layer', 3); }
   });
 }
 

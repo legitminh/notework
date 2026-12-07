@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { VisualEditor } from 'visual.editor';
+  import { encodePng, isFolder, ROOT_ID, type LayerNode, type VisualEditor } from 'visual.editor';
   import VisualCanvas from './VisualCanvas.svelte';
   import Control from './Control.svelte';
   import ExportDialog from './ExportDialog.svelte';
@@ -11,7 +11,7 @@
   import type { PdfSource } from '../pdf-export';
   import type { DrawingResource } from '../drawing-files';
   import type { Point } from '../drawing';
-  import { canvasBlob, composite } from '../images';
+  import { encodeOraStack } from '../images';
   import { getBackgroundSync } from '../github/background.svelte';
   import { GitHubDirectory } from '../github/repository';
   import { flattenToImage, importBrushFile, openVisualDocument, publishVisualDocument, saveBrush, saveVisualDocument } from '../visual-documents';
@@ -26,7 +26,7 @@
   const context = resource.visual!;
   let editor = $state.raw<VisualEditor>(), missingBrushes = $state<string[]>([]), error = $state.raw<unknown>();
   let canvas = $state<VisualCanvas>(), host = $state<HTMLDivElement>();
-  let exportSource = $state.raw<PdfSource>();
+  let exportSource = $state.raw<PdfSource>(), exportScope = $state.raw<{ name: string; load: (only: boolean) => Promise<PdfSource> }>();
   const github = context.folder instanceof GitHubDirectory;
 
   export async function saveForNavigation() { return await canvas?.saveForNavigation() ?? !editor; }
@@ -42,12 +42,32 @@
     const { image, preview } = await flattenToImage(editor!);
     onSaved?.({ ...resource, image, preview, file: await resource.handle.getFile() });
   }
-  async function exportImage() {
-    const { image } = await flattenToImage(editor!);
-    const blob = await canvasBlob(await composite(image));
+  /** The whole project, or one folder alone: a flat image for PDF/PNG/JPEG and a layered ORA. */
+  async function exportFor(source: VisualEditor, folder?: LayerNode): Promise<PdfSource> {
+    const background = source.doc.config.background;
+    const flat = folder ? source.flattenNode(folder, undefined, background) : source.flatten(undefined, background);
+    const blob = new Blob([await encodePng(flat) as BlobPart], { type: 'image/png' });
     const surface = surfaceTarget ?? host!.querySelector<HTMLElement>('.drawing-surface')!;
-    exportSource = { kind: 'image', name: resource.handle.name, image: { blob, width: image.width, height: image.height },
+    const ora = async () => {
+      const layers = source.exportStack(folder ? [folder] : undefined);
+      // A document background is part of the image: keep it as the bottom layer.
+      if (background) {
+        const fill = source.flatten({ x: 0, y: 0, width: 1, height: 1 }, background).data.slice(0, 4);
+        const data = new Uint8ClampedArray(source.width * source.height * 4).map((_, i) => fill[i % 4]);
+        layers.unshift({ name: 'background', visible: true, opacity: 1, blend: 'normal', x: 0, y: 0, image: { width: source.width, height: source.height, data } });
+      }
+      return encodeOraStack(source.width, source.height, layers, blob);
+    };
+    const base = resource.handle.name.replace(/\.[^.]+$/, '');
+    return { kind: 'image', name: folder ? `${base}.${folder.entry.name ?? 'folder'}.visual` : resource.handle.name, image: { blob, width: flat.width, height: flat.height }, ora,
       style: exportStyle(surface, surface.clientWidth, true, pdfMargins) };
+  }
+  async function exportImage() {
+    const source = editor!, active = source.activeNode;
+    // Default to the whole project; a selected folder (not the root) can be exported on its own.
+    const folder = active && isFolder(active) && active.id !== ROOT_ID ? active : undefined;
+    exportScope = folder ? { name: folder.entry.name ?? 'folder', load: (only) => exportFor(source, only ? folder : undefined) } : undefined;
+    exportSource = await exportFor(source);
   }
 
   onMount(() => {
@@ -71,6 +91,6 @@
   {:else}<ImageLoading />{/if}
 </div>
 
-{#if exportSource}<ExportDialog source={exportSource} onClose={() => { exportSource = undefined; }} />{/if}
+{#if exportSource}<ExportDialog source={exportSource} scope={exportScope} onClose={() => { exportSource = undefined; exportScope = undefined; }} />{/if}
 
 <style>.visual-document-editor { min-height: 0; height: 100%; display: flex; flex-direction: column; }</style>

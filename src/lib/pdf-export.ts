@@ -14,9 +14,9 @@ export type PdfSource = {
   name: string;
   style: ExportStyle;
 } & ({ kind: 'text'; lines: () => Iterable<string>; drawing: (name: string) => Promise<Drawing | RasterDrawing> } |
-  { kind: 'drawing'; strokes: Drawing } | { kind: 'image'; image: RasterDrawing });
+  { kind: 'drawing'; strokes: Drawing } | { kind: 'image'; image: RasterDrawing; /** A layered OpenRaster file, when the source has layers. */ ora?: () => Promise<Blob> });
 
-export type ExportFormat = 'pdf' | 'png' | 'jpeg';
+export type ExportFormat = 'pdf' | 'png' | 'jpeg' | 'ora';
 
 interface Fragment { text: string; x: number; top: number; baseline: number; width: number; height: number; color: string }
 interface DrawingBlock { top: number; width: number; strokes: Drawing; image?: RasterDrawing }
@@ -278,6 +278,14 @@ export async function createRaster(source: PdfSource, format: 'png' | 'jpeg', si
   return new File([blob], `${name}.${format}`, { type });
 }
 
+async function createOra(source: PdfSource, signal: AbortSignal): Promise<File> {
+  if (source.kind !== 'image' || !source.ora) throw new Error('this export has no layers to save as ORA.');
+  const blob = await source.ora();
+  signal.throwIfAborted();
+  const name = source.name.replace(/\.[^.]+$/, '') || source.name;
+  return new File([blob], `${name}.ora`, { type: 'image/openraster' });
+}
+
 export function createExport(source: PdfSource, format: ExportFormat, signal: AbortSignal) {
-  return format === 'pdf' ? createPdf(source, signal) : createRaster(source, format, signal);
+  return format === 'pdf' ? createPdf(source, signal) : format === 'ora' ? createOra(source, signal) : createRaster(source, format, signal);
 }

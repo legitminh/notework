@@ -94,8 +94,8 @@ test('layer: glide opens the layer list and releasing on a layer selects it and 
   await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toBeVisible();
   await glideTo(page, page.locator('[data-choice="active layer"] .subkeyframe-trigger'));
   const options = page.locator('[data-choice="active layer"] [data-choice-option]');
-  await expect(options).toHaveCount(2);
-  await glideTo(page, options.nth(1));
+  await expect(options).toHaveCount(3);
+  await glideTo(page, options.nth(2));
   await page.mouse.up();
   await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toHaveCount(0);
   expect(await editor(canvas, (e) => e.activeLayer.id)).not.toBe(top);

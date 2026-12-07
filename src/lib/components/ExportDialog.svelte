@@ -1,19 +1,26 @@
 <script lang="ts">
   import Control from './Control.svelte';
   import ChoiceMenu from './ChoiceMenu.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { dialogShortcuts } from '../shortcut-scope.svelte';
   import type { ExportFormat, PdfSource } from '../pdf-export';
   import { shareAvailable, downloadExport } from '../export-delivery';
 
-  let { source, onClose }: { source: PdfSource; onClose: () => void } = $props();
+  let { source: initial, scope, onClose }: {
+    source: PdfSource; onClose: () => void;
+    /** Offer exporting only part of the source (the active folder); `load` gives the source to export. */
+    scope?: { name: string; load: (only: boolean) => Promise<PdfSource> };
+  } = $props();
+  // The dialog owns its source once open: switching scope replaces it.
+  let source = $state.raw(untrack(() => initial)), only = $state(false);
+  const layered = $derived(source.kind === 'image' && !!source.ora);
   let dialog: HTMLDialogElement;
   let file = $state.raw<File>();
   let format = $state<ExportFormat>('pdf');
   let preparing = $state(true), sharing = $state(false), error = $state(''), status = $state('');
   let canShare = $state(false);
   let preparation: AbortController | undefined;
-  const label = () => format === 'pdf' ? 'PDF' : format === 'png' ? 'PNG' : 'JPEG';
+  const label = () => format === 'pdf' ? 'PDF' : format === 'png' ? 'PNG' : format === 'ora' ? 'ORA' : 'JPEG';
 
   async function prepare(next: ExportFormat) {
     preparation?.abort();
@@ -61,6 +68,13 @@
     } finally { sharing = false; }
   }
 
+  async function selectScope(next: boolean) {
+    if (!scope || next === only) return;
+    only = next; preparing = true; error = '';
+    try { source = await scope.load(next); void prepare(format); }
+    catch (cause) { error = cause instanceof Error ? cause.message : 'export failed.'; preparing = false; }
+  }
+
   function selectFormat(value: string) {
     format = value as ExportFormat;
     void prepare(format);
@@ -70,9 +84,12 @@
 <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={dialog} aria-labelledby="export-heading"
   oncancel={(event) => { event.preventDefault(); if (!sharing) close(); }}>
   <h2 id="export-heading">export</h2>
-  <ChoiceMenu label="export format" value={format} choices={[{ id: 'pdf', label: 'PDF' }, { id: 'png', label: 'PNG' }, { id: 'jpeg', label: 'JPEG' }]}
+  <ChoiceMenu label="export format" value={format} choices={[{ id: 'pdf', label: 'PDF' }, { id: 'png', label: 'PNG' }, { id: 'jpeg', label: 'JPEG' }, ...(layered ? [{ id: 'ora', label: 'ORA (keeps layers)' }] : [])]}
     onchange={selectFormat} disabled={sharing} />
-  <p class="muted">one page. exports the current draft.</p>
+  {#if scope}
+    <Control onclick={() => { void selectScope(!only); }} aria-pressed={only} disabled={sharing}>export only folder: {scope.name}</Control>
+  {/if}
+  <p class="muted">{format === 'ora' ? 'layers and folders keep their names, order, opacity, visibility and blend modes; live effects are applied to the pixels.' : 'one page.'} exports the current draft{scope ? (only ? ` of folder “${scope.name}”` : ', whole project') : ''}.</p>
   <p class="muted">margins (min-box): left {source.style.margins.left}, right {source.style.margins.right}, top {source.style.margins.top}, bottom {source.style.margins.bottom}.</p>
   {#if preparing}<p class="muted" role="status">preparing {label()}…</p>{/if}
   {#if status}<p class="muted" role="status">{status}</p>{/if}

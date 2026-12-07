@@ -1,5 +1,7 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { rasterPoint, pixel, seedImage } from './raster-helpers';
+import { readFile } from 'node:fs/promises';
+import { unzipSync, strFromU8 } from 'fflate';
 
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
@@ -15,7 +17,7 @@ async function createVisual(page: Page, name: string) {
   return canvas;
 }
 type Node = { id: string; entry: { name?: string; effects?: { kind: string }[] }; previewEffects?: unknown[]; children?: Node[] };
-type Editor = { activeNode: Node; root: Node[]; serialize(): string; flatten(rect: object): { data: Uint8ClampedArray } };
+type Editor = { activeNode: Node; root: Node[]; serialize(): string; flatten(rect: object): { data: Uint8ClampedArray }; transform?: { targets: { layer: Node }[] } };
 const editor = <T>(canvas: Locator, read: (editor: Editor) => T) =>
   canvas.evaluate((node, source) => (new Function('editor', `return (${source})(editor)`))((node as unknown as { visualEditor: Editor }).visualEditor), read.toString()) as Promise<T>;
 const previewing = (canvas: Locator) => editor(canvas, (e) => !!e.activeNode.previewEffects);
@@ -23,7 +25,7 @@ const previewing = (canvas: Locator) => editor(canvas, (e) => !!e.activeNode.pre
 const drawnAlpha = (canvas: Locator, x: number, y: number) => canvas.evaluate((node, [x, y]) => (node as unknown as { visualEditor: Editor }).visualEditor.flatten({ x, y, width: 1, height: 1 }).data[3], [x, y]);
 async function choose(page: Page, menu: string, label: string) {
   await page.locator(`[data-choice="${menu}"] .subkeyframe-trigger`).click();
-  await page.locator(`[data-choice="${menu}"] [data-choice-option]`).filter({ hasText: new RegExp(`^\\s*${label}$`) }).click();
+  await page.locator(`[data-choice="${menu}"] [data-choice-option]`).filter({ hasText: new RegExp(`^\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).click();
 }
 const chooseEffect = (page: Page, label: string) => choose(page, label === 'none' ? 'effect' : 'add effect', label);
 async function line(page: Page, canvas: Locator, y = 100) {
@@ -140,4 +142,93 @@ test('ORA layers stay flat, and effects are written into the pixels on apply', a
   await expect.poll(async () => (await pixel(canvas, 200, 106))[3]).toBeGreaterThan(0);
   expect(await previewing(canvas)).toBe(false);
   expect(await editor(canvas, (e) => e.activeNode.entry.effects)).toBeUndefined();
+});
+
+/** Two drawn layers, the upper one in "folder 1"; the layer menu is left open. */
+async function folderSetup(page: Page, name: string) {
+  const canvas = await createVisual(page, name);
+  await line(page, canvas, 60);
+  await button(page, 'layer').click();
+  await button(page, 'add layer').click();
+  await page.keyboard.press('Escape');
+  await line(page, canvas, 140);
+  await button(page, 'layer').click();
+  await button(page, 'en-folder').click();
+  return canvas;
+}
+const activeTrigger = (page: Page) => page.locator('[data-choice="active layer"] .subkeyframe-trigger');
+
+test('folders and the root: active folder label, no brush, fold, indentation, trimmed names, transform', async ({ page }) => {
+  const canvas = await folderSetup(page, 'folders');
+  await choose(page, 'active layer', 'folder 1 · folder');
+  await expect(activeTrigger(page)).toHaveText(/active folder: folder 1/);
+  await expect(button(page, 'brush')).toBeDisabled();
+  await expect(button(page, 'eraser')).toBeDisabled();
+
+  // Children are indented two spaces per level below the root.
+  await activeTrigger(page).click();
+  const options = page.locator('[data-choice="active layer"] [data-choice-option]');
+  await expect(options).toHaveText([/^root$/, /^  folder 1 · folder$/, /^ {4}layer 2 · raster$/, /^  Layer 1 · raster$/]);
+  await page.keyboard.press('Escape');
+
+  await button(page, 'fold').click();
+  await activeTrigger(page).click();
+  await expect(options).toHaveText([/^root$/, /^  > folder 1 · folder$/, /^  Layer 1 · raster$/]);
+  await page.keyboard.press('Escape');
+  expect(await editor(canvas, (e) => e.serialize())).toMatch(/\\image_editor_folder\[name=folder 1, folded, \[/);
+  await button(page, 'unfold').click();
+
+  // Names never keep leading or trailing spaces.
+  await button(page, 'folder name').click();
+  await page.getByRole('textbox', { name: 'folder name', exact: true }).press('ControlOrMeta+a');
+  await page.keyboard.type('  sky  '); await page.keyboard.press('Enter');
+  await expect.poll(() => editor(canvas, (e) => e.activeNode.entry.name)).toBe('sky');
+  await expect(activeTrigger(page)).toHaveText(/active folder: sky$/);
+  await expect(button(page, 'folder name')).toHaveText(/sky$/);
+  await expect(button(page, 'folder name')).not.toHaveText(/\s{3,}sky/);
+
+  await choose(page, 'active layer', 'root');
+  await expect(activeTrigger(page)).toHaveText(/active folder: root/);
+  await expect(button(page, 'delete folder')).toBeDisabled();
+  await expect(button(page, 'relocate')).toHaveCount(0);
+  await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toHaveCount(0);
+
+  // Transforming a folder transforms the layers inside it.
+  await choose(page, 'active layer', 'sky · folder');
+  await page.keyboard.press('Escape');
+  await button(page, 'transform').click();
+  await expect.poll(() => editor(canvas, (e) => e.transform?.targets.map((target) => target.layer.entry.name))).toEqual(['layer 2']);
+});
+
+async function oraStack(page: Page) {
+  const dialog = page.getByRole('dialog', { name: 'export', exact: true });
+  await choose(page, 'export format', 'ORA (keeps layers)');
+  const download = dialog.getByRole('button', { name: 'download ORA', exact: true });
+  await expect(download).toBeEnabled();
+  const downloaded = page.waitForEvent('download');
+  await download.click();
+  const file = await downloaded;
+  return { name: file.suggestedFilename(), xml: strFromU8(unzipSync(new Uint8Array(await readFile((await file.path())!)))['stack.xml']) };
+}
+
+test('export defaults to the whole project, can export only the active folder, and ORA keeps the tree', async ({ page }) => {
+  await folderSetup(page, 'exported');
+  await choose(page, 'active layer', 'folder 1 · folder');
+  await choose(page, 'blend mode', 'multiply');
+  await page.keyboard.press('Escape');
+  await button(page, 'export').click();
+  const dialog = page.getByRole('dialog', { name: 'export', exact: true });
+  const only = dialog.getByRole('button', { name: 'export only folder: folder 1', exact: true });
+  await expect(only).toHaveAttribute('aria-pressed', 'false');
+  const whole = await oraStack(page);
+  expect(whole.name).toBe('exported.ora');
+  expect(whole.xml).toMatch(/<stack><stack name="folder 1" [^>]*composite-op="svg:multiply"[^>]*><layer name="layer 2" [^>]*\/><\/stack><layer name="Layer 1" /);
+
+  await button(page, 'export').click();
+  await only.click();
+  await expect(only).toHaveAttribute('aria-pressed', 'true');
+  const folder = await oraStack(page);
+  expect(folder.name).toBe('exported.folder 1.ora');
+  expect(folder.xml).toContain('name="layer 2"');
+  expect(folder.xml).not.toContain('name="Layer 1"');
 });
