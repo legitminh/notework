@@ -1,0 +1,207 @@
+import { test, expect, type Page } from '@playwright/test';
+
+// The agent gateway's MCP server runs in the native app's Rust shell and hands each
+// tool call to the page. This fixture stands in for the shell with an in-memory
+// filesystem in isolated test storage, records gateway configuration, and collects
+// the page's replies so tests can call tools like an agent would.
+const button = (scope: Page | ReturnType<Page['locator']>, name: string) =>
+  scope.locator(`[data-action=${JSON.stringify(name)}] button`);
+const buttonStarting = (scope: Page | ReturnType<Page['locator']>, prefix: string) =>
+  scope.locator(`[data-action^=${JSON.stringify(prefix)}] button`);
+
+test.beforeEach(async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  (page as Page & { errors?: string[] }).errors = errors;
+  await page.addInitScript(() => {
+    type Item = { kind: 'file' | 'directory'; content?: string };
+    const load = (): Record<string, Item> => JSON.parse(localStorage.getItem('native-fs') ?? 'null') ?? {};
+    const save = (fs: Record<string, Item>) => localStorage.setItem('native-fs', JSON.stringify(fs));
+    const name = (path: string) => path.split('/').at(-1)!;
+    const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
+    const documents = '/app data/documents';
+    const fail = (kind: string, message: string) => { throw `${kind}: ${message}`; };
+    const need = (path: string) => { if (path !== documents && !path.startsWith(documents + '/')) fail('NotAllowedError', 'not granted'); };
+    const children = (fs: Record<string, Item>, path: string) => Object.keys(fs).filter((item) => parent(item) === path && item !== path)
+      .sort().map((item) => ({ name: name(item), path: item, kind: fs[item].kind, text: true }));
+    const state = window as unknown as { gatewayConfig?: unknown; agentReplies: Record<number, unknown>; agentReady: number };
+    state.agentReplies = {}; state.agentReady = 0;
+    (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+      async invoke(command: string, args: Record<string, unknown> | Uint8Array, options?: { headers?: Record<string, string> }) {
+        const fs = load();
+        const path = args instanceof Uint8Array ? decodeURIComponent(options!.headers!['notework-path']) : args?.path as string;
+        switch (command) {
+          case 'agent_gateway_configure': {
+            const config = (args as { config: { enabled: boolean; port: number } }).config;
+            state.gatewayConfig = config;
+            return { running: config.enabled, port: config.port, error: null };
+          }
+          case 'agent_gateway_ready': state.agentReady++; return null;
+          case 'agent_gateway_reply': { const { id, response } = args as { id: number; response: unknown }; state.agentReplies[id] = response; return null; }
+          case 'app_focus': return null;
+          case 'fs_documents': fs[documents] = { kind: 'directory' }; save(fs); return documents;
+          case 'fs_granted': return path.startsWith(documents);
+          case 'fs_grant': return null;
+          case 'fs_list': need(path); return children(fs, path);
+          case 'fs_stat': need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return { kind: fs[path].kind, size: (fs[path].content ?? '').length, modified: 1 };
+          case 'fs_read': need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return new TextEncoder().encode(fs[path].content).buffer;
+          case 'fs_write': need(path); fs[path] = { kind: 'file', content: new TextDecoder().decode(args as Uint8Array) }; save(fs); return null;
+          case 'fs_create': need(path); fs[path] = { kind: 'file', content: '' }; save(fs); return null;
+          case 'fs_mkdir': need(path); fs[path] = { kind: 'directory' }; save(fs); return null;
+          case 'fs_remove': need(path); for (const item of Object.keys(fs)) if (item === path || item.startsWith(path + '/')) delete fs[item]; save(fs); return null;
+          case 'update_status': return { installed: null };
+        }
+        fail('NotSupportedError', command);
+      }
+    };
+  });
+});
+
+test.afterEach(async ({ page }) => {
+  expect((page as Page & { errors?: string[] }).errors).toEqual([]);
+});
+
+let nextId = 1;
+/** Call a tool as the native gateway does, and wait for the page's answer. */
+async function agent(page: Page, profile: string, tool: string, args: Record<string, unknown> = {}) {
+  const id = nextId++;
+  await page.evaluate((detail) => document.dispatchEvent(new CustomEvent('notework-agent-request', { detail })), { id, profile, tool, arguments: args });
+  await expect.poll(() => page.evaluate((id) => !!(window as unknown as { agentReplies: Record<number, unknown> }).agentReplies[id], id), { timeout: 15_000 }).toBe(true);
+  const reply = await page.evaluate((id) => (window as unknown as { agentReplies: Record<number, { text: string; isError: boolean }> }).agentReplies[id], id);
+  return { ...reply, json: reply.isError ? undefined : JSON.parse(reply.text) };
+}
+
+async function openAgents(page: Page) {
+  await page.goto('/');
+  await expect(button(page, 'app settings')).toBeEnabled();
+  await button(page, 'app settings').click();
+  await button(page, 'agents').click();
+}
+
+async function createProfile(page: Page, name: string) {
+  await page.getByLabel('new profile name').fill(name);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name })).toBeVisible();
+  return page.evaluate(() => JSON.parse(localStorage.getItem('notework:agents')!).profiles.at(-1).id as string);
+}
+
+async function choose(page: Page, menu: string, value: string) {
+  await page.locator(`[data-choice=${JSON.stringify(menu)}] .subkeyframe-trigger`).click();
+  await page.locator(`[data-choice-option=${JSON.stringify(value)}]`).click();
+  await expect(page.locator(`[data-choice=${JSON.stringify(menu)}]`)).toHaveAttribute('data-value', value);
+}
+
+test('agents work only within their profile’s actions and resources, asking when set to ask', async ({ page }) => {
+  await openAgents(page);
+  await expect(button(page, 'agent gateway: off')).toBeVisible();
+  await button(page, 'agent gateway: off').click();
+  await expect(page.getByRole('status').filter({ hasText: 'listening at http://127.0.0.1:47821/mcp' })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { gatewayConfig: unknown }).gatewayConfig)).toMatchObject({ enabled: true, port: 47821, profiles: [] });
+
+  const profile = await createProfile(page, 'claude code');
+  // The token is shown once, with the command to connect; only its hash is saved or sent.
+  const command = page.getByLabel('connection command');
+  await expect(command).toContainText('claude mcp add --transport http notework http://127.0.0.1:47821/mcp --header "Authorization: Bearer nw_');
+  const token = (await command.innerText()).match(/Bearer (nw_[\w-]+)/)![1];
+  const stored = await page.evaluate(() => localStorage.getItem('notework:agents')!);
+  expect(stored).not.toContain(token);
+  const config = await page.evaluate(() => (window as unknown as { gatewayConfig: { profiles: { id: string; tokenHash: string }[] } }).gatewayConfig);
+  expect(config.profiles).toEqual([{ id: profile, tokenHash: expect.stringMatching(/^[0-9a-f]{64}$/), paused: false }]);
+
+  // A new profile can do nothing.
+  expect((await agent(page, profile, 'create', { name: 'plan.md', content: 'hello' })).text).toContain('may not create files and folders');
+  expect((await agent(page, profile, 'list')).text).toContain('may not read files and folders');
+
+  await choose(page, 'read files and folders', 'allow');
+  await choose(page, 'create files and folders', 'allow');
+  await choose(page, 'edit file contents', 'ask');
+  expect((await agent(page, profile, 'list')).json).toMatchObject({ items: [] });
+  expect((await agent(page, profile, 'create', { name: 'plan.md', content: 'hello' })).text).toContain('no write access to home');
+  await button(page, 'create and link at home: off').click();
+  await expect(button(page, 'create and link at home: allowed')).toBeVisible();
+
+  const created = await agent(page, profile, 'create', { name: 'plan.md', content: 'hello\nworld' });
+  expect(created.isError).toBe(false);
+  const uri = created.json.created.uri as string;
+  expect(uri).toMatch(/^native:\/\/notework\/documents\/[0-9a-f-]{36}\/plan\.md$/);
+  // What it created at home stays usable by it, and shows as shared.
+  await expect(buttonStarting(page, 'plan.md: read+write')).toBeVisible();
+  expect((await agent(page, profile, 'list')).json.items).toEqual([expect.objectContaining({ name: 'plan.md', kind: 'file', access: 'read+write', uri })]);
+  expect((await agent(page, profile, 'read', { uri })).json).toMatchObject({ text: 'hello\nworld', total_characters: 11 });
+
+  // Editing asks first. Declining leaves the file as it was.
+  let pending = agent(page, profile, 'edit', { uri, old_text: 'world', new_text: 'agents' });
+  const approval = page.getByRole('dialog', { name: 'allow claude code to edit file contents?' });
+  await expect(approval).toBeVisible();
+  await expect(approval).toContainText('edit plan.md (1 replacement)');
+  await approval.getByRole('button', { name: 'deny' }).click();
+  expect((await pending).text).toContain('declined');
+  expect((await agent(page, profile, 'read', { uri })).json.text).toBe('hello\nworld');
+  pending = agent(page, profile, 'edit', { uri, old_text: 'world', new_text: 'agents' });
+  await approval.getByRole('button', { name: 'allow' }).click();
+  expect((await pending).isError).toBe(false);
+  expect((await agent(page, profile, 'read', { uri })).json.text).toBe('hello\nagents');
+
+  // Edits must name text that occurs once; never-allowed actions are refused.
+  expect((await agent(page, profile, 'edit', { uri, old_text: 'missing', new_text: 'x' })).text).toContain('was not found');
+  expect((await agent(page, profile, 'delete', { uri })).text).toContain('may not delete');
+  expect((await agent(page, profile, 'read', { uri: 'native://notework/documents/elsewhere/secret.md' })).text).toContain('no resource has the URI');
+
+  // Searching finds only what the profile may read.
+  await choose(page, 'search', 'allow');
+  expect((await agent(page, profile, 'search', { query: 'agents', in: 'contents' })).json.results)
+    .toEqual([expect.objectContaining({ name: 'plan.md', matches: [{ line: 2, text: 'agents' }] })]);
+  expect((await agent(page, profile, 'search', { query: 'plan' })).json.results).toEqual([expect.objectContaining({ name: 'plan.md' })]);
+
+  // A paused profile is refused, and its activity is listed.
+  await button(page, 'profile: active').click();
+  expect((await agent(page, profile, 'list')).text).toContain('paused');
+  await expect(page.locator('.agent-log li').first()).toContainText('list · home · refused');
+  await expect(page.locator('.agent-log')).toContainText('edit · ' + uri + ' · declined');
+});
+
+test('resource access is inherited, can be set differently inside a folder, and follows renames', async ({ page }) => {
+  await openAgents(page);
+  const profile = await createProfile(page, 'research');
+  for (const action of ['read files and folders', 'create files and folders', 'rename']) await choose(page, action, 'allow');
+  await button(page, 'create and link at home: off').click();
+
+  const folder = (await agent(page, profile, 'create', { name: 'notes', kind: 'folder' })).json.created.uri as string;
+  const a = (await agent(page, profile, 'create', { parent: folder, name: 'a.md', content: 'alpha' })).json.created.uri as string;
+  await agent(page, profile, 'create', { parent: folder, name: 'b.md', content: 'beta' });
+
+  const resources = page.getByRole('navigation', { name: 'resource access' });
+  await expect(buttonStarting(resources, 'notes/: read+write')).toBeVisible();
+  await expect(resources.locator('[data-access="write"]').first()).toHaveClass(/selected/);
+  await button(resources, 'open notes/').click();
+  await expect(page.locator('.path').filter({ hasText: /notes$/ })).toBeVisible();
+  await expect(resources.getByText('read+write · inherited from notes/').first()).toBeVisible();
+
+  // Inside the folder, a.md cycles from inheriting to off.
+  await buttonStarting(resources, 'a.md: read+write').click();
+  await expect(buttonStarting(resources, 'a.md: off')).toBeVisible();
+  await expect(resources.locator('[data-access="off"]')).not.toHaveClass(/selected/);
+  expect((await agent(page, profile, 'read', { uri: a })).text).toContain('no read access');
+  const listed = (await agent(page, profile, 'list', { uri: folder })).json;
+  expect(listed.items.map((item: { name: string }) => item.name)).toEqual(['b.md']);
+  expect(listed.note).toBe('1 more item is not shared with this profile.');
+
+  // The folder shows that something inside is set differently.
+  await button(resources, '..').click();
+  await expect(resources.getByText('read+write · set here · mixed inside')).toBeVisible();
+  await expect(resources.locator('.agent-resource.mixed')).toHaveCount(1);
+
+  // Renaming the folder keeps its access and what is set inside it.
+  const renamed = await agent(page, profile, 'rename', { uri: folder, name: 'research notes' });
+  expect(renamed.isError).toBe(false);
+  await expect(buttonStarting(resources, 'research notes/: read+write')).toBeVisible();
+  const files = (await agent(page, profile, 'list', { uri: renamed.json.renamed.uri })).json.items;
+  expect(files.map((item: { name: string }) => item.name)).toEqual(['b.md']);
+});
+
+test('the PWA explains that the gateway runs in the desktop app', async ({ page }) => {
+  await page.addInitScript(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
+  await openAgents(page);
+  await expect(page.getByText('the agent gateway runs in the Notework desktop app.', { exact: false })).toBeVisible();
+  await expect(button(page, 'agent gateway: off')).toBeDisabled();
+});

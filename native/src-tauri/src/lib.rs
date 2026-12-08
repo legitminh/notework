@@ -6,7 +6,9 @@
 //! contents only below folders the person chose and in native storage, the app's
 //! own documents folder. Files dropped onto the window from the system file manager
 //! are reported to the page, which copies them into the folder they were dropped on.
-//! On macOS, `updater` keeps the app on the latest build of `main`.
+//! On macOS, `updater` keeps the app on the latest build of `main`. `agents` is the
+//! local MCP gateway agents use, off until the person turns it on in app settings.
+mod agents;
 mod fonts;
 mod fs;
 mod github;
@@ -379,6 +381,7 @@ pub fn run() {
         .manage(VimAtextual::default())
         .manage(updater::Updates::default())
         .manage(fs::Dropped::default())
+        .manage(agents::Gateway::default())
         .invoke_handler(tauri::generate_handler![
             vim_atextual,
             new_window,
@@ -404,6 +407,10 @@ pub fn run() {
             fonts::system_fonts,
             updater::update_status,
             updater::update_restart,
+            agents::agent_gateway_configure,
+            agents::agent_gateway_status,
+            agents::agent_gateway_ready,
+            agents::agent_gateway_reply,
         ])
         .on_menu_event(|app, event| {
             if event.id() == NEW_WINDOW {
@@ -414,10 +421,15 @@ pub fn run() {
             if let tauri::WindowEvent::Destroyed = event {
                 let state = window.state::<VimAtextual>();
                 state.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(window.label());
+                window.state::<agents::Gateway>().forget_window(window.label());
             }
         })
         .setup(|app| {
             app.manage(fs::Grants::load(app.handle()));
+            let handle = app.handle().clone();
+            app.state::<agents::Gateway>().set_dispatch(move |label, script| {
+                handle.get_webview_window(label).is_some_and(|window| window.eval(script).is_ok())
+            });
             updater::start(app.handle());
             #[cfg(target_os = "macos")]
             keep_macos_editor_keys(app.handle().clone(), app.state::<VimAtextual>().0.clone());

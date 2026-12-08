@@ -39,7 +39,7 @@
   import { relocateResource } from '../lib/relocate-resource';
   import LocalPicker from '../lib/components/LocalPicker.svelte';
   import NativeFolderBrowser from '../lib/components/NativeFolderBrowser.svelte';
-  import { isNativeApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, type NativeEntry } from '../lib/native-fs';
+  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, type NativeEntry } from '../lib/native-fs';
   import { importDropped } from '../lib/import-files';
   import { Workspace, ROOT, nodeId, parentId, storageLabel, appOwned, type StateNode, type Storage } from '../lib/workspace';
   import { GitHubDirectory, GitHubRepository, type GitHubConflict, type ResolveGitHubConflict } from '../lib/github/repository';
@@ -53,6 +53,9 @@
   import { HiddenResource } from '../lib/text-resource';
   import { supportsFilesystem, explainError, isMissing, type LocalSelection, type LocalFile } from '../lib/filesystem';
   import { FontLibrary, FONT_FILE_TYPES } from '../lib/fonts.svelte';
+  import AgentSettings from '../lib/components/AgentSettings.svelte';
+  import { startAgentGateway, type AgentApproval } from '../lib/agent-gateway';
+  import { forgetAgentAccess } from '../lib/agent-settings';
 
   let workspace = $state.raw(new Workspace());
   let current = $state.raw<StateNode | null>(null);
@@ -201,7 +204,7 @@
     current?.choose(value);
   }
   let panelElement = $state<HTMLDivElement>();
-  type SettingsSection = 'sources' | 'appearance' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export';
+  type SettingsSection = 'sources' | 'appearance' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export' | 'agents';
   const settingsSections: { id: SettingsSection; label: string; description: string }[] = [
     { id: 'sources', label: 'link resource', description: 'link a folder or file from this computer or a GitHub repository, choose what home shows, and manage linked resources.' },
     { id: 'appearance', label: 'appearance', description: 'color theme, type size, and fonts.' },
@@ -210,6 +213,7 @@
     { id: 'image-editor', label: 'image editor', description: 'drawing input.' },
     { id: 'saving', label: 'saving and sync', description: 'autosave timing and GitHub update checks.' },
     { id: 'export', label: 'export', description: 'PDF export margins.' },
+    { id: 'agents', label: 'agents', description: 'let agents such as Claude Code read and change your resources through a local MCP gateway, with what each may do and use set per profile.' },
   ];
   // App settings replace the home view as an in-page screen (no URL of its own), so
   // the page's native scroll stays the only scroll area.
@@ -770,6 +774,7 @@
         try {
           await deleteResource(workspace, node);
           workspace.forget(node.id);
+          forgetAgentAccess(node.id);
           deleted++;
         } catch (error) { failure = error; break; }
       }
@@ -1037,6 +1042,47 @@
 
   onMount(() => isNativeApp() ? onNativeDrop((drop) => { void handleNativeDrop(drop); }) : undefined);
 
+  /** Agent actions set to ask, waiting for the person, oldest first. */
+  let approvals = $state.raw<{ request: AgentApproval; answer: (allowed: boolean) => void }[]>([]);
+  let approvalDialog: HTMLDialogElement;
+  const APPROVAL_SECONDS = 120;
+  function askAgentApproval(request: AgentApproval) {
+    return new Promise<boolean>((resolve) => {
+      const entry = { request, answer: (allowed: boolean) => {
+        clearTimeout(timer);
+        approvals = approvals.filter((item) => item !== entry);
+        resolve(allowed);
+      } };
+      const timer = setTimeout(() => entry.answer(false), APPROVAL_SECONDS * 1000);
+      approvals = [...approvals, entry];
+      void focusApp().catch(() => {});
+    });
+  }
+  $effect(() => {
+    if (approvals.length && !approvalDialog.open) approvalDialog.showModal();
+    else if (!approvals.length && approvalDialog.open) approvalDialog.close();
+  });
+  let workspaceLoaded!: () => void;
+  const workspaceReady = new Promise<void>((resolve) => { workspaceLoaded = resolve; });
+  $effect(() => { if (!loading) workspaceLoaded(); });
+  onMount(() => startAgentGateway({
+    ready: workspaceReady,
+    workspace: () => workspace,
+    ask: askAgentApproval,
+    editing: () => editing && current ? current.id : undefined,
+    async changed(remap) {
+      // Follow the resource on screen when an agent renames or moves it.
+      const next = remap && current ? remap(current.id) : undefined;
+      if (current && next && next !== current.id) {
+        try {
+          current = await workspace.node(next);
+          await goto(location.pathname, { state: { notework: current.id }, shallow: true, replace: true, reset: false });
+        } catch { /* Refreshing below handles a resource that is gone. */ }
+      }
+      await persist();
+    }
+  }));
+
   async function reconnect(sourceId: string) {
     const grant = workspace.data.sources.find((item) => item.id === sourceId);
     if (!grant || busy) return;
@@ -1073,6 +1119,7 @@
     try {
       await deleteResource(workspace, node);
       workspace.forget(node.id);
+      forgetAgentAccess(node.id);
       if (relocateTargets.length) relocateTargets = await liveSelection(relocateTargets);
       if (selection) selection = await liveSelection(selection);
       if (linkOrigin) {
@@ -1096,6 +1143,8 @@
   async function remove(from: string, to: string) {
     const sources = [...workspace.data.sources];
     workspace.unlink(from, to);
+    // An item removed from home is no longer shared with agents, even if it is reconnected later.
+    if (from === ROOT) forgetAgentAccess(to);
     const removed = sources.filter((source) => !workspace.data.sources.includes(source));
     const repositories = removed.flatMap((source) => source.handle instanceof GitHubDirectory ? [source.handle.repository] : []);
     const disconnecting = repositories.map((repository) => repository.disconnect());
@@ -1472,6 +1521,19 @@
       <Control onclick={allowDrop} disabled={busy || loading}>allow and copy</Control>
     </div>
   </dialog>
+  <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={approvalDialog} aria-labelledby="agent-approval-heading"
+    oncancel={(event) => { event.preventDefault(); approvals[0]?.answer(false); }}>
+    {#if approvals[0]}
+      {@const { request } = approvals[0]}
+      <h2 id="agent-approval-heading">allow {request.profile} to {request.action}?</h2>
+      <p class="muted">{request.summary}</p>
+      <p class="muted">an agent asked through the agent gateway. unanswered requests are denied after {APPROVAL_SECONDS} seconds.{approvals.length > 1 ? ` ${approvals.length - 1} more waiting.` : ''}</p>
+      <div class="editor-controls">
+        <Control onclick={() => approvals[0]?.answer(false)}>deny</Control>
+        <Control onclick={() => approvals[0]?.answer(true)}>allow</Control>
+      </div>
+    {/if}
+  </dialog>
   {#if dropHover !== undefined}<aside class="drop-hint" aria-live="polite">drop to copy into {dropLabel(dropHover)}</aside>{/if}
   <AppKeyboard enabled={virtualKeyboard} choice={keyboardChoice} />
   <!-- Sync stays silent while editing; nav mode shows progress because the app may be closed from there. -->
@@ -1628,6 +1690,8 @@
           <input type="number" min="1" step="any" value={githubPollSeconds} oninput={(event) => updateGitHubInterval(event.currentTarget)} />
         </label>
         <p class="muted">default: 4 seconds. checks pause while offline or the app is hidden. unchanged repositories use conditional requests; rate limits pause checks automatically. open drafts are preserved.</p>
+      {:else if settingsSection === 'agents'}
+        <AgentSettings {workspace} {graphRevision} />
       {:else if settingsSection === 'export'}
         <p class="muted" id="pdf-margin-units">each side defaults to 1 min-box. set 0 for no margin; fractions are allowed.</p>
         {#each pdfMarginSides as side}

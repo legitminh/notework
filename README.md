@@ -127,6 +127,17 @@ OPFS supports streamed text/binary storage. The UI exposes decodable text, Notew
 
 Notework also builds as a native app for macOS, Windows, Linux and iOS with [Tauri v2](https://v2.tauri.app). The app lives in [`native/`](native/README.md) as a separate pnpm workspace and Rust crate that wraps the same `pnpm build` output, so the web app, PWA, and GitHub Pages deploy are unchanged. See [native/README.md](native/README.md) for build commands, platform differences, and signing.
 
+## Agent gateway
+
+The desktop app can let agents such as Claude Code use your resources through a local [MCP](https://modelcontextprotocol.io) server. Turn it on in app settings → agents; it listens only on `http://127.0.0.1:47821/mcp` (port configurable) and answers only while Notework is open.
+
+Each agent gets a profile with its own bearer token. The token is shown once with a ready-to-paste `claude mcp add --transport http …` command; only its SHA-256 hash is stored. A profile sets:
+
+- **actions** — read, search, create, edit contents, rename, move, manage links and delete — each as allow, ask (Notework shows an approve/deny prompt; unanswered requests are denied after 120 seconds) or never. New profiles start with every action set to never.
+- **resource access** — off, read or read+write per resource, browsed like home. Children inherit their nearest folder's setting unless set differently inside it; a folder whose contents differ is marked "mixed inside". Items at home start off. Access follows a resource, not the path to it: a directed link from a shared folder does not share its target.
+
+Tools: `list`, `read`, `search` (names or contents), `create`, `write`, `edit`, `rename`, `move`, `link`, `unlink`, `delete`. Resources are named by their Notework URI. Calls run through the same workspace code as the app, so removed root items, `.git` metadata and non-text files stay out of reach, and files open in an editor are left alone. Recent calls are listed per profile. The Rust shell (`native/src-tauri/src/agents.rs`) is only the transport; permissions are checked in the page (`src/lib/agent-gateway.ts`).
+
 ## Keyflow dependency
 
 Components and CSS are imported from `@legitminh/keyflow`, installed directly from GitHub at a pinned commit. No library source is copied here. When working on the integration or keyboard UI, check for a newer upstream version and update if available after reviewing its changes. The update command also replaces the exact Keyflow tarball URL in `pnpm-workspace.yaml`'s `allowBuilds` entry so its build script can run on a clean install.

@@ -8,6 +8,7 @@ import { isNativeApp } from './native-fs';
 import { GitHubDirectory, GitHubFile, withGitHubRepositories, type GitHubRepository } from './github/repository';
 import { GitHubWriteUncertain } from './github/api';
 import { cleanFilename, invalidFilenameMessage } from './filenames';
+import { remapAgentAccess } from './agent-settings';
 
 const native = (handle: LocalHandle) => handle as unknown as FileSystemHandle;
 const startsWith = (path: string[], prefix: string[]) => prefix.every((part, i) => path[i] === part);
@@ -260,6 +261,8 @@ async function transferResourceInternal(workspace: Workspace, source: StateNode,
       if (source.kind === 'file' && !published) throw error;
       warning = `${relocating ? 'relocated' : 'renamed'} successfully, but the original could not be removed. both copies were kept; remove the old copy after checking the new one.`; }
     committed = true;
+    // Agent access set on the resource goes with it.
+    remapAgentAccess(remap);
     workspace.revision++;
     return { node: await workspace.node(remap(source.id)), warning, remap };
   } catch (error) {

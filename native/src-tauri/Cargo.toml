@@ -23,6 +23,8 @@ percent-encoding = "2"
 sha2 = "0.10"
 # GitHub device-flow login requests (rustls, no system OpenSSL).
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+# Agent gateway: a small HTTP server for the local MCP endpoint (127.0.0.1 only).
+tiny_http = "0.12"
 
 [profile.release]
 codegen-units = 1
