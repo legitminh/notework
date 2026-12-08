@@ -48,6 +48,7 @@
   import { clearRepository } from '../lib/github/storage';
   import { finishRedirectLogin } from '../lib/github/app';
   import { loadWorkspace, saveWorkspace } from '../lib/persistence';
+  import { addIntroduction, introductionAdded, INTRODUCTION } from '../lib/introduction';
   import { supportsBrowserDocuments, storageInfo, storageError } from '../lib/browser-documents';
   import { canDeleteResource, deleteResource } from '../lib/delete-resource';
   import { HiddenResource } from '../lib/text-resource';
@@ -354,6 +355,11 @@
         ?? synced.find((result) => result.status === 'rejected');
       if (failed?.status === 'rejected') githubError = failed.reason;
       await workspace.pruneMissing();
+      // Every app starts with the introduction at home, once; app settings can restore it.
+      if (appStorage && !introductionAdded()) {
+        try { await addIntroduction(workspace); await saveWorkspace(workspace.data); }
+        catch { /* Home stays as it is; the introduction can be restored from app settings. */ }
+      }
       await Promise.all(workspace.data.sources.map(async (source) => {
         permissions[source.id] = source.storage !== 'local' ? 'granted' : await source.handle.queryPermission({ mode: 'read' }).catch(() => 'prompt' as const);
       }));
@@ -913,6 +919,19 @@
       await persist();
       picking = false;
     } finally { busy = false; }
+  }
+
+  async function restoreIntroduction() {
+    if (busy || loading) return;
+    busy = true; message = '';
+    try {
+      const node = await addIntroduction(workspace);
+      permissions[node.sourceId] = 'granted';
+      await persist();
+      message = `${INTRODUCTION} was added to home.`;
+    } catch (error) { message = explainError(error); }
+    finally { busy = false; }
+    void updateStorage();
   }
 
   async function unavailableCurrent(id: string, reason: 'missing' | 'unreadable') {
@@ -1726,6 +1745,11 @@
               {/if}
             {/each}
           </div>
+        {/if}
+        {#if appStorage}
+          <h2>introduction</h2>
+          <p class="muted">{INTRODUCTION} explains navigation, file types, and connecting agents. restore it at home if you deleted it.</p>
+          <Action label="restore introduction" onSelect={() => { void restoreIntroduction(); }} disabled={busy || loading} />
         {/if}
       {:else if settingsSection === 'appearance'}
         <ChoiceMenu label="color theme" value={themeChoice} choices={themeChoices.map((id) => ({ id, label: id }))}

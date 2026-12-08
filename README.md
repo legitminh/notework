@@ -11,7 +11,7 @@ pnpm install
 pnpm dev
 ```
 
-New browser documents work in browsers with OPFS support. Connecting existing machine files requires Chrome/Edge's File System Access API. A fresh workspace has no sample files.
+New browser documents work in browsers with OPFS support. Connecting existing machine files requires Chrome/Edge's File System Access API. Every app starts with one folder at home, `notework.introduction`: `notework.work.with.agent` explains connecting Claude Code, Codex and other MCP clients, and `notework.tutorial/` holds `notework.tutorial.navigation` (linking on to `notework.tutorial.filetypes`). It is added once, in native storage; delete it like any folder, and add a fresh copy from **App settings → link resource → restore introduction**.
 
 ## Navigation and selection
 
@@ -42,6 +42,8 @@ Readable files use the plain-text CodeMirror editor unless they are Notework dra
 - Text and SVG files autosave after changes, at most once per the interval configured in **App settings → Autosave** (4 seconds by default). Exit finishes saving to local storage before returning to navigation. GitHub publishing continues in the background. A machine file only prompts for write permission from an explicit exit or save shortcut; if saving fails, the editor stays open with the edits available for retry or export. Ctrl+S and Vim `:w` remain available as immediate saves.
 
 The editor virtualizes its viewport and streams text reads/writes instead of rendering a collection or converting an entire collection into one string. There is no former 2 MB preview truncation. A multi-megabyte/60,000-line document is covered by browser tests. A single open document still uses editor memory, so capacity is not unlimited.
+
+Markdown files (`.md`, `.markdown`; **create markdown file** makes one) show ATX headings, bold, italic, strikethrough, inline and fenced code, quotes, list markers, rules and links formatted in the editor and preview. Syntax stays visible, dimmed, on lines with the cursor, and the saved text is unchanged. A link to a relative path opens that resource like a `[[wiki link]]`; web links open in the browser.
 
 On its own line, `\prettify` (also `\pretty`) formats the text below it as an outline until `\unpretty`. A line becomes a bold heading when the next line is more indented. Parent text uses Keyflow’s color distributor at `(256, 32, depth)`: the highest parents start at red, and each child level uses the next hue. Text lightness is 25% in light mode and 75% in dark mode, with no background highlight. Non-parent outline text is black. Pretty follows the standard HTML heading scale, using the regular editor font size as its unit. A parent node with no parent is h1, its child parents are h2, and so on, based on actual ancestors rather than the number of indentation spaces. Embedded pages continue the surrounding hierarchy. The h1–h6 font sizes are 2, 1.5, 1.17, 1, 0.83, and 0.67 units. Space above and below each heading is respectively 0.67, 0.83, 1, 1.33, 1.67, and 2.33 times that heading’s size. Deeper headings keep the h6 style. The editor implements this spacing as block padding so CodeMirror measures it correctly.
 

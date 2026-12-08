@@ -19,6 +19,7 @@
   import { svgPages } from '../svg-pages';
   import { wikiDisplay } from '../wiki-display';
   import { symbolDisplay } from '../symbol-display';
+  import { isMarkdownName, markdownDisplay } from '../markdown-display';
   import { prettyDisplay, type PrettyContext } from '../pretty-display';
   import { wikiCatalog } from '../wiki';
   import { pageReferences } from '../page-references';
@@ -126,6 +127,7 @@
               EditorView.contentAttributes.of({ role: 'document', 'aria-label': `preview of ${node.name}`, tabindex: '-1' }),
               indentUnit.of('  '), EditorState.tabSize.of(2),
               prettyDisplay(prettyFontSize, prettyMargin, inheritedPretty),
+              isMarkdownName(node.name) ? markdownDisplay(true) : [],
               pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, readOnly: true, catalog, ancestors: ancestors ?? [node.id], context, onOpen: (id, location) => onOpenReference?.(id, location) }),
               wikiDisplay(() => {}, true), symbolDisplay(), pages.field,
               showLineNumbers ? lineNumbers() : [], wrapLines ? EditorView.lineWrapping : [],

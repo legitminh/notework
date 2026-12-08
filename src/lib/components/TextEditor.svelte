@@ -68,6 +68,7 @@
   import { containingFolder, findWikiTarget, prepareWikiSave, requireWrite, validFilename, wikiCatalog, wikiScore, wikiToken, wikiTokens, WritePermissionRequired } from '../wiki';
   import { commandCompletion, opensCommandArguments } from '../command-completion';
   import { pageReferences } from '../page-references';
+  import { isMarkdownName, markdownDisplay } from '../markdown-display';
   import { prettyDisplay } from '../pretty-display';
   import { symbolDisplay } from '../symbol-display';
   import Menu from './Menu.svelte';
@@ -774,6 +775,7 @@
             vimMode ? vim() : [],
             vimMode && vimNavigatePhysical ? vimPhysicalNavigation() : [],
             indentFolding, wikiDisplay(leaveEditor), symbolDisplay(), pageWidgets.field, prettyDisplay(prettyFontSize, prettyMargin),
+            isMarkdownName(node.name) ? markdownDisplay() : [],
             pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, catalog, ancestors: [node.id], context: pageContext,
               onOpen: (id, location) => { void followPage(id, location); } }), textLock.of([]),
             wrapLines ? EditorView.lineWrapping : [],

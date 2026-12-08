@@ -23,6 +23,7 @@ export const assetTypes: readonly AssetType[] = [
     initialFileContent: () => newVisualDocumentText(canvasSize()) },
   { id: 'folder', label: 'folder', kind: 'directory' },
   { id: 'text', label: 'text file', kind: 'file', initialContent: () => '' },
+  { id: 'markdown', label: 'markdown file', kind: 'file', extension: '.md', initialContent: () => '' },
   { id: 'svg', label: 'svg file', kind: 'file', extension: '.svg', initialContent: () => serializeDrawing([]) }
   // Raster images are created as visual documents; existing PNG/JPEG/HEIC/ORA files still open and edit.
 ];

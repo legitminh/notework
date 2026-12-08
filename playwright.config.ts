@@ -9,7 +9,9 @@ export default defineConfig({
   use: {
     baseURL,
     launchOptions: process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {},
-    trace: 'retain-on-failure'
+    trace: 'retain-on-failure',
+    // Start without the introduction folder, so each test sees an empty home; its own tests opt in.
+    storageState: { cookies: [], origins: [{ origin: baseURL, localStorage: [{ name: 'notework:introduction', value: 'added' }] }] }
   },
   webServer: {
     command: production ? 'pnpm preview --host 127.0.0.1 --port 4173' : 'pnpm dev --host 127.0.0.1',
