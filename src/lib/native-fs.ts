@@ -194,3 +194,17 @@ export function onNativeDrop(listener: (drop: NativeDrop) => void) {
 export const listDropped = (path: string) => call<NativeEntry[]>('drop_list', { path });
 /** The contents of a dropped file. Only what the person last dropped can be read. */
 export const readDropped = (path: string) => call<ArrayBuffer>('drop_read', { path });
+
+/** A path given as `notework [path]`. `alias` is the path as typed, made absolute. */
+export interface NativeOpen { path: string; alias: string; kind: 'file' | 'directory'; error: string | null }
+/** Paths from the command line waiting to open. Each is returned once. */
+export const takeNativeOpens = () => isNativeApp() ? call<NativeOpen[]>('cli_take') : Promise.resolve([]);
+/** Allow a command-line path: kept (added to home) or for this session only. */
+export const allowNativeOpen = (path: string, keep: boolean) => call<void>('cli_allow', { path, keep });
+/** End a session-only grant from `allowNativeOpen`. */
+export const releaseNativeOpen = (path: string) => call<void>('cli_release', { path });
+/** The app sends this when command-line paths are waiting. */
+export function onNativeOpen(listener: () => void) {
+  document.addEventListener('notework-native-open', listener);
+  return () => document.removeEventListener('notework-native-open', listener);
+}

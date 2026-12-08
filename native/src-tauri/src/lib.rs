@@ -8,7 +8,9 @@
 //! are reported to the page, which copies them into the folder they were dropped on.
 //! On macOS, `updater` keeps the app on the latest build of `main`. `agents` is the
 //! local MCP gateway agents use, off until the person turns it on in app settings.
+//! `cli` opens paths given as `notework [path]`.
 mod agents;
+mod cli;
 mod fonts;
 mod fs;
 mod github;
@@ -133,7 +135,7 @@ async fn new_window<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     open_and_focus(&app)
 }
 
-fn open_and_focus<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+pub(crate) fn open_and_focus<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     open_window(app).map(|window| { let _ = window.set_focus(); }).map_err(|error| error.to_string())
 }
 
@@ -375,6 +377,14 @@ mod webkitgtk {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    // Must be the first plugin: a second launch hands its arguments over and exits.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+        cli::accept_args(app, &args, std::path::Path::new(&cwd));
+        if args.len() <= 1 {
+            let _ = open_and_focus(app);
+        }
+    }));
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
     builder
@@ -382,6 +392,7 @@ pub fn run() {
         .manage(updater::Updates::default())
         .manage(fs::Dropped::default())
         .manage(agents::Gateway::default())
+        .manage(cli::Requests::default())
         .invoke_handler(tauri::generate_handler![
             vim_atextual,
             new_window,
@@ -411,6 +422,9 @@ pub fn run() {
             agents::agent_gateway_status,
             agents::agent_gateway_ready,
             agents::agent_gateway_reply,
+            cli::cli_take,
+            cli::cli_allow,
+            cli::cli_release,
         ])
         .on_menu_event(|app, event| {
             if event.id() == NEW_WINDOW {
@@ -434,8 +448,18 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             keep_macos_editor_keys(app.handle().clone(), app.state::<VimAtextual>().0.clone());
             open_window(app.handle())?;
+            #[cfg(desktop)]
+            if let Ok(cwd) = std::env::current_dir() {
+                cli::accept_args(app.handle(), &std::env::args().collect::<Vec<_>>(), &cwd);
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Notework");
+        .build(tauri::generate_context!())
+        .expect("error while building Notework")
+        .run(|_app, _event| {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                cli::accept_urls(_app, urls);
+            }
+        });
 }

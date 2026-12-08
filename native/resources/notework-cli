@@ -1,0 +1,7 @@
+#!/bin/sh
+# notework [path ...]: open files or folders in Notework (macOS).
+# Link it onto your PATH, for example:
+#   ln -s /Applications/Notework.app/Contents/Resources/notework /usr/local/bin/notework
+# The running app takes the paths; Notework starts first if it is not running.
+if [ "$#" -eq 0 ]; then exec open -b io.github.legitminh.notework; fi
+exec open -b io.github.legitminh.notework "$@"

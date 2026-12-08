@@ -30,6 +30,9 @@ export interface Source {
   legacyDrawingScope?: string;
   /** Legacy virtual parenting is migrated to an ordinary directed link. */
   parent?: string;
+  /** Opened from the command line to edit without adding it to home: never saved, never pruned
+   * while open, and outside the root graph, so search, links and agents do not reach it. */
+  temporary?: boolean;
 }
 export interface WorkspaceData {
   sources: Source[];
@@ -209,6 +212,7 @@ export class Workspace {
       }
     }
     for (const source of [...this.data.sources]) {
+      if (source.temporary) continue;
       if (![...reachable].some((id) => (JSON.parse(id) as string[])[0] === source.id)) this.forget(nodeId(source.id));
     }
   }
@@ -508,21 +512,49 @@ export class Workspace {
     onProgress(results, progress);
   }
 
-  async connect(handle: LocalHandle, from: string | null = ROOT,
-    location?: AppLocation, physicalParent?: LocalDirectory): Promise<StateNode> {
-    let node: StateNode | undefined;
+  /** The resource for a handle inside a connected source, without connecting anything. */
+  async find(handle: LocalHandle, physicalParent?: LocalDirectory): Promise<StateNode | undefined> {
     // Canonicalize picker selections inside existing grants to prevent duplicate states/cycles.
-    for (const source of this.data.sources) {
+    // Saved sources come first, so a session-only source never stands in for one in home.
+    const sources = [...this.data.sources].sort((a, b) => Number(!!a.temporary) - Number(!!b.temporary));
+    for (const source of sources) {
       try {
         if (await source.handle.isSameEntry(handle)) {
           if (physicalParent && !appOwned(source.storage)) source.physicalParent = physicalParent;
-          node = this.remember(source.id, [], handle); break;
+          return this.remember(source.id, [], handle);
         }
         if (source.handle.kind === 'directory') {
           const path = await source.handle.resolve(handle);
-          if (path !== null) { node = this.remember(source.id, path, handle); break; }
+          if (path !== null) return this.remember(source.id, path, handle);
         }
       } catch { /* A revoked old grant must not prevent connecting a new source. */ }
+    }
+  }
+
+  /** Whether a resource came only from a session-only source. */
+  isTemporary(id: string) {
+    if (id === ROOT) return false;
+    const [sourceId] = JSON.parse(id) as string[];
+    return !!this.data.sources.find((source) => source.id === sourceId)?.temporary;
+  }
+
+  /** Open a resource for this session only, outside home; `forget` its source to end access. */
+  async openTemporary(handle: LocalHandle): Promise<StateNode> {
+    const found = await this.find(handle);
+    if (found) return found;
+    const id = crypto.randomUUID();
+    this.data.sources.push({ id, handle, storage: 'local', temporary: true,
+      uri: `notework-local://${id}/${encodeURIComponent(handle.name)}` });
+    return this.remember(id, [], handle);
+  }
+
+  async connect(handle: LocalHandle, from: string | null = ROOT,
+    location?: AppLocation, physicalParent?: LocalDirectory): Promise<StateNode> {
+    let node = await this.find(handle, physicalParent);
+    // Adding a session-only resource to home keeps it.
+    if (node && from === ROOT) {
+      const source = this.data.sources.find((source) => source.id === node!.sourceId);
+      if (source?.temporary) delete source.temporary;
     }
     if (!node) {
       const id = location?.id ?? crypto.randomUUID();

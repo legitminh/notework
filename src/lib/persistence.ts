@@ -19,7 +19,15 @@ type StoredSource = Omit<Source, 'handle'> & { handle?: Source['handle']; kind?:
 type StoredWorkspace = Omit<WorkspaceData, 'sources'> & { sources: StoredSource[] };
 
 // Safari cannot structured-clone OPFS handles. Persist their locations instead.
+// Session-only sources (opened from the command line without adding them) are never saved.
 function storedWorkspace(data: WorkspaceData): StoredWorkspace {
+  const temporary = new Set(data.sources.filter((source) => source.temporary).map((source) => source.id));
+  if (temporary.size) {
+    const kept = (id: string) => !temporary.has((JSON.parse(id) as string[])[0]);
+    const keep = <T>(table: Record<string, T> | undefined) => table && Object.fromEntries(Object.entries(table).filter(([id]) => kept(id)));
+    data = { ...data, sources: data.sources.filter((source) => !source.temporary), formats: keep(data.formats), wiki: keep(data.wiki),
+      links: Object.fromEntries(Object.entries(data.links).filter(([id]) => kept(id)).map(([id, targets]) => [id, targets.filter(kept)])) };
+  }
   return { ...data, sources: data.sources.map(({ handle, ...source }) =>
     source.storage !== 'local' && source.storage !== undefined ? { ...source, kind: handle.kind } : { ...source, handle }) };
 }

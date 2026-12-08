@@ -23,6 +23,9 @@ pub struct Grants {
     /// Native storage: the app-owned documents folder, resolved through symbolic links.
     documents: Option<PathBuf>,
     roots: Mutex<Vec<PathBuf>>,
+    /// Paths opened from the command line to edit without adding them to home. Never
+    /// saved: they last until the person leaves them or the app quits.
+    session: Mutex<Vec<PathBuf>>,
 }
 
 impl Grants {
@@ -37,7 +40,7 @@ impl Grants {
             fs::create_dir_all(&dir).ok()?;
             fs::canonicalize(&dir).ok()
         });
-        Grants { file, documents, roots: Mutex::new(roots) }
+        Grants { file, documents, roots: Mutex::new(roots), session: Mutex::default() }
     }
 
     /// Native storage is always allowed and never needs a saved grant.
@@ -50,9 +53,29 @@ impl Grants {
             return true;
         }
         self.roots.lock().map(|roots| roots.iter().any(|root| path.starts_with(root))).unwrap_or(false)
+            || self.in_session(path)
     }
 
-    fn add(&self, path: PathBuf) -> Result<(), String> {
+    fn in_session(&self, path: &Path) -> bool {
+        self.session.lock().map(|roots| roots.iter().any(|root| path.starts_with(root))).unwrap_or(false)
+    }
+
+    pub(crate) fn allow_session(&self, path: PathBuf) -> Result<(), String> {
+        let mut session = self.session.lock().map_err(|_| "UnknownError: folder access is unavailable.".to_string())?;
+        session.push(path);
+        Ok(())
+    }
+
+    /// Ends one session grant; the same path opened twice keeps the other.
+    pub(crate) fn release_session(&self, path: &Path) {
+        if let Ok(mut session) = self.session.lock() {
+            if let Some(index) = session.iter().position(|root| root == path) {
+                session.remove(index);
+            }
+        }
+    }
+
+    pub(crate) fn add(&self, path: PathBuf) -> Result<(), String> {
         if self.native_storage(&path) {
             return Ok(());
         }
@@ -309,7 +332,12 @@ pub fn fs_documents(grants: State<Grants>) -> Result<String, String> {
 
 #[tauri::command]
 pub fn fs_grant(grants: State<Grants>, path: String) -> Result<(), String> {
-    grants.add(real(&absolute(&path)?)?)
+    let path = real(&absolute(&path)?)?;
+    // Saving a file opened to edit only asks again; it must not outlive the session.
+    if grants.in_session(&path) {
+        return Ok(());
+    }
+    grants.add(path)
 }
 
 #[tauri::command]

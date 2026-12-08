@@ -110,7 +110,7 @@ class Call {
       const prefix = JSON.parse(removed) as string[];
       return prefix.every((part, index) => parts[index] === part);
     });
-    if (excluded || parts.includes('.git')) throw new Refusal('this resource is not available to agents.');
+    if (excluded || parts.includes('.git') || this.workspace.isTemporary(id)) throw new Refusal('this resource is not available to agents.');
     return id;
   }
 

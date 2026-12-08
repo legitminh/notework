@@ -43,7 +43,10 @@ test.beforeEach(async ({ page }) => {
     const name = (path: string) => path.split('/').at(-1)!;
     const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
     const documents = '/app data/documents';
-    const covered = (path: string) => path === documents || path.startsWith(documents + '/') || grants().some((root) => path === root || path.startsWith(root + '/'));
+    // Paths from `notework [path]`: waiting in the queue, offered this run, and granted for this session only.
+    const cli = { queue: [] as { path: string; alias: string; kind: string; error: string | null }[], offered: [] as string[], session: [] as string[] };
+    (window as unknown as { nativeCli: typeof cli }).nativeCli = cli;
+    const covered = (path: string) => path === documents || path.startsWith(documents + '/') || [...grants(), ...cli.session].some((root) => path === root || path.startsWith(root + '/'));
     const fail = (kind: string, message: string) => { throw `${kind}: ${message}`; };
     const need = (path: string) => { if (!covered(path)) fail('NotAllowedError', 'not granted'); };
     const entry = (fs: Record<string, Item>, path: string) => ({
@@ -68,7 +71,7 @@ test.beforeEach(async ({ page }) => {
             const query = (args as { query: string }).query.toLowerCase();
             return Object.keys(fs).filter((item) => item.startsWith(path + '/') && !item.includes('/.') && name(item).toLowerCase().includes(query)).sort().map((item) => entry(fs, item));
           }
-          case 'fs_grant': localStorage.setItem('native-grants', JSON.stringify([...grants(), path])); return null;
+          case 'fs_grant': if (cli.session.some((root) => path === root || path.startsWith(root + '/'))) return null; localStorage.setItem('native-grants', JSON.stringify([...grants(), path])); return null;
           case 'fs_granted': return covered(path);
           case 'fs_list': need(path); return children(fs, path, true);
           case 'fs_stat': need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return { kind: fs[path].kind, size: 1, modified: 1 };
@@ -78,6 +81,14 @@ test.beforeEach(async ({ page }) => {
           case 'fs_mkdir': need(path); fs[path] = { kind: 'directory' }; save(fs); return null;
           case 'update_status': return { installed: localStorage.getItem('update-installed') };
           case 'update_restart': return null;
+          case 'cli_take': return cli.queue.splice(0);
+          case 'cli_allow': {
+            if (!cli.offered.includes(path)) fail('NotAllowedError', 'not offered');
+            if ((args as { keep: boolean }).keep) localStorage.setItem('native-grants', JSON.stringify([...grants(), path]));
+            else cli.session.push(path);
+            return null;
+          }
+          case 'cli_release': cli.session.splice(cli.session.indexOf(path), 1); return null;
           case 'drop_list': if (!path.startsWith('/dropped/')) fail('NotAllowedError', 'not dropped'); return children(fs, path);
           case 'drop_read': if (!path.startsWith('/dropped/')) fail('NotAllowedError', 'not dropped'); return new TextEncoder().encode(fs[path].content).buffer;
           case 'fs_remove': need(path); for (const item of Object.keys(fs)) if (item === path || item.startsWith(path + '/')) delete fs[item]; save(fs); return null;
@@ -342,4 +353,60 @@ test('files dropped at home are copied into native storage', async ({ page }) =>
   // Copies at home stay after a reload.
   await page.reload();
   await expect(button(page, 'idea 2.md')).toBeVisible();
+});
+
+/** What the app does for `notework [path]`: queue the path and tell the page. */
+const openFromCommandLine = (page: Page, path: string, kind: 'file' | 'directory' = 'file') => page.evaluate(({ path, kind }) => {
+  const cli = (window as unknown as { nativeCli: { queue: unknown[]; offered: string[] } }).nativeCli;
+  cli.queue.push({ path, alias: path, kind, error: null });
+  cli.offered.push(path);
+  document.dispatchEvent(new CustomEvent('notework-native-open'));
+}, { path, kind });
+const nativeCli = (page: Page) => page.evaluate(() => (window as unknown as { nativeCli: { session: string[] } }).nativeCli.session.slice());
+const textTools = (page: Page) => page.getByRole('group', { name: 'editor toolbar' });
+
+test('notework [path] edits a file without adding it, and access ends on exit', async ({ page }) => {
+  await page.goto('/');
+  await expect(button(page, 'app settings')).toBeVisible();
+  await openFromCommandLine(page, '/home/test/outside.txt');
+  const prompt = page.getByRole('dialog', { name: 'add “outside.txt” to home?' });
+  await expect(prompt).toBeVisible();
+  // Nothing is readable before the person answers.
+  expect(await nativeCli(page)).toEqual([]);
+  await prompt.getByRole('button', { name: 'edit only' }).click();
+  const editor = page.getByRole('textbox', { name: 'edit outside.txt', exact: true });
+  await expect(editor).toContainText('not granted');
+  expect(await nativeCli(page)).toEqual(['/home/test/outside.txt']);
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+End');
+  await page.keyboard.type(' but edited');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect.poll(async () => (await nativeFs(page))['/home/test/outside.txt']?.content).toBe('not granted but edited');
+
+  // Leaving the editor ends access: the file is not in home, and the grant is gone.
+  await textTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+  await expect.poll(() => nativeCli(page)).toEqual([]);
+  await expect(button(page, 'outside.txt')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('native-grants'))).toBeNull();
+  await page.reload();
+  await expect(button(page, 'app settings')).toBeVisible();
+  await expect(button(page, 'outside.txt')).toHaveCount(0);
+});
+
+test('notework [path] can add the file to home, and opens added files without asking', async ({ page }) => {
+  await page.goto('/');
+  await expect(button(page, 'app settings')).toBeVisible();
+  await openFromCommandLine(page, '/home/test/notes/idea.md');
+  const prompt = page.getByRole('dialog', { name: 'add “idea.md” to home?' });
+  await prompt.getByRole('button', { name: 'add to home' }).click();
+  await expect(page.getByRole('textbox', { name: 'edit idea.md', exact: true })).toContainText('native notes');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('native-grants')!))).toEqual(['/home/test/notes/idea.md']);
+  await textTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+
+  // Still in home after a reload; opening it again skips the question.
+  await page.reload();
+  await expect(button(page, 'idea.md')).toBeVisible();
+  await openFromCommandLine(page, '/home/test/notes/idea.md');
+  await expect(page.getByRole('textbox', { name: 'edit idea.md', exact: true })).toContainText('native notes');
+  await expect(page.getByRole('dialog', { name: 'add “idea.md” to home?' })).toHaveCount(0);
 });

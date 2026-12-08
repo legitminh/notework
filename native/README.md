@@ -44,6 +44,14 @@ To install the macOS build locally, open the `.dmg` and drag Notework into Appli
 
 How it works: `src-tauri/src/lib.rs` opens one window on the bundled web build at Tauri's app origin (`tauri://localhost`, or `https://tauri.localhost` on Windows). Its commands are the GitHub login requests in `src-tauri/src/github.rs` (GitHub's device-flow endpoints refuse browser requests) and the machine folder ones in `src-tauri/src/fs.rs`, used by `src/lib/native-fs.ts` and the folder browser in `src/lib/components/NativeFolderBrowser.svelte`. Links to other sites open in the system browser. On Windows and Linux there is no app menu, so every Ctrl shortcut reaches Notework (Vim's Ctrl+R and Ctrl+W included). On macOS the menu has only the app, Edit (cut, copy, paste, select all), View and Window menus; undo and redo stay with the editor.
 
+## Command line
+
+`notework [path]` opens a file or folder in the running app (starting it if needed). A path already in home opens right away; otherwise Notework asks whether to add it to home or edit it only now. An edit-only path is readable until you leave it (exit the editor, or navigate out of the folder) or quit the app, and is never saved in home.
+
+- macOS: the app ships a small script that calls `open -b`. Link it onto your `PATH`:
+  `ln -s /Applications/Notework.app/Contents/Resources/notework /usr/local/bin/notework`
+- Windows and Linux: the `notework` program itself takes the path; a second launch hands it to the running app.
+
 ## iOS
 
 Run from `native/` on a Mac:

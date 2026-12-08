@@ -39,7 +39,7 @@
   import { relocateResource } from '../lib/relocate-resource';
   import LocalPicker from '../lib/components/LocalPicker.svelte';
   import NativeFolderBrowser from '../lib/components/NativeFolderBrowser.svelte';
-  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, type NativeEntry } from '../lib/native-fs';
+  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, type NativeEntry, takeNativeOpens, allowNativeOpen, releaseNativeOpen, onNativeOpen, nativeHandle, nativeParent, type NativeOpen } from '../lib/native-fs';
   import { importDropped } from '../lib/import-files';
   import { Workspace, ROOT, nodeId, parentId, storageLabel, appOwned, type StateNode, type Storage } from '../lib/workspace';
   import { GitHubDirectory, GitHubRepository, type GitHubConflict, type ResolveGitHubConflict } from '../lib/github/repository';
@@ -360,6 +360,7 @@
       await refresh();
       await goto(location.pathname, { state: { notework: ROOT }, shallow: true, replace: true, reset: false });
       loading = false;
+      void takeOpens();
       // Show the repositories to link after a GitHub login, or why it failed.
       const returned = await githubReturn;
       if ('error' in returned && returned.error) githubError = returned.error;
@@ -1042,6 +1043,105 @@
 
   onMount(() => isNativeApp() ? onNativeDrop((drop) => { void handleNativeDrop(drop); }) : undefined);
 
+  /** Paths given as `notework [path]` waiting to open, oldest first. */
+  let opens = $state.raw<NativeOpen[]>([]);
+  let openDialog: HTMLDialogElement;
+  /** A command-line resource edited without adding it to home. Access ends once the person leaves it. */
+  let sessionOpen = $state.raw<{ sourceId: string; path: string; kind: 'file' | 'directory'; entered: boolean }>();
+  /** Set while moving to a command-line resource, so leaving the previous one does not jump home. */
+  let switchingOpen = $state(false);
+
+  async function takeOpens() {
+    if (loading) return;
+    const taken = await takeNativeOpens().catch(() => []);
+    if (!taken.length) return;
+    opens = [...opens, ...taken];
+    await nextOpen();
+  }
+
+  /** A command-line path inside a connected source: it opens without asking. */
+  async function findOpened(request: NativeOpen) {
+    for (const path of new Set([request.path, request.alias])) {
+      const node = await workspace.find(nativeHandle({ path, kind: request.kind }));
+      if (node) return node;
+    }
+  }
+
+  async function nextOpen() {
+    while (opens.length && !openDialog.open) {
+      const request = opens[0];
+      if (request.error) { message = request.error; opens = opens.slice(1); continue; }
+      const node = await findOpened(request);
+      if (!node) { openDialog.showModal(); return; }
+      opens = opens.slice(1);
+      await showOpened(node);
+    }
+  }
+
+  async function showOpened(node: StateNode) {
+    switchingOpen = true;
+    try {
+      if (editing) {
+        if (!await activeEditor?.saveForNavigation()) { message = 'the open file could not be saved, so the new path was not opened.'; return; }
+        if (node.kind === 'directory') editing = false;
+      }
+      if (node.kind === 'file') await openNode(node);
+      else await navigate(node.id);
+    } finally { switchingOpen = false; }
+  }
+
+  async function answerOpen(keep: boolean) {
+    const request = opens[0];
+    if (!request || busy) return;
+    busy = true; message = '';
+    let node: StateNode | undefined;
+    try {
+      await allowNativeOpen(request.path, keep);
+      const handle = nativeHandle(request);
+      node = keep ? await workspace.connect(handle, ROOT, undefined, nativeParent(handle)) : await workspace.openTemporary(handle);
+      permissions[node.sourceId] = 'granted';
+    } catch (error) { message = explainError(error); }
+    finally { busy = false; }
+    opens = opens.slice(1);
+    openDialog.close();
+    if (node) {
+      if (keep) await persist();
+      await showOpened(node);
+      if (!keep) {
+        // Opening another edit-only path ends access to the one before it.
+        const previous = sessionOpen;
+        sessionOpen = { sourceId: node.sourceId, path: request.path, kind: node.kind, entered: false };
+        if (previous) await endSessionOpen(previous, false);
+      }
+    }
+    await nextOpen();
+  }
+
+  function skipOpen() {
+    opens = opens.slice(1);
+    openDialog.close();
+    void nextOpen();
+  }
+
+  // An edit-only resource stays open while it is in the editor (a file) or on screen (a folder).
+  $effect(() => {
+    const id = currentId, inEditor = editing, session = sessionOpen;
+    if (!session || loading || switchingOpen) return;
+    const inside = id !== ROOT && (JSON.parse(id) as string[])[0] === session.sourceId;
+    if (inside && (session.kind === 'directory' || inEditor)) { session.entered = true; return; }
+    if (session.entered) untrack(() => { void endSessionOpen(session, inside); });
+  });
+
+  async function endSessionOpen(session: NonNullable<typeof sessionOpen>, inside: boolean) {
+    if (sessionOpen === session) sessionOpen = undefined;
+    if (inside) await navigate(ROOT);
+    workspace.forget(nodeId(session.sourceId));
+    await releaseNativeOpen(session.path).catch(() => {});
+    await refresh();
+  }
+
+  onMount(() => isNativeApp() ? onNativeOpen(() => { void takeOpens(); }) : undefined);
+
   /** Agent actions set to ask, waiting for the person, oldest first. */
   let approvals = $state.raw<{ request: AgentApproval; answer: (allowed: boolean) => void }[]>([]);
   let approvalDialog: HTMLDialogElement;
@@ -1511,6 +1611,21 @@
       <Control onclick={() => deleteManyDialog.close()} disabled={busy || loading}>cancel</Control>
       <Control onclick={deleteSelection} disabled={busy || loading}>delete {itemCount(selection?.length ?? 0)}</Control>
     </div>
+  </dialog>
+  <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={openDialog} aria-labelledby="open-heading"
+    oncancel={(event) => { event.preventDefault(); if (!busy) skipOpen(); }}>
+    {#if opens[0]}
+      {@const request = opens[0]}
+      {@const name = request.path.replace(/[/\\]+$/, '').split(/[/\\]/).at(-1) || request.path}
+      <h2 id="open-heading">add “{name}” to home?</h2>
+      <p class="muted">{request.path}</p>
+      <p class="muted">this {request.kind === 'directory' ? 'folder' : 'file'} is not in Notework yet. add it to keep it in home, or {request.kind === 'directory' ? 'open' : 'edit'} it only now: Notework can no longer read it once you leave it.</p>
+      <div class="editor-controls">
+        <Control onclick={() => answerOpen(true)} disabled={busy || loading}>add to home</Control>
+        <Control onclick={() => answerOpen(false)} disabled={busy || loading}>{request.kind === 'directory' ? 'open only' : 'edit only'}</Control>
+        <Control onclick={skipOpen} disabled={busy}>cancel</Control>
+      </div>
+    {/if}
   </dialog>
   <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={dropDialog} aria-labelledby="drop-heading"
     onclose={() => { pendingDrop = undefined; }} oncancel={(event) => { if (busy) event.preventDefault(); }}>
