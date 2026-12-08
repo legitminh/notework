@@ -448,6 +448,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             keep_macos_editor_keys(app.handle().clone(), app.state::<VimAtextual>().0.clone());
             open_window(app.handle())?;
+            app.state::<cli::Requests>().mark_ready();
             #[cfg(desktop)]
             if let Ok(cwd) = std::env::current_dir() {
                 cli::accept_args(app.handle(), &std::env::args().collect::<Vec<_>>(), &cwd);

@@ -10,6 +10,7 @@
 use crate::fs::Grants;
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Runtime, State};
 
@@ -28,6 +29,9 @@ pub struct Requests {
     queue: Mutex<Vec<Opened>>,
     /// Every path the command line asked for in this run: the only ones `cli_allow` grants.
     offered: Mutex<Vec<PathBuf>>,
+    /// Set once setup has opened the first window. macOS hands over files that start
+    /// the app before that; they wait for the first window's page.
+    ready: AtomicBool,
 }
 
 /// `path` made absolute against `cwd`, with `.` and `..` removed without touching the disk.
@@ -57,6 +61,10 @@ fn resolve(path: PathBuf) -> Opened {
 }
 
 impl Requests {
+    pub fn mark_ready(&self) {
+        self.ready.store(true, Ordering::Release);
+    }
+
     fn push<R: Runtime>(&self, app: &AppHandle<R>, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
@@ -68,7 +76,9 @@ impl Requests {
         if let Ok(mut queue) = self.queue.lock() {
             queue.extend(opened);
         }
-        notify(app);
+        if self.ready.load(Ordering::Acquire) {
+            notify(app);
+        }
     }
 }
 
