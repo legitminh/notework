@@ -2779,6 +2779,26 @@ test('drawing touch gestures undo, redo, pan and zoom; stylus-only mode persists
   await protocol.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await expect.poll(scrollTop).toBeGreaterThan(scroll);
   await expect.poll(count).toBe(2);
+  // Pinching still zooms in stylus-only mode, and spreading snaps back to full width.
+  await pinch(160, 80);
+  await expect.poll(zoom).toBeLessThan(full * .75);
+  await pinch(80, 170);
+  await expect.poll(zoom).toBeCloseTo(full, 5);
+  await expect.poll(count).toBe(2);
+  // The Pencil's touches (and two fingers) are kept from scrolling the page natively; one finger is not.
+  const prevented = (types: string[]) => canvas.evaluate((element, types) => {
+    // Chromium has no Touch.touchType; give each touch the one Safari reports for the Pencil or a finger.
+    const touches = types.map((touchType, identifier) => Object.defineProperty(
+      new Touch({ identifier, target: element, clientX: 200 + identifier * 40, clientY: 200 }), 'touchType', { value: touchType }));
+    const event = new TouchEvent('touchstart', { touches, targetTouches: touches, changedTouches: touches, cancelable: true, bubbles: true });
+    element.dispatchEvent(event);
+    // Cancel rather than end, so the two fingers are not read as a two-finger tap (undo).
+    element.dispatchEvent(new TouchEvent('touchcancel', { touches: [], changedTouches: touches, bubbles: true }));
+    return event.defaultPrevented;
+  }, types);
+  expect(await prevented(['stylus'])).toBe(true);
+  expect(await prevented(['direct', 'direct'])).toBe(true);
+  expect(await prevented(['direct'])).toBe(false);
   const pen = async (type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number, y: number) => {
     const at = await pagePoint(canvas, x, y);
     await protocol.send('Input.dispatchMouseEvent', { type, pointerType: 'pen', button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, force: 1, x: at.x, y: at.y });

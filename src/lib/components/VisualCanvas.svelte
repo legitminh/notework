@@ -647,13 +647,23 @@
     const contextMenu = (event: MouseEvent) => event.preventDefault();
     // Two/three-finger taps undo/redo. Read from touch events (as on iPad), ignoring palms near pen input.
     let touchTap: { count: number; start: number; points: Map<number, [number, number]>; moved: boolean } | undefined;
+    const isStylus = (touch: Touch) => (touch as Touch & { touchType?: string }).touchType === 'stylus';
+    // A stylus-only page lets one finger scroll natively (touch-action: pan-y), which on iPad would also let the
+    // Pencil scroll, and would claim two-finger moves before they reach the pinch. Keep both on the canvas.
+    const claimTouches = (event: TouchEvent) => {
+      if (!page || !stylusOnly || !event.cancelable) return;
+      const touches = [...event.touches];
+      if (touches.some(isStylus) || touches.filter((touch) => !isStylus(touch)).length >= 2) event.preventDefault();
+    };
     const touchStart = (event: TouchEvent) => {
+      claimTouches(event);
       if (Date.now() - lastPenAt < 500) { touchTap = undefined; return; }
-      const fingers = [...event.touches].filter((touch) => (touch as Touch & { touchType?: string }).touchType !== 'stylus');
+      const fingers = [...event.touches].filter((touch) => !isStylus(touch));
       if (fingers.length >= 2) touchTap = { count: Math.max(touchTap?.count ?? 0, fingers.length), start: touchTap?.start ?? performance.now(),
         points: new Map(fingers.map((touch) => [touch.identifier, [touch.clientX, touch.clientY]])), moved: touchTap?.moved ?? false };
     };
     const touchMove = (event: TouchEvent) => {
+      claimTouches(event);
       if (!touchTap) return;
       for (const touch of event.touches) { const origin = touchTap.points.get(touch.identifier); if (origin && Math.hypot(touch.clientX - origin[0], touch.clientY - origin[1]) > 8) touchTap.moved = true; }
     };
@@ -665,7 +675,7 @@
       if (tap.count === 2) undo(); else if (tap.count === 3) redo();
     };
     const touchCancel = () => { touchTap = undefined; };
-    viewport?.addEventListener('touchstart', touchStart, { passive: true }); viewport?.addEventListener('touchmove', touchMove, { passive: true });
+    viewport?.addEventListener('touchstart', touchStart, { passive: false }); viewport?.addEventListener('touchmove', touchMove, { passive: false });
     viewport?.addEventListener('touchend', touchEnd, { passive: true }); viewport?.addEventListener('touchcancel', touchCancel, { passive: true });
     viewport?.addEventListener('contextmenu', contextMenu);
     window.addEventListener('keydown', keys, true); window.addEventListener('keyup', release, true);
