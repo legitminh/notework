@@ -19,6 +19,8 @@ import { requireWrite } from './wiki';
 import { withGitHubRepositories } from './github/repository';
 import { isNativeApp } from './native-fs';
 import type { LocalFile } from './filesystem';
+import { metadataMatches, parseMetadataSearch, readDocumentMetadata, writeDocumentMetadata, type DocumentMetadata, type MetadataChanges } from './document-metadata';
+import { retrieveKnowledge } from './knowledge-retrieval';
 
 export interface AgentApproval { profile: string; action: string; summary: string }
 export interface AgentHost {
@@ -60,6 +62,12 @@ const integer = (args: Record<string, unknown>, key: string, fallback: number, m
   if (value === undefined || value === null) return fallback;
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) throw new Refusal(`${key} must be a whole number.`);
   return Math.min(value, max);
+};
+const strings = (args: Record<string, unknown>, key: string) => {
+  const value = args[key];
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) throw new Refusal(`${key} must be a list of strings.`);
+  return value.map((item) => item.trim()).filter(Boolean);
 };
 const isWithin = (id: string, ancestor: string) => {
   if (id === ROOT || ancestor === ROOT) return id === ancestor;
@@ -182,6 +190,20 @@ class Call {
     if (node.storage === 'local') await requireWrite(handle);
     await writeResourceContent(handle, node.storage, content());
   }
+
+  /** A file, or the visible main text file that carries a document folder's metadata. */
+  async metadataNode(id: string) {
+    if (id === ROOT) throw new Refusal('home has no document metadata. choose a file or document folder.');
+    const node = await this.node(id);
+    if (node.kind === 'file') return node;
+    for (const extension of ['.visual', '.main']) {
+      try {
+        const main = await this.node(nodeId(node.sourceId, [...node.path, node.name + extension]));
+        if (main.kind === 'file') return main;
+      } catch { /* An ordinary folder has no metadata file. */ }
+    }
+    throw new Refusal(`${node.name} is an ordinary folder. add a .main document before assigning metadata to it.`);
+  }
 }
 
 type Tool = (call: Call) => Promise<unknown>;
@@ -217,7 +239,7 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const limit = Math.max(1, integer(call.args, 'limit', READ_LIMIT, MAX_READ_LIMIT));
     const part = text.slice(offset, offset + limit);
     const end = offset + part.length;
-    return { uri: node.uri, name: node.name, path: call.workspace.label(node), total_characters: text.length, offset,
+    return { uri: node.uri, name: node.name, path: call.workspace.label(node), metadata: readDocumentMetadata(text), total_characters: text.length, offset,
       ...(end < text.length ? { truncated: true, next_offset: end } : {}), text: part };
   } },
 
@@ -242,9 +264,10 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
       return { query, in: 'names', results: readable.slice(0, limit).map((node) => call.describe(node)), ...(readable.length > limit ? { limited: true } : {}) };
     }
     const fold = (text: string) => text.normalize('NFC').toLocaleLowerCase();
-    const needle = fold(query);
+    const structured = parseMetadataSearch(query);
+    const needle = fold(structured.text);
     const { files } = await workspace.contentScope(from, signal);
-    const results: { uri: string; name: string; path: string; matches: { line: number; text: string }[] }[] = [];
+    const results: { uri: string; name: string; path: string; metadata: DocumentMetadata; matches: { line: number; text: string }[] }[] = [];
     let limited = false;
     for (const { node, handle } of files) {
       signal.throwIfAborted();
@@ -257,13 +280,60 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
         if (!format) continue;
         let text = '';
         for await (const chunk of decodedChunks(file, format)) text += chunk;
-        if (!fold(text).includes(needle)) continue;
+        const metadata = readDocumentMetadata(text);
+        if (!metadataMatches(metadata, structured.tags, structured.excludeTags) || (needle && !fold(text).includes(needle))) continue;
         const matches = text.replace(/\r\n?/g, '\n').split('\n').flatMap((line, index) =>
-          fold(line).includes(needle) ? [{ line: index + 1, text: line.length > 240 ? line.slice(0, 240) + '…' : line }] : []).slice(0, 5);
-        results.push({ uri: node.uri, name: node.name, path: workspace.label(node), matches });
+          (!needle && /^\s*\\(?:tag|alias|summary|index)(?:\[|\s)/i.test(line)) || (needle && fold(line).includes(needle))
+            ? [{ line: index + 1, text: line.length > 240 ? line.slice(0, 240) + '…' : line }] : []).slice(0, 5);
+        results.push({ uri: node.uri, name: node.name, path: workspace.label(node), metadata, matches });
       } catch { /* An unreadable file is left out of the results. */ }
     }
     return { query, in: 'contents', results, ...(limited ? { limited: true } : {}) };
+  } },
+
+  retrieve: { mutates: false, target: (args) => `${String(args.query ?? '')} in ${String(args.uri ?? 'home')}`, async run(call) {
+    call.action('search');
+    const query = string(call.args, 'query', false)?.trim() ?? '';
+    const tags = strings(call.args, 'tags'), excludeTags = strings(call.args, 'exclude_tags');
+    if (!query && !tags.length && !excludeTags.length) throw new Refusal('query or at least one tag is required.');
+    const from = call.resolve(string(call.args, 'uri', false));
+    if (from !== ROOT) call.need(from, 'read');
+    const limit = Math.max(1, integer(call.args, 'limit', 12, 50));
+    await call.approve('search', `retrieve knowledge for “${query || tags.join(', ')}”`);
+    const workspace = call.workspace;
+    const ranked = await retrieveKnowledge(workspace, from, { query, tags, excludeTags, limit, signal: AbortSignal.timeout(SEARCH_TIME),
+      accept: (node) => call.access(node.id) !== 'off' });
+    return { query, tags, results: ranked.results.map(({ score, node, metadata, line, passage }) => ({
+      uri: node.uri, name: node.name, path: workspace.label(node), score, metadata, line, passage
+    })), ...(ranked.limited ? { limited: true } : {}) };
+  } },
+
+  metadata: { mutates: true, target: (args) => String(args.uri), async run(call) {
+    call.action('edit');
+    const requested = call.resolve(string(call.args, 'uri'));
+    call.need(requested, 'write');
+    const node = await call.metadataNode(requested);
+    call.need(node.id, 'write');
+    call.notEditing(requested);
+    const changes: MetadataChanges = {
+      addTags: strings(call.args, 'add_tags'), removeTags: strings(call.args, 'remove_tags'),
+      addAliases: strings(call.args, 'add_aliases'), removeAliases: strings(call.args, 'remove_aliases')
+    };
+    if (Object.hasOwn(call.args, 'summary')) {
+      if (call.args.summary !== null && typeof call.args.summary !== 'string') throw new Refusal('summary must be a string or null.');
+      changes.summary = call.args.summary as string | null;
+    }
+    if (Object.hasOwn(call.args, 'index')) {
+      if (call.args.index !== null && call.args.index !== 'include' && call.args.index !== 'exclude') throw new Refusal('index must be include, exclude, or null.');
+      changes.index = call.args.index as 'include' | 'exclude' | null;
+    }
+    const { text, format } = await call.text(node);
+    const result = writeDocumentMetadata(text, changes);
+    if (result.text !== text) {
+      await call.approve('edit', `update metadata in ${call.workspace.label(node)}`);
+      await call.write(node, result.text);
+    }
+    return { resource: call.describe(node), metadata: result.metadata, changed: result.text !== text, format: { encoding: format.encoding, line_endings: format.eol } };
   } },
 
   create: { mutates: true, target: (args) => `${String(args.parent ?? 'home')}/${String(args.name)}`, async run(call) {

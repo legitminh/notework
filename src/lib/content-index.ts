@@ -1,4 +1,6 @@
-/** Literal substring index. All contents and postings stay in worker memory. */
+import { metadataMatches, parseMetadataSearch, readDocumentMetadata, type DocumentMetadata } from './document-metadata';
+
+/** Literal substring and visible-metadata index. All contents and postings stay in worker memory. */
 export interface ContentMatch {
   position: number;
   line: number;
@@ -6,7 +8,7 @@ export interface ContentMatch {
   text: string;
   after: string;
 }
-export interface ContentHit { id: string; matches: ContentMatch[] }
+export interface ContentHit { id: string; matches: ContentMatch[]; metadata: DocumentMetadata }
 export interface ContentResults { hits: ContentHit[]; limited: boolean; candidates: number; milliseconds: number }
 interface Document {
   id: string;
@@ -16,6 +18,7 @@ interface Document {
   lines: number[];
   size: number;
   modified: number;
+  metadata: DocumentMetadata;
 }
 
 function grams(text: string) {
@@ -58,7 +61,7 @@ export class ContentIndex {
     const tokens = grams(folded);
     const lines = [0];
     for (let i = 0; i < text.length; i++) if (text[i] === '\n') lines.push(i + 1);
-    this.documents.set(id, { id, text, folded, grams: tokens, lines, size, modified });
+    this.documents.set(id, { id, text, folded, grams: tokens, lines, size, modified, metadata: readDocumentMetadata(text) });
     for (const gram of tokens) {
       let posting = this.postings.get(gram);
       if (!posting) this.postings.set(gram, posting = new Set());
@@ -68,13 +71,16 @@ export class ContentIndex {
 
   search(query: string, allowed: Set<string>, limit = 200): ContentResults {
     const started = performance.now();
-    const needle = query.replace(/\r\n?/g, '\n').toLowerCase();
+    const structured = parseMetadataSearch(query.replace(/\r\n?/g, '\n'));
+    const needle = structured.text.toLowerCase();
     const hits: ContentHit[] = [];
     let candidates = 0, limited = false;
-    if (needle) {
-      const width = Math.min(3, needle.length);
+    if (needle || structured.tags.length || structured.excludeTags.length) {
       const tokens = new Set<string>();
-      for (let i = 0; i <= needle.length - width; i++) tokens.add(needle.slice(i, i + width));
+      if (needle) {
+        const width = Math.min(3, needle.length);
+        for (let i = 0; i <= needle.length - width; i++) tokens.add(needle.slice(i, i + width));
+      }
       const lists: Set<string>[] = [];
       for (const token of tokens) {
         const list = this.postings.get(token);
@@ -82,12 +88,14 @@ export class ContentIndex {
         lists.push(list);
       }
       lists.sort((a, b) => a.size - b.size);
-      for (const id of lists[0]) {
+      const ids = lists[0] ?? this.documents.keys();
+      for (const id of ids) {
         if (!allowed.has(id) || !lists.every((list) => list.has(id))) continue;
         candidates++;
         const doc = this.documents.get(id)!;
-        let offset = doc.folded.indexOf(needle);
-        if (offset < 0) continue; // Postings select candidates; always verify the literal string.
+        if (!metadataMatches(doc.metadata, structured.tags, structured.excludeTags)) continue;
+        let offset = needle ? doc.folded.indexOf(needle) : -1;
+        if (needle && offset < 0) continue; // Postings select candidates; always verify the literal string.
         if (hits.length >= limit) { limited = true; break; }
         const matches: ContentMatch[] = [];
         while (offset >= 0 && matches.length < 3) {
@@ -104,7 +112,15 @@ export class ContentIndex {
             after: doc.text.slice(end, Math.min(doc.text.indexOf('\n', end) < 0 ? doc.text.length : doc.text.indexOf('\n', end), end + 120)) });
           offset = doc.folded.indexOf(needle, offset + Math.max(1, needle.length));
         }
-        hits.push({ id, matches });
+        if (!needle) {
+          const metadataOffset = Math.max(0, doc.text.search(/^[ \t]*\\(?:tag|alias|summary|index)(?:\[|[ \t])/im));
+          const end = doc.text.indexOf('\n', metadataOffset);
+          const text = doc.text.slice(metadataOffset, end < 0 ? doc.text.length : end);
+          let line = 0;
+          while (line + 1 < doc.lines.length && doc.lines[line + 1] <= metadataOffset) line++;
+          matches.push({ position: metadataOffset, line: line + 1, before: '', text, after: '' });
+        }
+        hits.push({ id, matches, metadata: doc.metadata });
       }
     }
     return { hits, limited, candidates, milliseconds: performance.now() - started };

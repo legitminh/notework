@@ -298,7 +298,7 @@ fn tool_result(text: &str, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-const INSTRUCTIONS: &str = "Notework is a network of text documents and folders. Resources are named by URI, as `list` and `search` return them; `home` is the virtual root. Start with `list` (no uri) to see what this profile may use. Only resources the person allowed are visible; some actions may wait for the person to approve them in Notework, or be refused.";
+const INSTRUCTIONS: &str = "Notework is a network of text documents and folders. Resources are named by URI, as `list`, `search`, and `retrieve` return them; `home` is the virtual root. Start with `list` (no uri) to see what this profile may use. Use `retrieve` for compact ranked knowledge and `metadata` to change tags, aliases, summaries, or retrieval inclusion without editing syntax. Only resources the person allowed are visible; some actions may wait for the person to approve them in Notework, or be refused.";
 
 fn tools() -> Value {
     let uri = json!({ "type": "string", "description": "a resource URI from list or search" });
@@ -333,6 +333,33 @@ fn tools() -> Value {
                 "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
             }, "required": ["query"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "retrieve",
+            "title": "retrieve knowledge",
+            "description": "Return compact ranked passages from readable text. Filters by visible document metadata and leaves files with \\index[exclude] out.",
+            "inputSchema": { "type": "object", "properties": {
+                "query": { "type": "string" },
+                "tags": { "type": "array", "items": { "type": "string" } },
+                "exclude_tags": { "type": "array", "items": { "type": "string" } },
+                "uri": place,
+                "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+            }, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "metadata",
+            "title": "update document metadata",
+            "description": "Add or remove visible tags and aliases, set or clear a summary, and include or exclude a document from retrieval. Accepts a file or a .main/.visual document folder and writes canonical syntax itself.",
+            "inputSchema": { "type": "object", "properties": {
+                "uri": uri,
+                "add_tags": { "type": "array", "items": { "type": "string" } },
+                "remove_tags": { "type": "array", "items": { "type": "string" } },
+                "add_aliases": { "type": "array", "items": { "type": "string" } },
+                "remove_aliases": { "type": "array", "items": { "type": "string" } },
+                "summary": { "type": ["string", "null"] },
+                "index": { "type": ["string", "null"], "enum": ["include", "exclude", null] }
+            }, "required": ["uri"], "additionalProperties": false }
         },
         {
             "name": "create",
@@ -508,7 +535,7 @@ mod tests {
         let (_, body) = post(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), "secret");
         let names: Vec<String> = serde_json::from_str::<Value>(&body).unwrap()["result"]["tools"]
             .as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["list", "read", "search", "create", "write", "edit", "rename", "move", "link", "unlink", "delete"]);
+        assert_eq!(names, ["list", "read", "search", "retrieve", "metadata", "create", "write", "edit", "rename", "move", "link", "unlink", "delete"]);
         let (_, body) = post(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "read", "arguments": { "uri": "native://x" } } }), "secret");
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["result"], json!({ "content": [{ "type": "text", "text": "read native://x" }], "isError": false }));

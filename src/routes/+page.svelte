@@ -55,6 +55,8 @@
   import { supportsFilesystem, explainError, isMissing, type LocalSelection, type LocalFile } from '../lib/filesystem';
   import { FontLibrary, FONT_FILE_TYPES } from '../lib/fonts.svelte';
   import AgentSettings from '../lib/components/AgentSettings.svelte';
+  import ModelConnections from '../lib/components/ModelConnections.svelte';
+  import AssistantDialog from '../lib/components/AssistantDialog.svelte';
   import { startAgentGateway, type AgentApproval } from '../lib/agent-gateway';
   import { forgetAgentAccess } from '../lib/agent-settings';
 
@@ -205,7 +207,7 @@
     current?.choose(value);
   }
   let panelElement = $state<HTMLDivElement>();
-  type SettingsSection = 'sources' | 'appearance' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export' | 'agents';
+  type SettingsSection = 'sources' | 'appearance' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export' | 'models' | 'agents';
   const settingsSections: { id: SettingsSection; label: string; description: string }[] = [
     { id: 'sources', label: 'link resource', description: 'link a folder or file from this computer or a GitHub repository, choose what home shows, and manage linked resources.' },
     { id: 'appearance', label: 'appearance', description: 'color theme, type size, and fonts.' },
@@ -214,7 +216,8 @@
     { id: 'image-editor', label: 'image editor', description: 'drawing input.' },
     { id: 'saving', label: 'saving and sync', description: 'autosave timing and GitHub update checks.' },
     { id: 'export', label: 'export', description: 'PDF export margins.' },
-    { id: 'agents', label: 'agents', description: 'let agents such as Claude Code read and change your resources through a local MCP gateway, with what each may do and use set per profile.' },
+    { id: 'models', label: 'model connections', description: 'connect Ollama and OpenAI-compatible models for the built-in assistant.' },
+    { id: 'agents', label: 'agent access', description: 'let agents such as Claude Code read and change your resources through a local MCP gateway, with what each may do and use set per profile.' },
   ];
   // App settings replace the home view as an in-page screen (no URL of its own), so
   // the page's native scroll stays the only scroll area.
@@ -256,6 +259,7 @@
   let contentSearch = $state(false);
   let contentIndex = $state.raw<ContentSearch>();
   let searchMenu = $state(false);
+  let assistantOpen = $state(false);
   function closeSearchMenu() {
     if (!searchMenu) return;
     searchMenu = false;
@@ -1489,6 +1493,7 @@
             <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
           {/if}
         {:else}
+          <Action label="open assistant" onSelect={() => { assistantOpen = true; }} disabled={busy || loading} />
           <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
           <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
         {/if}
@@ -1674,6 +1679,10 @@
   {#if !(editing && current)}<GitHubSyncProgress />{/if}
   {#if heldModifier && !globalSearch && !contentSearch && !searchMenu}<aside class="modifier-hints" aria-label="Command and Control shortcuts">C · copy &nbsp; V · paste &nbsp; F · search text in folder children &nbsp; P · search file in folder children &nbsp; Shift+F · search text in all files &nbsp; Shift+P · search file in all files &nbsp; S · save{#if isNativeApp()} &nbsp; Shift+T · new window{/if}</aside>{/if}
   {#if searchMenu}<SearchMenu onChoose={beginSearch} onClose={closeSearchMenu} />{/if}
+  {#if assistantOpen}<AssistantDialog {workspace}
+    onOpen={(node) => { assistantOpen = false; void navigate(node.id); }}
+    onSettings={() => { assistantOpen = false; void showSettings('models'); }}
+    onClose={() => { assistantOpen = false; }} />{/if}
   {#if contentSearch && contentIndex}<ContentSearchDialog {workspace} index={contentIndex} from={searchFrom}
     label={searchLabel} {graphRevision}
     onOpen={async (node, position) => {
@@ -1831,6 +1840,8 @@
         <p class="muted">default: 4 seconds. checks pause while offline or the app is hidden. unchanged repositories use conditional requests; rate limits pause checks automatically. open drafts are preserved.</p>
       {:else if settingsSection === 'agents'}
         <AgentSettings {workspace} {graphRevision} />
+      {:else if settingsSection === 'models'}
+        <ModelConnections {workspace} onChanged={() => { graphRevision++; }} />
       {:else if settingsSection === 'export'}
         <p class="muted" id="pdf-margin-units">each side defaults to 1 min-box. set 0 for no margin; fractions are allowed.</p>
         {#each pdfMarginSides as side}

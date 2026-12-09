@@ -1,0 +1,117 @@
+import { assetTypes } from './asset-types';
+import { createAsset } from './create-asset';
+import { decodedChunks, encodedChunks, inspectText, inspectTextFile } from './text-resource';
+import { writeResourceContent } from './resource-content';
+import { ROOT, nodeId, type StateNode, type Workspace } from './workspace';
+import type { LocalFile } from './filesystem';
+
+export type ModelProvider = 'ollama' | 'openai-compatible' | 'anthropic';
+export interface ModelConnection {
+  id: string;
+  name: string;
+  provider: ModelProvider;
+  endpoint: string;
+  model: string;
+  credential?: string;
+}
+export interface AssistantConfig { connections: ModelConnection[]; default?: string }
+
+export const ASSISTANT_FOLDER = 'app.assistant';
+export const ASSISTANT_CONFIG = 'connections';
+const connectionBlock = /^\\assistant_connection\[\s*\n([\s\S]*?)^\][ \t]*$/gmi;
+const defaultLine = /^\\assistant_default\[((?:\\.|[^\\\]\r\n])*)\][ \t]*$/mi;
+
+export function parseAssistantConfig(text: string): AssistantConfig {
+  const connections: ModelConnection[] = [];
+  for (const match of text.replace(/\r\n?/g, '\n').matchAll(connectionBlock)) {
+    const values: Record<string, unknown> = {};
+    for (const line of match[1].split('\n')) {
+      const field = /^([a-z_]+)=(.*)$/.exec(line.trim());
+      if (!field) continue;
+      try { values[field[1]] = JSON.parse(field[2]); } catch { /* Keep malformed source visible and skip the field. */ }
+    }
+    if (typeof values.id !== 'string' || typeof values.name !== 'string' || typeof values.endpoint !== 'string' || typeof values.model !== 'string' ||
+      (values.provider !== 'ollama' && values.provider !== 'openai-compatible' && values.provider !== 'anthropic')) continue;
+    connections.push({ id: values.id, name: values.name, provider: values.provider, endpoint: values.endpoint, model: values.model,
+      ...(typeof values.credential === 'string' && values.credential ? { credential: values.credential } : {}) });
+  }
+  const selected = defaultLine.exec(text)?.[1].replace(/\\(.)/g, '$1').trim();
+  return { connections, ...(selected && connections.some(({ id }) => id === selected) ? { default: selected } : {}) };
+}
+
+export function serializeAssistantConfig(config: AssistantConfig) {
+  const blocks = config.connections.map((connection) => [
+    '\\assistant_connection[',
+    `  id=${JSON.stringify(connection.id)}`,
+    `  name=${JSON.stringify(connection.name)}`,
+    `  provider=${JSON.stringify(connection.provider)}`,
+    `  endpoint=${JSON.stringify(connection.endpoint)}`,
+    `  model=${JSON.stringify(connection.model)}`,
+    ...(connection.credential ? [`  credential=${JSON.stringify(connection.credential)}`] : []),
+    ']'
+  ].join('\n'));
+  if (config.default) blocks.unshift(`\\assistant_default[${config.default.replace(/\\/g, '\\\\').replace(/\]/g, '\\]')}]`);
+  blocks.unshift('\\index[exclude]');
+  return blocks.join('\n\n') + '\n';
+}
+
+async function directRoot(workspace: Workspace, name: string) {
+  for (const id of workspace.data.rootIds) {
+    const node = await workspace.node(id).catch(() => undefined);
+    if (node?.name === name) return node;
+  }
+}
+
+export async function assistantFolder(workspace: Workspace, create = false) {
+  const existing = await directRoot(workspace, ASSISTANT_FOLDER);
+  if (existing) {
+    if (existing.kind !== 'directory') throw new Error(`${ASSISTANT_FOLDER} exists but is not a folder.`);
+    return existing;
+  }
+  if (!create) return undefined;
+  return createAsset(workspace, null, ASSISTANT_FOLDER, assetTypes.find(({ id }) => id === 'folder')!);
+}
+
+async function child(workspace: Workspace, folder: StateNode, name: string) {
+  try { return await workspace.node(nodeId(folder.sourceId, [...folder.path, name])); }
+  catch { return undefined; }
+}
+
+export async function loadAssistantConfig(workspace: Workspace) {
+  const folder = await assistantFolder(workspace);
+  if (!folder) return { config: { connections: [] } as AssistantConfig };
+  const node = await child(workspace, folder, ASSISTANT_CONFIG);
+  if (!node || node.kind !== 'file') return { config: { connections: [] } as AssistantConfig, folder };
+  const file = await (await workspace.handle(node.id) as LocalFile).getFile();
+  const format = await inspectTextFile(file, workspace.format(node.id));
+  if (!format) throw new Error(`${ASSISTANT_CONFIG} is not a text file.`);
+  let text = '';
+  for await (const chunk of decodedChunks(file, format)) text += chunk;
+  return { config: parseAssistantConfig(text), folder, node };
+}
+
+export async function saveAssistantConfig(workspace: Workspace, config: AssistantConfig) {
+  const folder = (await assistantFolder(workspace, true))!;
+  let node = await child(workspace, folder, ASSISTANT_CONFIG);
+  if (!node) node = await createAsset(workspace, folder, ASSISTANT_CONFIG, assetTypes.find(({ id }) => id === 'text')!);
+  if (node.kind !== 'file') throw new Error(`${ASSISTANT_CONFIG} is not a text file.`);
+  const handle = await workspace.handle(node.id) as LocalFile;
+  const format = await inspectText(handle);
+  if (!format) throw new Error(`${ASSISTANT_CONFIG} is not a text file.`);
+  await writeResourceContent(handle, node.storage, encodedChunks([serializeAssistantConfig(config)], format));
+  return node;
+}
+
+export async function saveAssistantChat(workspace: Workspace, name: string, text: string) {
+  const folder = (await assistantFolder(workspace, true))!;
+  let chats = await child(workspace, folder, 'chats');
+  if (!chats) chats = await createAsset(workspace, folder, 'chats', assetTypes.find(({ id }) => id === 'folder')!);
+  if (chats.kind !== 'directory') throw new Error('app.assistant/chats is not a folder.');
+  let node = await child(workspace, chats, name);
+  if (!node) node = await createAsset(workspace, chats, name, assetTypes.find(({ id }) => id === 'text')!);
+  if (node.kind !== 'file') throw new Error('the chat transcript is not a text file.');
+  const handle = await workspace.handle(node.id) as LocalFile, format = await inspectText(handle);
+  if (!format) throw new Error('the chat transcript is not a text file.');
+  await writeResourceContent(handle, node.storage, encodedChunks([text], format));
+  return node;
+}

@@ -63,6 +63,10 @@ const commands: readonly EditorCommand[] = [
   { name: 'unpretty', detail: 'return to regular text', placement: 'next-line' },
   { name: 'pretty1', detail: 'Format a block, then return to regular text', placement: 'brackets' },
   { name: 'unpretty1', detail: 'Use regular text in a block, then resume formatting', placement: 'brackets' },
+  { name: 'tag', detail: 'add searchable topic tags', placement: 'brackets' },
+  { name: 'alias', detail: 'add retrieval names and synonyms', placement: 'brackets' },
+  { name: 'summary', detail: 'summarize this document for retrieval', placement: 'brackets' },
+  { name: 'index', detail: 'include or exclude this document from retrieval', placement: 'brackets' },
   ...Array.from(symbolShorthands, ([name, symbol]) => ({ name, detail: symbol }))
 ];
 

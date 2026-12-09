@@ -35,3 +35,13 @@ test('short, Unicode, multiline, replacement, and retained-scope searches preser
   index.retain(new Set());
   expect(index.search('replace', allowed).hits).toEqual([]);
 });
+
+test('tag filters combine with literal content search and expose visible metadata', () => {
+  const index = new ContentIndex(), allowed = new Set(['a', 'b', 'c']);
+  index.add('a', '\\tag[CS, math]\ncompiler construction', 40, 1);
+  index.add('b', '\\tag[CS, draft]\ncompiler notes', 35, 1);
+  index.add('c', '\\tag[history]\ncompiler history', 35, 1);
+  expect(index.search('compiler tag:CS -tag:draft', allowed).hits.map((hit) => hit.id)).toEqual(['a']);
+  expect(index.search('tag:math', allowed).hits[0]).toMatchObject({ id: 'a', metadata: { tags: ['CS', 'math'] }, matches: [{ line: 1 }] });
+  expect(index.search('-tag:draft', allowed).hits.map((hit) => hit.id)).toEqual(['a', 'c']);
+});

@@ -13,7 +13,7 @@ work with agents
   Notework can let agents such as Claude Code and Codex read and change your notes through a local MCP server. it runs inside the desktop app, listens only on this computer, and answers only while Notework is open.
 
   turn on the gateway
-    open app settings → agents and turn on the agent gateway.
+    open app settings → agent access and turn on the agent gateway.
     the default address is http://127.0.0.1:47821/mcp. you can change the port there.
 
   make a profile for each agent
@@ -39,7 +39,7 @@ work with agents
 
   tools
     list, read, search, create, write, edit, rename, move, link, unlink, and delete. resources are named by their Notework URI.
-    recent calls are listed under each profile in app settings → agents.
+    recent calls are listed under each profile in app settings → agent access.
 `;
 
 const navigation = `\\pretty
@@ -99,11 +99,55 @@ file types
     files Notework cannot read as text or images, and .git folders, stay hidden.
 `;
 
+const knowledge = `\\pretty
+knowledge and retrieval
+  visible metadata
+    metadata stays in the document text, so the source files can rebuild search and retrieval without a hidden database.
+    use \\tag[CS, math] for topics, \\alias[AI, artificial intelligence] for alternate names, and \\summary[a short description] for a retrieval-focused summary.
+    \\index[exclude] keeps a document out of assistant retrieval. remove it, or use \\index[include], to include the document again.
+
+  document folders
+    a page folder keeps its metadata in its .main file. a visual document keeps it in its .visual file.
+    an ordinary folder has no metadata document until it contains a matching .main file.
+
+  search by tag
+    open text search and write tag:CS. combine tags with spaces for AND, such as tag:CS tag:math.
+    use -tag:draft to exclude a tag. quote a tag containing spaces: tag:"applied math".
+    combine filters with literal text: compiler tag:CS -tag:draft.
+
+  agents
+    the MCP metadata tool adds and removes tags and aliases, sets summaries, and controls retrieval without making the agent compose or rewrite metadata syntax.
+    the retrieve tool returns compact ranked passages with their source URI, visible metadata, and line number.
+`;
+
+const assistant = `\\pretty
+the built-in assistant
+  connect a model
+    open app settings → model connections. add as many Ollama, Anthropic, or OpenAI-compatible endpoints as you want and choose a default.
+    for Ollama, the usual endpoint is http://127.0.0.1:11434. enter the installed model name exactly, such as qwen3:8b.
+    for a cloud or OpenAI-compatible service, use its HTTPS base URL and model name, then add its API key.
+
+  what is saved
+    portable connection settings are visible in app.assistant/connections. API keys are referenced there but their values stay in the operating system credential store in the desktop app, or this browser profile in the PWA.
+    conversations are ordinary text files in app.assistant/chats. delete, move, search, or export them like other resources.
+    the retrieval index is temporary and rebuilds from document text. it is not a second hidden copy of your knowledge.
+
+  ask Notework
+    at home, choose open assistant. Notework retrieves compact relevant passages, shows their sources, and sends the question plus those passages to the selected model.
+    Ollama stays local when its endpoint is on this computer. a remote model receives the question and retrieved passages named in the assistant status.
+    source actions open the cited document. save last answer as knowledge creates an ordinary text file at home with a visible summary.
+
+  external agents
+    Codex, Claude Code, and other MCP clients use app settings → agent access instead. the retrieve and metadata tools give them the same compact knowledge access without making them rewrite metadata syntax.
+`;
+
 /** The introduction folder's files: names below the folder, then their text. */
 const contents: [string[], string][] = [
   [['notework.work.with.agent'], agents],
   [['notework.tutorial', 'notework.tutorial.navigation'], navigation],
-  [['notework.tutorial', 'notework.tutorial.filetypes'], filetypes]
+  [['notework.tutorial', 'notework.tutorial.filetypes'], filetypes],
+  [['notework.tutorial', 'notework.tutorial.knowledge'], knowledge],
+  [['notework.tutorial', 'notework.tutorial.assistant'], assistant]
 ];
 
 /** Whether the introduction was already added once (then it is only restored on request). */

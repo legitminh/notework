@@ -10,6 +10,7 @@
 //! local MCP gateway agents use, off until the person turns it on in app settings.
 //! `cli` opens paths given as `notework [path]`.
 mod agents;
+mod assistant;
 mod cli;
 mod fonts;
 mod fs;
@@ -422,6 +423,10 @@ pub fn run() {
             agents::agent_gateway_status,
             agents::agent_gateway_ready,
             agents::agent_gateway_reply,
+            assistant::assistant_credential_set,
+            assistant::assistant_credential_exists,
+            assistant::assistant_credential_delete,
+            assistant::assistant_chat,
             cli::cli_take,
             cli::cli_allow,
             cli::cli_release,

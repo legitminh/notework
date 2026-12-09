@@ -1,0 +1,71 @@
+import { test, expect } from '@playwright/test';
+
+const button = (page: import('@playwright/test').Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button`);
+
+test('visible model connections power a retrieved chat, transcript, and saved knowledge', async ({ page }) => {
+  let request: { messages: { role: string; content: string }[] } | undefined;
+  await page.route('http://127.0.0.1:11434/api/chat', async (route) => {
+    request = route.request().postDataJSON();
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: 'use home to return to the root [1].' } }) });
+  });
+  await page.goto('/');
+  await expect(button(page, 'create new file/folder')).toBeEnabled();
+  await button(page, 'create new file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill('guide');
+  await button(page, 'create text file').click();
+  await button(page, 'open').click();
+  await page.getByRole('textbox', { name: 'edit guide', exact: true }).fill('\\tag[help]\nreturn home from anywhere with the home action.');
+  await page.getByRole('group', { name: 'editor toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
+  await button(page, 'home').click();
+  await expect(button(page, 'app settings')).toBeEnabled();
+  await button(page, 'app settings').click();
+  await button(page, 'model connections').click();
+  await page.getByLabel('connection name').fill('local brain');
+  await page.getByRole('textbox', { name: 'model' }).fill('test-model');
+  await button(page, 'add model connection').click();
+  await expect(page.getByRole('heading', { name: /local brain/ })).toBeVisible();
+  await expect(page.getByText('app.assistant/connections', { exact: false })).toBeVisible();
+  await button(page, 'close app settings').click();
+
+  await button(page, 'open assistant').click();
+  await page.getByRole('textbox', { name: 'message' }).fill('how do I return home?');
+  await button(page, 'send message').click();
+  await expect(page.getByText('use home to return to the root [1].')).toBeVisible();
+  expect(request?.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('retrieved Notework knowledge') });
+  expect(request?.messages[0].content).toContain('guide');
+  await expect(page.getByText('saved in app.assistant/chats/', { exact: false })).toBeVisible();
+
+  await page.getByLabel('new file name').fill('answer.txt');
+  await button(page, 'save last answer as knowledge').click();
+  await expect(page.getByText('answer.txt added to home.')).toBeVisible();
+
+  const files = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const docs = await (await root.getDirectoryHandle('notework')).getDirectoryHandle('documents');
+    const found: Record<string, string> = {};
+    for await (const bucket of docs.values()) {
+      if (bucket.kind !== 'directory') continue;
+      for await (const entry of bucket.values()) {
+        if (entry.kind === 'file' && entry.name === 'answer.txt') found.answer = await (await entry.getFile()).text();
+        if (entry.kind !== 'directory' || entry.name !== 'app.assistant') continue;
+        found.config = await (await (await entry.getFileHandle('connections')).getFile()).text();
+        const chats = await entry.getDirectoryHandle('chats');
+        for await (const chat of chats.values()) if (chat.kind === 'file') found.chat = await (await chat.getFile()).text();
+      }
+    }
+    return found;
+  });
+  expect(files.config).toContain('provider="ollama"');
+  expect(files.chat).toContain('\\message[user]\nhow do I return home?');
+  expect(files.chat).toContain('\\sources[');
+  expect(files.answer).toContain('\\summary[how do I return home?]');
+});
+
+test('assistant directs an unconfigured user to model connections', async ({ page }) => {
+  await page.goto('/');
+  await expect(button(page, 'open assistant')).toBeEnabled();
+  await button(page, 'open assistant').click();
+  await expect(page.getByText('connect an Ollama, Anthropic, or OpenAI-compatible model')).toBeVisible();
+  await button(page, 'open model connections').click();
+  await expect(page.locator('#settings-heading')).toHaveText('model connections');
+});

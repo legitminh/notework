@@ -177,7 +177,7 @@ async function seedLegacyGraph(page: Page, options: { hideAdobe?: boolean; cycle
 }
 
 test('empty home, exact navigation order, native scrolling, and keyboard activation', async ({ page }) => {
-  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'app settings', 'create new file/folder']);
+  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'open assistant', 'app settings', 'create new file/folder']);
   await expect(page.locator('nav hr')).toHaveCount(1);
   await expect(page.getByRole('region', { name: 'current state' }).getByRole('heading', { name: 'home' })).toBeVisible();
   await expect(button(page, 'create new file/folder')).toBeEnabled();

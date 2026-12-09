@@ -104,7 +104,7 @@
     oncancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
     <Control onclick={onClose} disabled={busy}>exit search</Control>
     <h2 tabindex="-1" bind:this={heading}>find in contents</h2>
-    <p class="muted">search text in {label} and its reachable children. case insensitive, literal text. contents stay in this tab.</p>
+    <p class="muted">search text in {label} and its reachable children. case insensitive, literal text. filter with tag:CS, tag:"applied math", or -tag:draft. contents stay in this tab.</p>
     <label class="field">
       <span>containing text</span>
       <input bind:this={input} bind:value={query} type="search" placeholder="text, code, or punctuation…" autocomplete="off"
@@ -134,6 +134,7 @@
             <Action label={node.name} onSelect={() => { void open(node, hit.matches[0].position); }} disabled={busy}>
               <span class="resource-hint">{workspace.label(node)}</span>
             </Action>
+            {#if hit.metadata.tags.length}<p class="resource-hint">tags: {hit.metadata.tags.join(', ')}</p>{/if}
             {#each hit.matches as match}
               <Control class="content-match" onclick={() => { void open(node, match.position); }} disabled={busy}>
                 <span class="content-match-line">{match.line}:</span>

@@ -75,7 +75,7 @@ async function openAgents(page: Page) {
   await page.goto('/');
   await expect(button(page, 'app settings')).toBeEnabled();
   await button(page, 'app settings').click();
-  await button(page, 'agents').click();
+  await button(page, 'agent access').click();
 }
 
 async function createProfile(page: Page, name: string) {
@@ -142,6 +142,15 @@ test('agents work only within their profile’s actions and resources, asking wh
   expect((await pending).isError).toBe(false);
   expect((await agent(page, profile, 'read', { uri })).json.text).toBe('hello\nagents');
 
+  // Metadata changes are a compact operation; the agent never has to compose the visible syntax.
+  pending = agent(page, profile, 'metadata', { uri, add_tags: ['CS', 'math'], add_aliases: ['agent plan'], summary: 'a test plan' });
+  await approval.getByRole('button', { name: 'allow' }).click();
+  expect((await pending).json).toMatchObject({ changed: true, metadata: { tags: ['CS', 'math'], aliases: ['agent plan'], summary: 'a test plan' } });
+  expect((await agent(page, profile, 'read', { uri })).json).toMatchObject({
+    metadata: { tags: ['CS', 'math'], aliases: ['agent plan'], summary: 'a test plan' },
+    text: '\\tag[CS, math]\n\\alias[agent plan]\n\\summary[a test plan]\n\nhello\nagents'
+  });
+
   // Edits must name text that occurs once; never-allowed actions are refused.
   expect((await agent(page, profile, 'edit', { uri, old_text: 'missing', new_text: 'x' })).text).toContain('was not found');
   expect((await agent(page, profile, 'delete', { uri })).text).toContain('may not delete');
@@ -149,8 +158,12 @@ test('agents work only within their profile’s actions and resources, asking wh
 
   // Searching finds only what the profile may read.
   await choose(page, 'search', 'allow');
+  expect((await agent(page, profile, 'search', { query: 'tag:CS -tag:draft', in: 'contents' })).json.results)
+    .toEqual([expect.objectContaining({ name: 'plan.md', metadata: expect.objectContaining({ tags: ['CS', 'math'] }) })]);
+  expect((await agent(page, profile, 'retrieve', { query: 'test plan', tags: ['math'] })).json.results)
+    .toEqual([expect.objectContaining({ name: 'plan.md', line: 1, metadata: expect.objectContaining({ summary: 'a test plan' }) })]);
   expect((await agent(page, profile, 'search', { query: 'agents', in: 'contents' })).json.results)
-    .toEqual([expect.objectContaining({ name: 'plan.md', matches: [{ line: 2, text: 'agents' }] })]);
+    .toEqual([expect.objectContaining({ name: 'plan.md', matches: [{ line: 6, text: 'agents' }] })]);
   expect((await agent(page, profile, 'search', { query: 'plan' })).json.results).toEqual([expect.objectContaining({ name: 'plan.md' })]);
 
   // A paused profile is refused, and its activity is listed.

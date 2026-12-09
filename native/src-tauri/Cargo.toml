@@ -25,6 +25,8 @@ sha2 = "0.10"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 # Agent gateway: a small HTTP server for the local MCP endpoint (127.0.0.1 only).
 tiny_http = "0.12"
+# Model API keys live in the operating system credential store, never in notes.
+keyring = "4.2"
 
 [profile.release]
 codegen-units = 1
