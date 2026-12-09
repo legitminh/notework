@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { LineTextBox, type TextBoxController } from '@legitminh/keyflow';
   import Action from './Action.svelte';
   import ChoiceMenu from './ChoiceMenu.svelte';
-  import { submitOnEnter } from '../form-shortcuts';
   import { loadAssistantConfig, saveAssistantConfig, type AssistantConfig, type ModelConnection, type ModelProvider } from '../assistant-config';
   import { deleteModelCredential, modelCredentialExists, setModelCredential } from '../model-gateway';
   import { isNativeApp } from '../native-fs';
@@ -13,7 +13,7 @@
   let loading = $state(true), working = $state(false), message = $state(''), error = $state('');
   let name = $state(''), provider = $state<ModelProvider>('ollama'), endpoint = $state('http://127.0.0.1:11434'), model = $state(''), secret = $state('');
   let credentials = $state<Record<string, boolean>>({});
-  let form: HTMLFormElement;
+  let form: HTMLFormElement, secretBox = $state<TextBoxController>();
   const providers = [{ id: 'ollama', label: 'Ollama' }, { id: 'openai-compatible', label: 'OpenAI-compatible' }, { id: 'anthropic', label: 'Anthropic' }];
 
   onMount(async () => {
@@ -40,6 +40,9 @@
     if (working || !form.reportValidity()) return;
     error = ''; message = ''; working = true;
     try {
+      if (!name.trim()) throw new Error('connection name is required.');
+      if (!endpoint.trim()) throw new Error('endpoint is required.');
+      if (!model.trim()) throw new Error('model is required.');
       const url = new URL(endpoint.trim());
       if (!['http:', 'https:'].includes(url.protocol)) throw new Error('endpoint must use http or https.');
       if (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new Error('unencrypted endpoints are allowed only on this computer.');
@@ -90,12 +93,20 @@
 {#if !loading && !config.connections.length}<p class="muted">no model connections yet.</p>{/if}
 
 <h2>add connection</h2>
-<form bind:this={form} use:submitOnEnter onsubmit={add}>
-  <label class="field"><span>connection name</span><input bind:value={name} required maxlength="100" autocomplete="off" /></label>
+<form bind:this={form} onsubmit={add}>
+  <LineTextBox class="model-textbox" bind:value={name} label="connection name" placeholder="connection name"
+    required maxlength={100} autocomplete="off" disabled={working} />
   <ChoiceMenu label="provider" value={provider} choices={providers} onchange={chooseProvider} disabled={working} />
-  <label class="field"><span>endpoint</span><input bind:value={endpoint} required type="url" autocomplete="url" /></label>
-  <label class="field"><span>model</span><input bind:value={model} required autocomplete="off" /></label>
-  <label class="field"><span>API key (optional)</span><input bind:value={secret} type="password" autocomplete="new-password" /></label>
+  <LineTextBox class="model-textbox" bind:value={endpoint} label="endpoint" placeholder="model endpoint"
+    required inputmode="url" autocomplete="url" spellcheck={false} disabled={working} />
+  <LineTextBox class="model-textbox" bind:value={model} label="model" placeholder="model name"
+    required autocomplete="off" spellcheck={false} disabled={working} />
+  <div class="secret-field">
+    <span>API key (optional)</span>
+    <Action label={secret ? 'edit API key' : 'enter API key'} onSelect={() => { void secretBox?.enter(); }} disabled={working} />
+    <LineTextBox class="model-textbox secret-input" bind:this={secretBox} bind:value={secret} label="API key"
+      placeholder="API key" showEntry={false} autocomplete="new-password" autocapitalize="none" spellcheck={false} disabled={working} />
+  </div>
   <Action label="add model connection" onSelect={() => form.requestSubmit()} disabled={working} />
 </form>
 {#if message}<p class="muted" role="status">{message}</p>{/if}
@@ -104,4 +115,7 @@
 <style>
   .model-connection { border-block-start: 1px solid var(--tertiary); padding-block: .5rem; }
   h3 { margin-block: 0 .25rem; }
+  .secret-field { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block: .75rem; font-size: .5em; }
+  :global(.model-textbox) { --textbox-width: min(36em, calc(100vw - 4rem)); }
+  :global(.secret-input textarea) { -webkit-text-security: disc; }
 </style>

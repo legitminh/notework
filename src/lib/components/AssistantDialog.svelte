@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { InputFrame } from '@legitminh/keyflow';
+  import { InputFrame, LineTextBox, TextBox, type TextBoxController } from '@legitminh/keyflow';
   import Action from './Action.svelte';
   import Control from './Control.svelte';
   import ChoiceMenu from './ChoiceMenu.svelte';
@@ -19,7 +19,7 @@
   let { workspace, onOpen, onSettings, onClose }: {
     workspace: Workspace; onOpen: (node: StateNode) => void; onSettings: () => void; onClose: () => void;
   } = $props();
-  let dialog = $state<HTMLDialogElement>(), input = $state<HTMLTextAreaElement>();
+  let dialog = $state<HTMLDialogElement>(), input = $state<TextBoxController>();
   let config = $state<AssistantConfig>({ connections: [] }), connectionId = $state('');
   let messages = $state.raw<ChatMessage[]>([]), sources = $state.raw<KnowledgeResult[]>([]);
   let prompt = $state(''), busy = $state(false), error = $state(''), status = $state('');
@@ -35,7 +35,7 @@
       try {
         config = (await loadAssistantConfig(workspace)).config;
         connectionId = config.default ?? config.connections[0]?.id ?? '';
-        await tick(); input?.focus();
+        await tick(); await input?.enter();
       } catch (cause) { error = String(cause); }
     })();
     return () => element.close();
@@ -59,6 +59,7 @@
   async function send() {
     const text = prompt.trim(), selected = connection;
     if (!text || !selected || busy) return;
+    await input?.exit();
     prompt = ''; error = ''; status = 'retrieving relevant knowledge…'; busy = true;
     messages = [...messages, { role: 'user', content: text }];
     try {
@@ -74,7 +75,7 @@
       await saveTranscript();
       status = `saved in app.assistant/chats/${chatFile}`;
     } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); status = ''; }
-    finally { busy = false; await tick(); input?.focus(); }
+    finally { busy = false; }
   }
 
   async function saveKnowledge() {
@@ -106,8 +107,9 @@
           <article class:assistant-answer={message.role === 'assistant'}><h3>{message.role}</h3><p>{message.content}</p></article>
         {/each}
       </section>
-      <label class="field"><span>message</span><textarea bind:this={input} bind:value={prompt} rows="5" disabled={busy}
-        onkeydown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void send(); } }}></textarea></label>
+      <TextBox bind:this={input} bind:value={prompt} label="message" placeholder="ask about your Notework knowledge"
+        rows={5} disabled={busy} exitOnShiftEnter={false}
+        onkeydown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') { event.preventDefault(); void send(); } }} />
       <Action label="send message" onSelect={() => { void send(); }} disabled={busy || !prompt.trim()} />
       {#if sources.length}
         <h3>sources used</h3>
@@ -117,7 +119,8 @@
       {/if}
       {#if latestAnswer}
         <h3>add the last answer as knowledge</h3>
-        <label class="field"><span>new file name</span><input bind:value={knowledgeName} autocomplete="off" disabled={busy} /></label>
+        <LineTextBox bind:value={knowledgeName} label="new file name" placeholder="knowledge file name"
+          autocomplete="off" disabled={busy} />
         <Action label="save last answer as knowledge" onSelect={() => { void saveKnowledge(); }} disabled={busy || !knowledgeName.trim()} />
       {/if}
     {:else}
@@ -135,5 +138,4 @@
   article { border-inline-start: 2px solid var(--tertiary); padding-inline: .6rem; white-space: pre-wrap; }
   article.assistant-answer { border-color: var(--primary); }
   article p { font-size: .65em; line-height: 1.5; }
-  textarea { width: 100%; resize: vertical; font: inherit; color: var(--primary); background: var(--background); border: 1px solid var(--tertiary); padding: .6em; }
 </style>

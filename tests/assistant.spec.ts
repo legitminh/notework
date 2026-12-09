@@ -1,6 +1,16 @@
 import { test, expect } from '@playwright/test';
 
 const button = (page: import('@playwright/test').Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button`);
+async function fillLineBox(page: import('@playwright/test').Page, label: string, value: string) {
+  const entry = page.getByRole('button', { name: label, exact: true });
+  await entry.focus();
+  await page.keyboard.press('Enter');
+  const editor = page.getByRole('textbox', { name: label, exact: true });
+  await expect(editor).toBeFocused();
+  await editor.fill(value);
+  await page.keyboard.press('Enter');
+  await expect(entry).toBeFocused();
+}
 
 test('visible model connections power a retrieved chat, transcript, and saved knowledge', async ({ page }) => {
   let request: { messages: { role: string; content: string }[] } | undefined;
@@ -20,22 +30,24 @@ test('visible model connections power a retrieved chat, transcript, and saved kn
   await expect(button(page, 'app settings')).toBeEnabled();
   await button(page, 'app settings').click();
   await button(page, 'model connections').click();
-  await page.getByLabel('connection name').fill('local brain');
-  await page.getByRole('textbox', { name: 'model' }).fill('test-model');
+  await fillLineBox(page, 'connection name', 'local brain');
+  await fillLineBox(page, 'model', 'test-model');
   await button(page, 'add model connection').click();
   await expect(page.getByRole('heading', { name: /local brain/ })).toBeVisible();
   await expect(page.getByText('app.assistant/connections', { exact: false })).toBeVisible();
   await button(page, 'close app settings').click();
 
   await button(page, 'open assistant').click();
-  await page.getByRole('textbox', { name: 'message' }).fill('how do I return home?');
-  await button(page, 'send message').click();
+  const message = page.getByRole('textbox', { name: 'message' });
+  await expect(message).toBeFocused();
+  await message.fill('how do I return home?');
+  await message.press('Control+Enter');
   await expect(page.getByText('use home to return to the root [1].')).toBeVisible();
   expect(request?.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('retrieved Notework knowledge') });
   expect(request?.messages[0].content).toContain('guide');
   await expect(page.getByText('saved in app.assistant/chats/', { exact: false })).toBeVisible();
 
-  await page.getByLabel('new file name').fill('answer.txt');
+  await fillLineBox(page, 'new file name', 'answer.txt');
   await button(page, 'save last answer as knowledge').click();
   await expect(page.getByText('answer.txt added to home.')).toBeVisible();
 
