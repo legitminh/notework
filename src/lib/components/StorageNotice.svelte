@@ -9,6 +9,7 @@
   let dismissed = $state.raw<unknown>();
   const repositoryId = $derived(error instanceof GitHubApiError && error.canReconnect && error.repositoryId &&
     recovery.available(error.repositoryId) ? error.repositoryId : undefined);
+  const repository = $derived(repositoryId ? recovery.label(repositoryId) : undefined);
 
   async function reconnect(id: string) {
     const before = error;
@@ -18,7 +19,7 @@
 
 {#if error !== dismissed}
   <div class="notice">
-    <p {role}>{typeof error === 'string' ? error : storageError(error)}</p>
+    <p {role}>{repository ? `${repository} is unavailable because its GitHub connection needs attention. ` : ''}{typeof error === 'string' ? error : storageError(error)}{repositoryId ? ' reconnect this resource here, or open its configure screen to reconnect or delete it.' : ''}</p>
     {#if repositoryId}
       <Control onclick={() => reconnect(repositoryId!)}>reconnect GitHub</Control>
     {/if}

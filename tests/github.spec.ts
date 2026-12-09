@@ -252,6 +252,9 @@ test('an expired token can be replaced from the error without losing the open dr
 
   repo.rotateToken('test-token-startup');
   await page.reload();
+  await expect(page.locator('[data-action="notebook/"]')).toHaveClass(/unavailable-resource/);
+  await expect(notice).toContainText('example/notebook is unavailable');
+  await expect(notice).toContainText('reconnect this resource here');
   await expect(reconnect).toBeVisible();
   await reconnect.click();
   await expect(dialog.getByLabel('new personal access token')).toBeFocused();

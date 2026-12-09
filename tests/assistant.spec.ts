@@ -12,7 +12,7 @@ async function fillLineBox(page: import('@playwright/test').Page, label: string,
   await expect(entry).toBeFocused();
 }
 
-test('visible model connections power a retrieved chat, transcript, and saved knowledge', async ({ page }) => {
+test('assistant pane uses scoped retrieval and saves loadable conversations', async ({ page }) => {
   let request: { messages: { role: string; content: string }[] } | undefined;
   await page.route('http://127.0.0.1:11434/api/chat', async (route) => {
     request = route.request().postDataJSON();
@@ -38,18 +38,19 @@ test('visible model connections power a retrieved chat, transcript, and saved kn
   await button(page, 'close app settings').click();
 
   await button(page, 'open assistant').click();
+  await expect(page.getByRole('navigation', { name: 'assistant toolbar' })).toBeVisible();
+  await expect(button(page, 'return to nav')).toBeVisible();
+  await expect(button(page, 'scope: home')).toBeVisible();
+  await expect(button(page, 'diary: off')).toBeVisible();
+  await expect(button(page, 'learn: on')).toBeVisible();
   const message = page.getByRole('textbox', { name: 'message' });
   await expect(message).toBeFocused();
   await message.fill('how do I return home?');
-  await message.press('Control+Enter');
+  await message.press('Shift+Enter');
   await expect(page.getByText('use home to return to the root [1].')).toBeVisible();
   expect(request?.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('retrieved Notework knowledge') });
   expect(request?.messages[0].content).toContain('guide');
   await expect(page.getByText('saved in app.assistant/chats/', { exact: false })).toBeVisible();
-
-  await fillLineBox(page, 'new file name', 'answer.txt');
-  await button(page, 'save last answer as knowledge').click();
-  await expect(page.getByText('answer.txt added to home.')).toBeVisible();
 
   const files = await page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();
@@ -58,7 +59,6 @@ test('visible model connections power a retrieved chat, transcript, and saved kn
     for await (const bucket of docs.values()) {
       if (bucket.kind !== 'directory') continue;
       for await (const entry of bucket.values()) {
-        if (entry.kind === 'file' && entry.name === 'answer.txt') found.answer = await (await entry.getFile()).text();
         if (entry.kind !== 'directory' || entry.name !== 'app.assistant') continue;
         found.config = await (await (await entry.getFileHandle('connections')).getFile()).text();
         const chats = await entry.getDirectoryHandle('chats');
@@ -70,7 +70,8 @@ test('visible model connections power a retrieved chat, transcript, and saved kn
   expect(files.config).toContain('provider="ollama"');
   expect(files.chat).toContain('\\message[user]\nhow do I return home?');
   expect(files.chat).toContain('\\sources[');
-  expect(files.answer).toContain('\\summary[how do I return home?]');
+  await button(page, 'return to nav').click();
+  await expect(button(page, 'open assistant')).toBeVisible();
 });
 
 test('assistant directs an unconfigured user to model connections', async ({ page }) => {

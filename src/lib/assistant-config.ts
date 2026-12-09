@@ -14,12 +14,20 @@ export interface ModelConnection {
   model: string;
   credential?: string;
 }
-export interface AssistantConfig { connections: ModelConnection[]; default?: string }
+export interface AssistantConfig {
+  connections: ModelConnection[];
+  default?: string;
+  scope?: string;
+  biography?: string;
+  diary?: boolean;
+  learn?: boolean;
+}
 
 export const ASSISTANT_FOLDER = 'app.assistant';
 export const ASSISTANT_CONFIG = 'connections';
 const connectionBlock = /^\\assistant_connection\[\s*\n([\s\S]*?)^\][ \t]*$/gmi;
 const defaultLine = /^\\assistant_default\[((?:\\.|[^\\\]\r\n])*)\][ \t]*$/mi;
+const preferenceLine = /^\\assistant_(scope|biography|diary|learn)\[((?:\\.|[^\\\]\r\n])*)\][ \t]*$/gmi;
 
 export function parseAssistantConfig(text: string): AssistantConfig {
   const connections: ModelConnection[] = [];
@@ -36,7 +44,13 @@ export function parseAssistantConfig(text: string): AssistantConfig {
       ...(typeof values.credential === 'string' && values.credential ? { credential: values.credential } : {}) });
   }
   const selected = defaultLine.exec(text)?.[1].replace(/\\(.)/g, '$1').trim();
-  return { connections, ...(selected && connections.some(({ id }) => id === selected) ? { default: selected } : {}) };
+  const config: AssistantConfig = { connections, ...(selected && connections.some(({ id }) => id === selected) ? { default: selected } : {}) };
+  for (const match of text.matchAll(preferenceLine)) {
+    const value = match[2].replace(/\\(.)/g, '$1').trim();
+    if (match[1] === 'diary' || match[1] === 'learn') config[match[1]] = value === 'on';
+    else if (value) config[match[1] as 'scope' | 'biography'] = value;
+  }
+  return config;
 }
 
 export function serializeAssistantConfig(config: AssistantConfig) {
@@ -51,6 +65,11 @@ export function serializeAssistantConfig(config: AssistantConfig) {
     ']'
   ].join('\n'));
   if (config.default) blocks.unshift(`\\assistant_default[${config.default.replace(/\\/g, '\\\\').replace(/\]/g, '\\]')}]`);
+  const escaped = (value: string) => value.replace(/\\/g, '\\\\').replace(/\]/g, '\\]');
+  if (config.scope) blocks.unshift(`\\assistant_scope[${escaped(config.scope)}]`);
+  if (config.biography) blocks.unshift(`\\assistant_biography[${escaped(config.biography)}]`);
+  if (config.learn !== undefined) blocks.unshift(`\\assistant_learn[${config.learn ? 'on' : 'off'}]`);
+  if (config.diary !== undefined) blocks.unshift(`\\assistant_diary[${config.diary ? 'on' : 'off'}]`);
   blocks.unshift('\\index[exclude]');
   return blocks.join('\n\n') + '\n';
 }
@@ -114,4 +133,23 @@ export async function saveAssistantChat(workspace: Workspace, name: string, text
   if (!format) throw new Error('the chat transcript is not a text file.');
   await writeResourceContent(handle, node.storage, encodedChunks([text], format));
   return node;
+}
+
+export async function listAssistantChats(workspace: Workspace) {
+  const folder = await assistantFolder(workspace);
+  if (!folder) return [];
+  const chats = await child(workspace, folder, 'chats');
+  if (!chats || chats.kind !== 'directory') return [];
+  return (await workspace.children(chats.id)).filter((node) => node.kind === 'file').sort((a, b) => b.name.localeCompare(a.name));
+}
+
+export async function loadAssistantChat(workspace: Workspace, node: StateNode) {
+  const file = await (await workspace.handle(node.id) as LocalFile).getFile();
+  const format = await inspectTextFile(file, workspace.format(node.id));
+  if (!format) throw new Error('the conversation is not text.');
+  let text = '';
+  for await (const chunk of decodedChunks(file, format)) text += chunk;
+  const messages = [...text.matchAll(/^\\message\[(user|assistant)\]\s*\n([\s\S]*?)(?=^\\message\[|^\\sources\[|$)/gmi)]
+    .map((match) => ({ role: match[1].toLowerCase() as 'user' | 'assistant', content: match[2].trim() }));
+  return { messages, created: /^\\assistant_chat\[[^\]]*created=([^,\]]+)/mi.exec(text)?.[1]?.trim() };
 }

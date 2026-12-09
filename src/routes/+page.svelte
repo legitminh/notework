@@ -128,7 +128,7 @@
           const count = (githubPollFailures.get(source.id)?.count ?? 0) + 1;
           const required = error instanceof GitHubApiError ? error.retryAt : 0;
           githubPollFailures.set(source.id, { count, next: Math.max(required, Date.now() + Math.min(900_000, 60_000 * 2 ** Math.min(4, count - 1))) });
-          githubError = error;
+          recordGitHubError(error);
           if (required) { githubPausedUntil = required; break; }
         }
       }
@@ -194,6 +194,7 @@
   let storageMessage = $state('');
   let updateInstalled = $state(false);
   let githubError = $state.raw<unknown>();
+  let unavailableGitHub = $state.raw(new Set<string>());
   let githubReconnect = $state.raw<{ id: string; connection: GitHubConnection; close: (reconnected: boolean) => void }>();
   let githubConflict = $state.raw<{ conflict: GitHubConflict; choose: (value?: Blob | null) => void }>();
   const resolveGitHubConflict: ResolveGitHubConflict = (conflict) => new Promise((choose) => {
@@ -238,8 +239,9 @@
   /** The folder a link is being created from (null is home); undefined when not linking. */
   let linkOrigin = $state.raw<StateNode | null | undefined>(undefined);
   const linking = $derived(linkOrigin !== undefined);
-  /** Relocating and linking both pick a resource in nav mode instead of opening files. */
-  const choosing = $derived(!!relocateTarget || linking);
+  let assistantPick = $state<'scope' | 'biography' | null>(null);
+  /** Relocating, linking, and assistant folder selection use nav mode instead of opening files. */
+  const choosing = $derived(!!relocateTarget || linking || !!assistantPick);
   /** Items chosen in multiselect; null when not multiselecting. */
   let selection = $state.raw<StateNode[] | null>(null);
   const selecting = $derived(selection !== null);
@@ -261,6 +263,19 @@
   let contentIndex = $state.raw<ContentSearch>();
   let searchMenu = $state(false);
   let assistantOpen = $state(false);
+  let assistantMounted = $state(false);
+  let assistantScope = $state.raw<StateNode | null>(null);
+  let assistantBiography = $state.raw<StateNode | null>(null);
+  function openAssistant() { assistantMounted = true; assistantOpen = true; panel = null; state_viewport.viewport?.scrollTo({ top: 0 }); }
+  function pickAssistantFolder(kind: 'scope' | 'biography') { assistantPick = kind; assistantOpen = false; panel = null; }
+  async function cancelAssistantPick() { assistantPick = null; assistantOpen = true; await tick(); state_viewport.viewport?.scrollTo({ top: 0 }); }
+  function chooseAssistantFolder(node: StateNode | null) {
+    if (!assistantPick || (node && node.kind !== 'directory')) return;
+    if (assistantPick === 'scope') assistantScope = node;
+    else if (node) assistantBiography = node;
+    assistantPick = null; assistantOpen = true;
+    state_viewport.viewport?.scrollTo({ top: 0 });
+  }
   function closeSearchMenu() {
     if (!searchMenu) return;
     searchMenu = false;
@@ -304,8 +319,18 @@
   const entryLabel = (node: StateNode) => (isChild(node) ? 'child: ' : '') + node.name + (node.kind === 'directory' ? '/' : '');
   setGitHubRecovery({
     available: (id) => githubSources.some((source) => source.id === id),
+    label: (id) => {
+      const connection = workspace.github(id)?.connection;
+      return connection ? `${connection.owner}/${connection.repo}` : undefined;
+    },
     reconnect: reconnectGitHub
   });
+
+  function recordGitHubError(error: unknown) {
+    githubError = error;
+    if (error instanceof GitHubApiError && error.canReconnect && error.repositoryId)
+      unavailableGitHub = new Set([...unavailableGitHub, error.repositoryId]);
+  }
 
   onMount(() => {
     const appearance = matchMedia('(prefers-color-scheme: dark)');
@@ -358,7 +383,7 @@
       const synced = await Promise.allSettled(workspace.data.sources.map((item) => workspace.github(item.id)?.sync()));
       const failed = synced.find((result) => result.status === 'rejected' && result.reason instanceof GitHubApiError && result.reason.canReconnect)
         ?? synced.find((result) => result.status === 'rejected');
-      if (failed?.status === 'rejected') githubError = failed.reason;
+      if (failed?.status === 'rejected') recordGitHubError(failed.reason);
       await workspace.pruneMissing();
       // Every app starts with the introduction at home, once; app settings can restore it.
       if (appStorage && !introductionAdded()) {
@@ -537,7 +562,7 @@
             await repository.sync();
             if (version === navigationVersion) clearGitHubError(repository.id);
           } catch (error) {
-            if (version === navigationVersion) githubError = error;
+            if (version === navigationVersion) recordGitHubError(error);
           }
         }
       }
@@ -573,7 +598,7 @@
       busy = true;
       try { await repository.sync(); clearGitHubError(repository.id); }
       catch (error) {
-        githubError = error;
+        recordGitHubError(error);
         if (error instanceof GitHubApiError && error.canReconnect) return;
       }
       finally { busy = false; }
@@ -1341,7 +1366,7 @@
       panel = null;
       return true;
     } catch (error) {
-      githubError = error;
+      recordGitHubError(error);
       return false;
     } finally {
       busy = false;
@@ -1351,6 +1376,7 @@
 
   function clearGitHubError(id: string) {
     if (!(githubError instanceof GitHubApiError) || githubError.repositoryId === id) githubError = undefined;
+    if (unavailableGitHub.has(id)) { const next = new Set(unavailableGitHub); next.delete(id); unavailableGitHub = next; }
   }
 
   function reconnectGitHub(id: string) {
@@ -1382,7 +1408,7 @@
       workspace.forget(nodeId(id));
       await saveWorkspace(workspace.data);
       await refresh();
-    } catch (error) { githubError = error; }
+    } catch (error) { recordGitHubError(error); }
     finally { busy = false; }
   }
 
@@ -1393,7 +1419,7 @@
     if (repository) {
       busy = true;
       try { await repository.sync(); clearGitHubError(repository.id); }
-      catch (error) { githubError = error; }
+      catch (error) { recordGitHubError(error); }
       finally { busy = false; }
     }
     await refresh();
@@ -1418,12 +1444,24 @@
           <p>choose a resource to link from {linkOrigin ? linkOrigin.name + '/' : 'home'}</p>
           <Control class="cancel-relocate" onclick={cancelLink} disabled={busy || loading} keys="esc">cancel link</Control>
         </aside>
+      {:else if assistantPick}
+        <aside class="relocate-banner" aria-label={`choose assistant ${assistantPick}`} aria-live="polite">
+          <p>choose {assistantPick === 'scope' ? 'the assistant scope' : 'your biography folder'}</p>
+          <Control class="cancel-relocate" onclick={() => { void cancelAssistantPick(); }} disabled={busy || loading} keys="esc">cancel choosing</Control>
+        </aside>
       {:else if selection && !editing && !creating}
         <aside class="relocate-banner" aria-label="multiselect" aria-live="polite">
           <p>multiselect · {itemCount(selection.length)} selected</p>
           <Control class="cancel-relocate" onclick={endMultiselect} disabled={busy || loading} keys="esc">end multiselect</Control>
         </aside>
       {/if}
+      {#if assistantMounted}
+        <div hidden={!assistantOpen} class="assistant-screen"><AssistantDialog {workspace} active={assistantOpen} bind:scope={assistantScope} bind:biography={assistantBiography}
+          onPickScope={() => pickAssistantFolder('scope')} onPickBiography={() => pickAssistantFolder('biography')}
+          onOpen={(node) => { assistantOpen = false; void navigate(node.id); }}
+          onSettings={() => { assistantOpen = false; void showSettings('models'); }} onClose={() => { assistantOpen = false; }} /></div>
+      {/if}
+      {#if !assistantOpen}
       {#if creating && (!current || current.kind === 'directory')}
         <CreateAsset path={current ? workspace.label(current) : 'home'} machineFolder={current?.storage === 'local'} githubFolder={current?.storage === 'github'}
           {busy} supported={canCreateHere} error={message} onCreate={createAtFolder} onLink={startLink}
@@ -1457,6 +1495,10 @@
             {#if current.missing}
               <p class="notice">{current.name} is missing. its links and place in Notework are preserved.</p>
               {#if current.storage === 'local'}<Action label={`reconnect ${current.name}`} onSelect={reconnectMissing} disabled={busy || loading} />{/if}
+            {/if}
+            {#if unavailableGitHub.has(current.sourceId)}
+              <p class="notice">this GitHub resource is unavailable because its connection needs attention.</p>
+              <Action label={`reconnect ${current.name}`} onSelect={() => { void reconnectGitHub(current!.sourceId); }} disabled={busy || loading} />
             {/if}
             {#if current.kind === 'directory' && !current.missing}
               <Action label="refresh folder" onSelect={refreshFolder} disabled={busy || loading} />
@@ -1517,7 +1559,7 @@
             <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
           {/if}
         {:else}
-          <Action label="open assistant" onSelect={() => { assistantOpen = true; }} disabled={busy || loading} />
+          <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
           <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
           <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
         {/if}
@@ -1535,35 +1577,40 @@
           {#if linking}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLinkTarget(node)} disabled={busy || loading || node.id === (linkOrigin?.id ?? ROOT)} />
-              <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
+            </div>
+          {:else if assistantPick && node.kind === 'directory'}
+            <div class="file-navigation-row">
+              <Action label="choose" onSelect={() => chooseAssistantFolder(node)} disabled={busy || loading} />
+              <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading} />
             </div>
           {:else if relocateTarget && node.kind === 'directory'}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLocation(node)} disabled={busy || loading} />
-              <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
           {:else if !choosing && selection}
             <div class="file-navigation-row" class:selected={selectedIds.has(node.id)}>
               <Action label={selectedIds.has(node.id) ? 'unselect' : 'select'} onSelect={() => toggleSelected(node)} disabled={busy || loading} />
-              <Action label={node.name + (node.kind === 'directory' ? '/' : '')} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={node.name + (node.kind === 'directory' ? '/' : '')} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
             </div>
           {:else if !choosing && node.kind === 'file' && !node.missing && directChildIds.has(node.id) && (!current || current.kind === 'directory')}
             <div class="file-navigation-row">
               <Action label="open" onSelect={() => { void openNode(node); }} disabled={busy || loading} />
-              <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading} />
+              <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading} />
             </div>
           {:else if !choosing && node.kind === 'directory' && directChildIds.has(node.id) && mainFiles.has(node.id)}
             {@const main = mainFiles.get(node.id)!}
             <div class="file-navigation-row">
               <Action label="open" onSelect={() => { void openNode(main); }} disabled={busy || loading} />
-              <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
           {:else}
-            <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
+            <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
               dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
           {/if}
         {/each}
@@ -1599,6 +1646,8 @@
           {/if}
           {#if current.missing}
             <p class="notice">this {resourceType} is missing. open configure {resourceType} to reconnect it or delete its saved connection.</p>
+          {:else if unavailableGitHub.has(current.sourceId)}
+            <p class="notice">this GitHub resource is unavailable. open configure {resourceType} to reconnect its token or delete the resource.</p>
           {:else if current.kind === 'file' && !choosing}
             {#key `${current.uri}:${githubPullRevision}`}
               <FilePreview {workspace} node={current} {wrapLines} {prettyFontSize} {prettyMargin} {showLineNumbers}
@@ -1609,10 +1658,12 @@
           {/if}
         {:else}
           <h1>home</h1>
-          {#if relocateTarget}<Action label="choose" onSelect={() => chooseLocation(null)} disabled={busy || loading} />{/if}
+          {#if relocateTarget}<Action label="choose" onSelect={() => chooseLocation(null)} disabled={busy || loading} />
+          {:else if assistantPick === 'scope'}<Action label="choose home" onSelect={() => chooseAssistantFolder(null)} disabled={busy || loading} />{/if}
           <p class="path">virtual folder · {edges.length} {edges.length === 1 ? 'item' : 'items'} from connected sources</p>
         {/if}
       </section>
+      {/if}
       {/if}
     </main>
   </Document>
@@ -1705,10 +1756,6 @@
   {#if !(editing && current)}<GitHubSyncProgress />{/if}
   {#if heldModifier && !globalSearch && !contentSearch && !searchMenu}<aside class="modifier-hints" aria-label="Command and Control shortcuts">C · copy &nbsp; V · paste &nbsp; F · search text in folder children &nbsp; P · search file in folder children &nbsp; Shift+F · search text in all files &nbsp; Shift+P · search file in all files &nbsp; S · save{#if isNativeApp()} &nbsp; Shift+T · new window{/if}</aside>{/if}
   {#if searchMenu}<SearchMenu onChoose={beginSearch} onClose={closeSearchMenu} />{/if}
-  {#if assistantOpen}<AssistantDialog {workspace}
-    onOpen={(node) => { assistantOpen = false; void navigate(node.id); }}
-    onSettings={() => { assistantOpen = false; void showSettings('models'); }}
-    onClose={() => { assistantOpen = false; }} />{/if}
   {#if contentSearch && contentIndex}<ContentSearchDialog {workspace} index={contentIndex} from={searchFrom}
     label={searchLabel} {graphRevision}
     onOpen={async (node, position) => {
