@@ -362,6 +362,39 @@ test('search spans connected sources from any file and respects hidden children'
   await expect(page.locator('.search-status')).toContainText('1 result found');
 });
 
+test('tag search respects folder scope and all-resource scope', async ({ page }) => {
+  await connectDocuments(page);
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const documents = await root.getDirectoryHandle('Documents');
+    const adobe = await documents.getDirectoryHandle('Adobe');
+    const write = async (handle: FileSystemFileHandle, text: string) => {
+      const stream = await handle.createWritable(); await stream.write(text); await stream.close();
+    };
+    await write(await adobe.getFileHandle('notes.txt'), '\\tag[research, local]\nA nested note.');
+    await write(await documents.getFileHandle('readme.txt'), '\\tag[research, outside]\nOutside the Adobe folder.');
+  });
+  await button(page, 'Documents/').click(); await button(page, 'Adobe/').click();
+
+  await button(page, 'search').click();
+  await page.getByRole('dialog', { name: 'search', exact: true })
+    .getByRole('button', { name: 'search file in folder children', exact: true }).click();
+  let dialog = page.getByRole('dialog', { name: 'search files in folder children', exact: true });
+  await dialog.getByRole('searchbox').fill('tag:research');
+  await expect(dialog.locator('.search-status')).toContainText('1 result found');
+  await expect(dialog.locator('.search-result-row')).toContainText('tags: research, local');
+  await expect(dialog.locator('[data-action="notes.txt"] button')).toBeVisible();
+  await dialog.getByRole('button', { name: 'exit search', exact: true }).click();
+
+  await openAllFileSearch(page);
+  dialog = page.getByRole('dialog', { name: 'search all files', exact: true });
+  await dialog.getByRole('searchbox').fill('tag:research -tag:local');
+  await expect(dialog.locator('.search-status')).toContainText('1 result found');
+  await expect(dialog.locator('.search-result-row')).toContainText('tags: research, outside');
+  await expect(dialog.locator('[data-action="readme.txt"] button')).toBeVisible();
+  await expect(dialog.locator('[data-action="notes.txt"] button')).toHaveCount(0);
+});
+
 for (const mode of ['navigation', 'Cmd/Ctrl+Shift+P'] as const) {
   test(`${mode} search ranks most recently edited files first`, async ({ page }) => {
     await connectDocuments(page);

@@ -2,7 +2,8 @@ import { isMissing, type LocalDirectory, type LocalHandle, type LocalFile } from
 import { imageFormat } from './images';
 import { isDrawingFile } from './drawing';
 import { isVisualDocumentName } from 'visual.editor';
-import { HiddenResource, inspectText, type TextFormat } from './text-resource';
+import { decodedChunks, HiddenResource, inspectText, type TextFormat } from './text-resource';
+import { metadataMatches, parseMetadataSearch, readDocumentMetadata } from './document-metadata';
 import { GitHubFile, GitHubDirectory, type GitHubRepository } from './github/repository';
 import type { GitHubConnection } from './github/api';
 
@@ -52,6 +53,8 @@ export interface StateNode {
   modified?: number;
   storage: Storage;
   uri: string;
+  /** Search-only visible metadata, populated when a tag-filtered search reads the file. */
+  tags?: string[];
 }
 export const emptyWorkspace = (): WorkspaceData => ({ sources: [], rootIds: [], links: {}, hidden: {} });
 export const nodeId = (sourceId: string, path: string[] = []) => JSON.stringify([sourceId, ...path]);
@@ -443,7 +446,9 @@ export class Workspace {
     const results: StateNode[] = [];
     const progress: SearchProgress = { visited: 0, errors: 0, limited: false };
     const fold = (value: string) => value.normalize('NFC').toLocaleLowerCase();
-    const needle = fold(query.trim());
+    const structured = parseMetadataSearch(query);
+    const needle = fold(structured.text);
+    const filtersTags = structured.tags.length > 0 || structured.excludeTags.length > 0;
     const stateLimit = 20000;
     const excluded = (this.data.hidden[ROOT] ?? []).map((id) => JSON.parse(id) as string[]);
     function enqueue(id: string, resource?: LocatedResource) {
@@ -466,12 +471,26 @@ export class Workspace {
       }
       const { source, path, handle } = resource ?? await this.locate(id);
       const links = this.data.links[id] ?? [];
-      const matches = (includeFolders || handle.kind === 'file') && fold([source.handle.name, ...path].join('/')).includes(needle);
+      const pathMatches = fold([source.handle.name, ...path].join('/')).includes(needle);
+      let matches = (includeFolders || handle.kind === 'file') && pathMatches && (!filtersTags || handle.kind === 'file');
       if (handle.kind === 'file') {
         // Read only potential results and files whose outgoing links matter.
         // In particular, an unrelated GitHub blob must never delay a name search.
-        if (!matches && !links.length) return;
+        if (!matches && !links.length && !filtersTags) return;
         await this.validate(id, handle);
+        if (filtersTags && pathMatches) {
+          const file = await handle.getFile();
+          const format = this.format(id);
+          if (!format) throw new HiddenResource('not a decodable text resource.');
+          let text = '';
+          for await (const chunk of decodedChunks(file, format)) text += chunk;
+          const metadata = readDocumentMetadata(text);
+          matches = metadataMatches(metadata, structured.tags, structured.excludeTags);
+          if (matches) {
+            const node = this.remember(source.id, path, handle);
+            node.tags = metadata.tags;
+          }
+        }
       } else {
         const hidden = new Set(this.data.hidden[id] ?? []);
         for await (const child of handle.values()) {
@@ -484,7 +503,7 @@ export class Workspace {
       }
       signal.throwIfAborted();
       if (matches) {
-        const node = this.remember(source.id, path, handle);
+        const node = filtersTags ? this.known.get(id) ?? this.remember(source.id, path, handle) : this.remember(source.id, path, handle);
         if (readEditDates && handle.kind === 'file') node.modified = handle instanceof GitHubFile
           ? await handle.repository.editedAt(handle.path) : (await handle.getFile()).lastModified;
         results.push(node);

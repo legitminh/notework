@@ -71,9 +71,9 @@
 
 <section class="panel" aria-labelledby="search-heading">
   <h2 id="search-heading" tabindex="-1" bind:this={heading}>{everywhere ? 'search all files and folders' : 'search files in folder children'}</h2>
-  <p class="muted">search names and paths {everywhere ? 'reachable from home' : `in ${scopeLabel} and its reachable children`}. case insensitive.{#if everywhere} Most recently edited files come first.{/if}</p>
+  <p class="muted">search names, paths, and tags {everywhere ? 'reachable from home' : `in ${scopeLabel} and its reachable children`}. case insensitive. filter with tag:CS, tag:"applied math", or -tag:draft.{#if everywhere} most recently edited files come first.{/if}</p>
   <label class="field">
-    <span>file/folder name or path</span>
+    <span>file/folder name, path, or tag</span>
     <input bind:this={input} bind:value={query} placeholder="start typing…" type="search" autocomplete="off"
       onkeydown={handleFieldKeydown} />
   </label>
@@ -97,6 +97,7 @@
         <Action label={node.name} onSelect={() => onNavigate(node.id)} disabled={busy}>
           <span class="resource-hint">{workspace.label(node)}</span>
         </Action>
+        {#if node.tags?.length}<span class="resource-hint">tags: {node.tags.join(', ')}</span>{/if}
       </div>
     {:else}
       <div class="file-navigation-row search-result-row">
