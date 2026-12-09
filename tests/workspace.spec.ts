@@ -802,7 +802,7 @@ test('file content decides text visibility, including PDF source and hidden bina
   await picker.getByRole('button', { name: 'cancel', exact: true }).click();
 });
 
-test('missing files show recovery feedback and folder refresh discovers changes', async ({ page }) => {
+test('missing files stay visible and can reconnect through their configure screen', async ({ page }) => {
   await connectDocuments(page);
   await button(page, 'Documents/').click();
   await expect(button(page, 'readme.txt')).toBeVisible();
@@ -815,7 +815,20 @@ test('missing files show recovery feedback and folder refresh discovers changes'
   await button(page, 'configure folder').click();
   await button(page, 'refresh folder').click();
   await expect(button(page, 'New folder/')).toBeVisible();
-  await expect(button(page, 'readme.txt')).toHaveCount(0);
+  await button(page, 'close configure folder').click();
+  const missing = page.locator('[data-action="child: readme.txt"]');
+  await expect(missing).toBeVisible();
+  await expect(missing.getByRole('button')).toHaveCSS('text-decoration-line', 'line-through');
+  await missing.getByRole('button').click();
+  await expect(page.getByText('this file is missing. open configure file to reconnect it or delete its saved connection.')).toBeVisible();
+  await button(page, 'configure file').click();
+  await button(page, 'reconnect readme.txt').click();
+  const picker = page.getByRole('dialog', { name: 'link from local filesystem' });
+  await picker.getByRole('button', { name: 'browse location…', exact: true }).click();
+  await picker.getByRole('checkbox', { name: 'select outside.txt file', exact: true }).check();
+  await picker.getByRole('button', { name: /^observe selection/ }).click();
+  await expect(page.getByRole('heading', { name: 'outside.txt', exact: true })).toBeVisible();
+  await expect(page.getByText('reconnected outside.txt.')).toBeVisible();
 });
 
 test('mobile layout fits, scrolling remains native, and text entry does not trigger shortcuts', async ({ page }) => {
@@ -1345,7 +1358,7 @@ test('non-text bytes and .git are hidden while text with any extension remains e
   await expect(page.getByRole('textbox', { name: 'edit text.bin', exact: true })).toContainText('Text with a binary-looking extension.');
 });
 
-test('missing source and all incoming/outgoing graph edges are pruned and stay gone after reload', async ({ page }) => {
+test('missing sources and graph edges remain until configure explicitly deletes them', async ({ page }) => {
   await connectDocuments(page); await button(page, 'app settings').click(); await chooseFile(page);
   await seedLegacyGraph(page, { cycle: true });
   await button(page, 'Documents/').click(); await expect(button(page, 'Adobe/')).toBeVisible();
@@ -1355,11 +1368,15 @@ test('missing source and all incoming/outgoing graph edges are pruned and stay g
     const root = await navigator.storage.getDirectory(); await root.removeEntry('Documents', { recursive: true });
     window.dispatchEvent(new Event('focus'));
   });
-  await expect(button(page, 'app settings')).toBeVisible();
+  await button(page, 'home').click();
+  const missing = page.locator('[data-action="Documents/"]');
+  await expect(missing.getByRole('button')).toHaveCSS('text-decoration-line', 'line-through');
+  expect(JSON.stringify(await storedGraph(page))).toContain(removed.id);
+  await missing.getByRole('button').click();
+  await button(page, 'configure folder').click(); await button(page, 'delete this folder').click();
+  await page.getByRole('dialog', { name: 'delete Documents?' }).getByRole('button', { name: 'delete folder' }).click();
   await expect(button(page, 'Documents/')).toHaveCount(0);
-  await expect.poll(async () => (await storedGraph(page)).sources.map((source) => source.name)).toEqual(['outside.txt']);
-  const after = await storedGraph(page);
-  expect(JSON.stringify({ roots: after.roots, links: after.links, hidden: after.hidden })).not.toContain(removed.id);
+  await expect.poll(async () => JSON.stringify(await storedGraph(page))).not.toContain(removed.id);
   await page.reload(); await expect(button(page, 'outside.txt')).toBeVisible();
   await expect(button(page, 'Documents/')).toHaveCount(0);
 });
@@ -1417,7 +1434,7 @@ test('quota errors preserve edits and graph resources, then saving can be retrie
   await page.reload(); await button(page, 'quota.txt').click(); await openEditor(page); await expect(field).toHaveText('Keep these edits.');
 });
 
-test('a deleted browser document is pruned instead of being recreated', async ({ page }) => {
+test('a deleted browser document stays missing until explicitly forgotten and is not recreated', async ({ page }) => {
   await createNote(page, 'temporary.txt');
   const graph = await storedGraph(page);
   await page.evaluate(async (id) => {
@@ -1425,7 +1442,10 @@ test('a deleted browser document is pruned instead of being recreated', async ({
     const documents = await app.getDirectoryHandle('documents'); await documents.removeEntry(id, { recursive: true });
     window.dispatchEvent(new Event('focus'));
   }, graph.sources[0].id);
-  await expect(button(page, 'app settings')).toBeVisible();
+  await expect(page.getByText('this file is missing. open configure file to reconnect it or delete its saved connection.')).toBeVisible();
+  await expect.poll(async () => (await storedGraph(page)).sources.length).toBe(1);
+  await button(page, 'configure file').click(); await button(page, 'delete this file').click();
+  await page.getByRole('dialog', { name: 'delete temporary.txt?' }).getByRole('button', { name: 'delete file' }).click();
   await expect.poll(async () => (await storedGraph(page)).sources.length).toBe(0);
   await page.reload(); await expect(button(page, 'temporary.txt')).toHaveCount(0);
 });

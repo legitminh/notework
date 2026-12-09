@@ -33,6 +33,7 @@ main { padding: calc(var(--min-box) / 4); padding-bottom: calc(var(--min-box) * 
 .file-navigation-row > .action:first-child { flex: none; }
 .file-navigation-row > .action:last-child { min-width: 0; }
 .file-navigation-row.selected > .action:last-child span { font-weight: bold; text-decoration: underline; }
+.missing-resource button { text-decoration: line-through; opacity: .65; }
 .selection-list { margin: 0 0 calc(var(--min-box) / 4); padding-left: 1.2em; overflow-wrap: anywhere; }
 .settings-controls { display: flex; flex-wrap: wrap; column-gap: calc(var(--min-box) / 2); max-width: 100%; }
 .resource-hint { display: block; font-size: .5em; line-height: 1.5; opacity: .6; padding: .2em .5em .3em; }

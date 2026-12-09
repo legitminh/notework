@@ -144,8 +144,11 @@ export async function loadWorkspace(): Promise<WorkspaceData> {
   for (const source of data.sources) {
     try { sources.push(await restoreSource(source)); }
     catch (error) {
-      // Leave stale edges for Workspace to prune; never recreate a deleted file.
       if (!(error instanceof DOMException) || error.name !== 'NotFoundError') throw error;
+      const path = source.uri ? new URL(source.uri).pathname.split('/').filter(Boolean).map(decodeURIComponent) : [];
+      const name = source.handle?.name ?? path.at(-1) ?? 'missing resource';
+      (data.missing ??= {})[JSON.stringify([source.id])] = { name, kind: source.kind ?? source.handle?.kind ?? 'file',
+        storage: source.storage ?? 'local', uri: source.uri ?? `missing:${source.id}` };
     }
   }
   const workspace = new Workspace({ ...data, sources });

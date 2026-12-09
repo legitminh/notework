@@ -248,6 +248,7 @@
   let deleteDialog: HTMLDialogElement;
   let deleteManyDialog: HTMLDialogElement;
   let deleteTarget = $state.raw<StateNode | null>(null);
+  let reconnectTarget = $state.raw<StateNode | null>(null);
   const resourceType = $derived(current?.kind === 'directory' ? 'folder' : 'file');
   let displayElement = $state<HTMLElement>();
   let navigationVersion = 0;
@@ -294,7 +295,7 @@
   const githubSources = $derived(connectedSources.filter((item) => item.storage === 'github'));
   const githubRoot = $derived(current?.storage === 'github' && !current.path.length);
   const needsPermission = $derived(source?.storage === 'local' && permissions[source.id] !== 'granted');
-  const canDeleteCurrent = $derived(!!current && canDeleteResource(workspace, current));
+  const canDeleteCurrent = $derived(!!current && (current.missing || canDeleteResource(workspace, current)));
   const directChildIds = $derived(new Set(current ? children.map((child) => child.id) : rootIds));
   // Physical children: folder contents, or at home only items Notework created in its own storage.
   // Everything else is a symbolic transition (links, and sources connected from the computer or GitHub).
@@ -452,7 +453,7 @@
     await workspace.pruneMissing();
     if (version !== refreshVersion) return;
     graphRevision = workspace.revision;
-    if (current) {
+    if (current && !current.missing) {
       try {
         const live = await workspace.node(current.id);
         if (live.kind !== current.kind || live.drawing !== current.drawing) current = live;
@@ -559,7 +560,7 @@
       displayElement?.focus({ preventScroll: true });
     } catch (error) {
       if (version !== navigationVersion) return;
-      if (isMissing(error)) { workspace.forget(id); message = 'missing resource removed from the graph.'; await refresh(); }
+      if (isMissing(error)) { current = workspace.markMissing(id); message = 'this resource is missing. configure it to reconnect or delete it.'; await refresh(); }
       else message = error instanceof GitHubApiError ? error : explainError(error);
     }
   }
@@ -915,6 +916,17 @@
     if (busy || loading) return;
     busy = true; message = '';
     try {
+      if (reconnectTarget) {
+        if (selections.length !== 1) { message = `choose one ${reconnectTarget.kind} to reconnect ${reconnectTarget.name}.`; return; }
+        const target = reconnectTarget;
+        const [{ handle, parent }] = selections;
+        const node = workspace.reconnectMissing(target.id, handle, parent);
+        reconnectTarget = null; picking = false;
+        await persist();
+        await navigate(node.id);
+        message = `reconnected ${node.name}.`;
+        return;
+      }
       for (const { handle, parent } of selections) {
         const node = await workspace.connect(handle, ROOT, undefined, parent);
         const source = workspace.data.sources.find((source) => source.id === node.sourceId)!;
@@ -924,6 +936,8 @@
       picking = false;
     } finally { busy = false; }
   }
+
+  function cancelPicking() { reconnectTarget = null; picking = false; }
 
   async function restoreIntroduction() {
     if (busy || loading) return;
@@ -940,12 +954,13 @@
 
   async function unavailableCurrent(id: string, reason: 'missing' | 'unreadable') {
     if (current?.id !== id) return;
-    if (reason === 'missing') workspace.forget(id);
+    if (reason === 'missing') current = workspace.markMissing(id);
     editing = false; creating = false;
-    current = null; panel = null; edges = []; children = [];
-    await goto(location.pathname, { state: { notework: ROOT }, shallow: true, replace: true, reset: false });
+    if (reason !== 'missing') current = null;
+    panel = null; edges = []; children = [];
+    if (reason !== 'missing') await goto(location.pathname, { state: { notework: ROOT }, shallow: true, replace: true, reset: false });
     await persist();
-    message = reason === 'missing' ? 'missing resource removed from the graph.' : 'this file is no longer readable as text. its connections were kept.';
+    message = reason === 'missing' ? 'this resource is missing. its connections were kept; configure it to reconnect or delete it.' : 'this file is no longer readable as text. its connections were kept.';
   }
 
   async function updateStorage() {
@@ -1240,7 +1255,7 @@
     if (currentId !== node.id) { deleteDialog.close(); return; }
     busy = true;
     try {
-      await deleteResource(workspace, node);
+      if (!node.missing) await deleteResource(workspace, node);
       workspace.forget(node.id);
       forgetAgentAccess(node.id);
       if (relocateTargets.length) relocateTargets = await liveSelection(relocateTargets);
@@ -1261,6 +1276,11 @@
       deleteDialog.close();
       message = error;
     } finally { busy = false; }
+  }
+
+  function reconnectMissing() {
+    if (!current?.missing || current.storage !== 'local' || busy) return;
+    reconnectTarget = current; panel = null; picking = true; message = '';
   }
 
   async function remove(from: string, to: string) {
@@ -1434,7 +1454,11 @@
         {#if panel === 'configure' && current}
           <section class="panel" aria-labelledby="configure-heading">
             <h2 id="configure-heading">configure {resourceType}</h2>
-            {#if current.kind === 'directory'}
+            {#if current.missing}
+              <p class="notice">{current.name} is missing. its links and place in Notework are preserved.</p>
+              {#if current.storage === 'local'}<Action label={`reconnect ${current.name}`} onSelect={reconnectMissing} disabled={busy || loading} />{/if}
+            {/if}
+            {#if current.kind === 'directory' && !current.missing}
               <Action label="refresh folder" onSelect={refreshFolder} disabled={busy || loading} />
             {/if}
             {#if needsPermission}
@@ -1443,14 +1467,14 @@
             {#if githubRoot}
               <Action label="GitHub repositories" onSelect={() => togglePanel('github')} disabled={busy || loading} />
             {:else}
-              <Action label="rename" onSelect={askRename} disabled={busy || loading} />
-              <Action label={`relocate this ${resourceType}`} onSelect={startRelocate} disabled={busy || !!relocateTarget} />
+              <Action label="rename" onSelect={askRename} disabled={busy || loading || current.missing} />
+              <Action label={`relocate this ${resourceType}`} onSelect={startRelocate} disabled={busy || !!relocateTarget || current.missing} />
               <Action label={`delete this ${resourceType}`} onSelect={confirmDelete} disabled={busy || !canDeleteCurrent} />
             {/if}
             {#if current.kind === 'directory'}
               <Action label="start multiselect" onSelect={startMultiselect} disabled={busy || loading || choosing} />
             {/if}
-            {#if !githubRoot && !canDeleteCurrent}
+            {#if !githubRoot && !canDeleteCurrent && !current.missing}
               <p class="muted">reconnect this {resourceType} through its containing folder to delete it from Notework.</p>
             {/if}
           </section>
@@ -1511,35 +1535,35 @@
           {#if linking}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLinkTarget(node)} disabled={busy || loading || node.id === (linkOrigin?.id ?? ROOT)} />
-              <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
             </div>
           {:else if relocateTarget && node.kind === 'directory'}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLocation(node)} disabled={busy || loading} />
-              <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
           {:else if !choosing && selection}
             <div class="file-navigation-row" class:selected={selectedIds.has(node.id)}>
               <Action label={selectedIds.has(node.id) ? 'unselect' : 'select'} onSelect={() => toggleSelected(node)} disabled={busy || loading} />
-              <Action label={node.name + (node.kind === 'directory' ? '/' : '')} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={node.name + (node.kind === 'directory' ? '/' : '')} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
             </div>
-          {:else if !choosing && node.kind === 'file' && directChildIds.has(node.id) && (!current || current.kind === 'directory')}
+          {:else if !choosing && node.kind === 'file' && !node.missing && directChildIds.has(node.id) && (!current || current.kind === 'directory')}
             <div class="file-navigation-row">
               <Action label="open" onSelect={() => { void openNode(node); }} disabled={busy || loading} />
-              <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading} />
+              <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading} />
             </div>
           {:else if !choosing && node.kind === 'directory' && directChildIds.has(node.id) && mainFiles.has(node.id)}
             {@const main = mainFiles.get(node.id)!}
             <div class="file-navigation-row">
               <Action label="open" onSelect={() => { void openNode(main); }} disabled={busy || loading} />
-              <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading}
+              <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
           {:else}
-            <Action label={entryLabel(node)} onSelect={() => navigate(node.id)} disabled={busy || loading}
+            <Action label={entryLabel(node)} missing={node.missing} onSelect={() => navigate(node.id)} disabled={busy || loading}
               dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
           {/if}
         {/each}
@@ -1562,7 +1586,7 @@
       <section class="state-display" class:drop-active={dropHover !== undefined && dropHover === dropFallback} aria-label="current state" tabindex="-1" bind:this={displayElement}>
         {#if current}
           <h1 aria-label={current.name + (current.kind === 'directory' ? '/' : '')}>
-            {#if current.kind === 'file' && !choosing}
+            {#if current.kind === 'file' && !choosing && !current.missing}
               <span data-action="open"><Control onclick={() => openFile()} disabled={busy || loading}>open: {current.name}</Control></span>
               {#if /\.ora$/i.test(current.name)}<Action label="open as visual document" onSelect={() => { void openAsVisual(); }} disabled={busy || loading} />{/if}
             {:else}{current.name}{current.kind === 'directory' ? '/' : ''}{/if}
@@ -1573,7 +1597,9 @@
           {:else if linking && current.id !== linkOrigin?.id}
             <Action label="choose" onSelect={() => chooseLinkTarget(current!)} disabled={busy || loading} />
           {/if}
-          {#if current.kind === 'file' && !choosing}
+          {#if current.missing}
+            <p class="notice">this {resourceType} is missing. open configure {resourceType} to reconnect it or delete its saved connection.</p>
+          {:else if current.kind === 'file' && !choosing}
             {#key `${current.uri}:${githubPullRevision}`}
               <FilePreview {workspace} node={current} {wrapLines} {prettyFontSize} {prettyMargin} {showLineNumbers}
                 onOpen={openFile} onOpenReference={(id, location) => { void workspace.node(id).then((node) => openNode(node, location)).catch((error) => { message = error; }); }} disabled={busy || loading} />
@@ -1621,7 +1647,7 @@
   <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={deleteDialog} aria-labelledby="delete-heading"
     onclose={() => { deleteTarget = null; }} oncancel={(event) => { if (busy) event.preventDefault(); }}>
     <h2 id="delete-heading">delete {deleteTarget?.name}?</h2>
-    <p class="muted">{deleteTarget?.kind === 'directory' ? 'this permanently deletes the folder and everything inside it.' : 'this permanently deletes the file.'}</p>
+    <p class="muted">{deleteTarget?.missing ? 'this removes the missing resource and its saved links from Notework.' : deleteTarget?.kind === 'directory' ? 'this permanently deletes the folder and everything inside it.' : 'this permanently deletes the file.'}</p>
     <div class="editor-controls">
       <Control onclick={() => deleteDialog.close()} disabled={busy || loading}>cancel</Control>
       <Control onclick={deleteCurrent} disabled={busy || loading}>delete {deleteTarget?.kind === 'directory' ? 'folder' : 'file'}</Control>
@@ -1698,9 +1724,9 @@
     onChoose={chooseGlobalLocation} onSelect={selectGlobalResult} onClose={() => { globalSearch = false; }} />{/if}
   {#if picking}
     {#if isNativeApp()}
-      <NativeFolderBrowser onSelect={add} onCancel={() => { picking = false; }} />
+      <NativeFolderBrowser onSelect={add} onCancel={cancelPicking} />
     {:else}
-      <LocalPicker onSelect={add} onCancel={() => { picking = false; }} />
+      <LocalPicker onSelect={add} onCancel={cancelPicking} />
     {/if}
   {/if}
   {#if githubConflict}

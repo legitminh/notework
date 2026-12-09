@@ -62,7 +62,7 @@ export class ContentSearch {
         } catch (error) {
           signal.throwIfAborted();
           if (this.failure) throw this.failure;
-          if (isMissing(error)) { if (!workspace.moving.has(node.id)) workspace.forget(node.id); }
+          if (isMissing(error)) { if (!workspace.moving.has(node.id)) workspace.markMissing(node.id); }
           else progress.errors++;
         }
         progress.visited++;

@@ -42,7 +42,9 @@ export interface WorkspaceData {
   hidden: Record<string, string[]>;
   formats?: Record<string, TextFormat>;
   wiki?: Record<string, Record<string, string>>;
+  missing?: Record<string, MissingResource>;
 }
+export interface MissingResource { name: string; kind: 'file' | 'directory'; storage: Storage; uri: string }
 export interface StateNode {
   id: string;
   sourceId: string;
@@ -55,6 +57,7 @@ export interface StateNode {
   uri: string;
   /** Search-only visible metadata, populated when a tag-filtered search reads the file. */
   tags?: string[];
+  missing?: boolean;
 }
 export const emptyWorkspace = (): WorkspaceData => ({ sources: [], rootIds: [], links: {}, hidden: {} });
 export const nodeId = (sourceId: string, path: string[] = []) => JSON.stringify([sourceId, ...path]);
@@ -139,11 +142,32 @@ export class Workspace {
     try {
       const { source, path, handle } = await this.locate(id);
       await this.validate(id, handle);
+      if (this.data.missing?.[id]) delete this.data.missing[id];
       return this.remember(source.id, path, handle);
     } catch (error) {
-      if (isMissing(error) && !this.moving.has(id)) this.forget(id);
       throw error;
     }
+  }
+
+  private missingNode(id: string): StateNode | undefined {
+    const missing = this.data.missing?.[id];
+    if (!missing) return undefined;
+    const [sourceId, ...path] = JSON.parse(id) as string[];
+    return { id, sourceId, path, ...missing, missing: true };
+  }
+
+  markMissing(id: string) {
+    const existing = this.missingNode(id);
+    if (existing) return existing;
+    const [sourceId, ...path] = JSON.parse(id) as string[];
+    const source = this.data.sources.find((item) => item.id === sourceId);
+    const known = this.known.get(id);
+    const name = known?.name ?? path.at(-1) ?? source?.handle.name ?? 'missing resource';
+    const node: StateNode = { id, sourceId, path, name, kind: known?.kind ?? (path.length ? 'file' : source?.handle.kind ?? 'file'),
+      storage: known?.storage ?? source?.storage ?? 'local', uri: known?.uri ?? `${source?.uri ?? 'missing:'}/${path.map(encodeURIComponent).join('/')}`, missing: true };
+    (this.data.missing ??= {})[id] = { name: node.name, kind: node.kind, storage: node.storage, uri: node.uri };
+    this.known.set(id, node); this.handles.delete(id); this.revision++;
+    return node;
   }
 
   private async validate(id: string, handle: LocalHandle) {
@@ -190,6 +214,7 @@ export class Workspace {
     for (const key of this.drawings) if (affected(key)) this.drawings.delete(key);
     for (const key of this.formats.keys()) if (affected(key)) this.formats.delete(key);
     for (const key of Object.keys(this.data.formats ?? {})) if (affected(key)) delete this.data.formats![key];
+    for (const key of Object.keys(this.data.missing ?? {})) if (affected(key)) delete this.data.missing![key];
     for (const [from, targets] of Object.entries(this.data.wiki ?? {})) {
       if (affected(from)) delete this.data.wiki![from];
       else for (const [token, target] of Object.entries(targets)) if (affected(target)) delete targets[token];
@@ -235,13 +260,14 @@ export class Workspace {
           }
         }
       } catch (error) {
-        if (isMissing(error) && !this.moving.has(id)) this.forget(id);
+        if (isMissing(error) && !this.moving.has(id)) this.markMissing(id);
       }
     }
   }
 
   async handle(id: string): Promise<LocalHandle> {
-    await this.node(id);
+    const node = await this.node(id);
+    if (node.missing) throw new DOMException('the resource is missing.', 'NotFoundError');
     return this.handles.get(id)!;
   }
 
@@ -314,7 +340,7 @@ export class Workspace {
 
   label(node: StateNode) {
     const source = this.data.sources.find((source) => source.id === node.sourceId);
-    return [source?.handle.name, ...node.path].join('/');
+    return [source?.handle.name ?? (node.path.length ? undefined : node.name), ...node.path].filter(Boolean).join('/');
   }
 
   async children(id: string): Promise<StateNode[]> {
@@ -322,14 +348,27 @@ export class Workspace {
     const handle = await this.handle(id);
     if (handle.kind !== 'directory') return [];
     const children: StateNode[] = [];
+    const live = new Set<string>();
     for await (const child of handle.values()) {
       const path = [...node.path, child.name];
       const childId = nodeId(node.sourceId, path);
-      try { await this.validate(childId, child); children.push(this.remember(node.sourceId, path, child)); }
+      live.add(childId);
+      try {
+        await this.validate(childId, child);
+        if (this.data.missing?.[childId]) delete this.data.missing[childId];
+        children.push(this.remember(node.sourceId, path, child));
+      }
       catch (error) {
-        if (isMissing(error)) this.forget(childId);
+        if (isMissing(error)) children.push(this.markMissing(childId));
         else if (!(error instanceof HiddenResource)) throw error;
       }
+    }
+    for (const known of [...this.known.values()]) {
+      if (parentId(known) === id && !live.has(known.id) && !known.missing) this.markMissing(known.id);
+    }
+    for (const missingId of Object.keys(this.data.missing ?? {})) {
+      const missing = this.missingNode(missingId);
+      if (missing && parentId(missing) === id && !children.some((item) => item.id === missing.id)) children.push(missing);
     }
     return children.sort((a, b) =>
       Number(b.kind === 'directory') - Number(a.kind === 'directory') ||
@@ -348,7 +387,10 @@ export class Workspace {
     }
     for (const target of id === ROOT ? this.data.rootIds : this.data.links[id] ?? []) {
       try { nodes.set(target, await this.node(target)); }
-      catch (error) { if (!(error instanceof HiddenResource) && !isMissing(error)) errors.push(error instanceof Error ? error.message : 'cannot read linked state.'); }
+      catch (error) {
+        if (isMissing(error) && !this.moving.has(target)) nodes.set(target, this.markMissing(target));
+        else if (!(error instanceof HiddenResource)) errors.push(error instanceof Error ? error.message : 'cannot read linked state.');
+      }
     }
     return { nodes: [...nodes.values()], errors };
   }
@@ -411,7 +453,7 @@ export class Workspace {
         edges.set(id, targets);
       } catch (error) {
         signal.throwIfAborted();
-        if (isMissing(error)) { if (!this.moving.has(id)) this.forget(id); }
+        if (isMissing(error)) { if (!this.moving.has(id)) this.markMissing(id); }
         else if (!(error instanceof HiddenResource)) errors++;
       }
       if (i % 100 === 99) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -517,7 +559,7 @@ export class Workspace {
       const { id, resource } = queue[i];
       try { await visit(id, resource); }
       catch (error) {
-        if (isMissing(error)) { if (!this.moving.has(id)) this.forget(id); }
+        if (isMissing(error)) { if (!this.moving.has(id)) this.markMissing(id); }
         else if (!(error instanceof HiddenResource)) progress.errors++;
       }
       signal.throwIfAborted();
@@ -584,6 +626,43 @@ export class Workspace {
     }
     if (from !== null) this.link(from, node.id);
     return node;
+  }
+
+  /** Replace a missing graph resource with an explicitly selected machine resource. */
+  reconnectMissing(id: string, handle: LocalHandle, physicalParent?: LocalDirectory) {
+    const missing = this.missingNode(id);
+    if (!missing) throw new Error('this resource is no longer marked missing.');
+    if (missing.kind !== handle.kind) throw new Error(`choose a ${missing.kind} to reconnect ${missing.name}.`);
+    const [oldSourceId, ...oldPath] = JSON.parse(id) as string[];
+    let sourceId = oldSourceId;
+    if (!oldPath.length) {
+      const source = this.data.sources.find((item) => item.id === oldSourceId);
+      if (!source) throw new Error('the original source record is unavailable.');
+      source.handle = handle; source.storage = 'local'; source.github = undefined;
+      source.uri = `notework-local://${source.id}/${encodeURIComponent(handle.name)}`;
+      source.physicalParent = physicalParent;
+    } else {
+      sourceId = crypto.randomUUID();
+      this.data.sources.push({ id: sourceId, handle, storage: 'local', physicalParent,
+        uri: `notework-local://${sourceId}/${encodeURIComponent(handle.name)}` });
+      const prefix = JSON.parse(id) as string[];
+      const remap = (candidate: string) => {
+        if (candidate === ROOT) return candidate;
+        const parts = JSON.parse(candidate) as string[];
+        return prefix.every((part, index) => parts[index] === part)
+          ? nodeId(sourceId, parts.slice(prefix.length)) : candidate;
+      };
+      this.data.rootIds = this.data.rootIds.map(remap);
+      for (const key of ['links', 'hidden'] as const) this.data[key] = Object.fromEntries(
+        Object.entries(this.data[key]).map(([from, targets]) => [remap(from), targets.map(remap)]));
+      this.data.formats = Object.fromEntries(Object.entries(this.data.formats ?? {}).map(([key, value]) => [remap(key), value]));
+      this.data.wiki = Object.fromEntries(Object.entries(this.data.wiki ?? {}).map(([from, targets]) =>
+        [remap(from), Object.fromEntries(Object.entries(targets).map(([token, target]) => [token, remap(target)]))]));
+      this.link(nodeId(oldSourceId, oldPath.slice(0, -1)), nodeId(sourceId));
+    }
+    delete this.data.missing?.[id];
+    this.known.delete(id); this.handles.delete(id); this.revision++;
+    return this.remember(sourceId, [], handle);
   }
 
   link(from: string, to: string) {
