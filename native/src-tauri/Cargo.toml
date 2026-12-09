@@ -21,6 +21,9 @@ serde_json = "1"
 percent-encoding = "2"
 # Checks downloaded app updates against the published checksum.
 sha2 = "0.10"
+base64 = "0.22"
+ed25519-dalek = "2.2"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 # GitHub device-flow login requests (rustls, no system OpenSSL).
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 # Agent gateway: a small HTTP server for the local MCP endpoint (127.0.0.1 only).

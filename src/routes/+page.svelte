@@ -55,6 +55,7 @@
   import { supportsFilesystem, explainError, isMissing, type LocalSelection, type LocalFile } from '../lib/filesystem';
   import { FontLibrary, FONT_FILE_TYPES } from '../lib/fonts.svelte';
   import AgentSettings from '../lib/components/AgentSettings.svelte';
+  import ExtensionSettings from '../lib/components/ExtensionSettings.svelte';
   import ModelConnections from '../lib/components/ModelConnections.svelte';
   import AssistantDialog from '../lib/components/AssistantDialog.svelte';
   import { startAgentGateway, type AgentApproval } from '../lib/agent-gateway';
@@ -208,9 +209,10 @@
     current?.choose(value);
   }
   let panelElement = $state<HTMLDivElement>();
-  type SettingsSection = 'sources' | 'appearance' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export' | 'models' | 'agents';
+  type SettingsSection = 'sources' | 'extensions' | 'appearance' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export' | 'models' | 'agents';
   const settingsSections: { id: SettingsSection; label: string; description: string }[] = [
     { id: 'sources', label: 'link resource', description: 'link a folder or file from this computer or a GitHub repository, choose what home shows, and manage linked resources.' },
+    { id: 'extensions', label: 'extensions', description: 'install and manage verified local support for additional file types.' },
     { id: 'appearance', label: 'appearance', description: 'color theme, type size, and fonts.' },
     { id: 'keyboard', label: 'keyboard', description: 'key labels, shortcut keys, and the virtual keyboard.' },
     { id: 'text-editor', label: 'text editor', description: 'font, line display, Vim mode, wrapping, and pretty display.' },
@@ -1833,6 +1835,8 @@
           <p class="muted">{INTRODUCTION} explains navigation, file types, and connecting agents. restore it at home if you deleted it.</p>
           <Action label="restore introduction" onSelect={() => { void restoreIntroduction(); }} disabled={busy || loading} />
         {/if}
+      {:else if settingsSection === 'extensions'}
+        <ExtensionSettings />
       {:else if settingsSection === 'appearance'}
         <ChoiceMenu label="color theme" value={themeChoice} choices={themeChoices.map((id) => ({ id, label: id }))}
           onchange={(value) => chooseTheme(value as ThemeChoice)} />

@@ -10,9 +10,10 @@
   import { explainError, type LocalSelection } from '../filesystem';
   import { browseNative, nativeHandle, nativePlaces, NativeDirectory, parentPath, searchNative, type NativeEntry, type NativePlace } from '../native-fs';
 
-  let { onSelect, onCancel }: {
+  let { onSelect, onCancel, fileExtensions = [] }: {
     onSelect: (selections: LocalSelection[]) => Promise<void>;
     onCancel: () => void;
+    fileExtensions?: string[];
   } = $props();
 
   interface Chosen { entry: NativeEntry; parent: string | null }
@@ -33,7 +34,8 @@
   const selected = $derived(Object.values(chosen));
   const shown = $derived(query.trim() ? results : entries);
   // Same rule as the browser picker: folders, images and text files; nothing hidden.
-  const visible = (entry: NativeEntry) => entry.name !== '.git' && (entry.kind === 'directory' || entry.text || !!imageFormat(entry.name));
+  const visible = (entry: NativeEntry) => entry.name !== '.git' && (entry.kind === 'directory' || entry.text || !!imageFormat(entry.name)
+    || fileExtensions.some((suffix) => entry.name.toLowerCase().endsWith(suffix.toLowerCase())));
 
   onMount(() => {
     const element = dialog;

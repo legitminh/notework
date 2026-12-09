@@ -46,9 +46,11 @@
   import { getAllContexts, onMount, tick } from 'svelte';
   import { Compartment, EditorState, Prec, Text, Transaction, type EditorSelection } from '@codemirror/state';
   import { EditorView, keymap, lineNumbers, drawSelection, highlightActiveLine } from '@codemirror/view';
+  import { Decoration, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
   import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap, completionStatus, pickedCompletion, type Completion, type CompletionContext } from '@codemirror/autocomplete';
   import { bracketMatching, indentUnit } from '@codemirror/language';
+  import { setDiagnostics } from '@codemirror/lint';
   import { closeSearchPanel, openSearchPanel, searchKeymap, highlightSelectionMatches } from '@codemirror/search';
   import { parentId, ROOT, type Workspace, type StateNode } from '../workspace';
   import { isMissing, type LocalFile } from '../filesystem';
@@ -75,6 +77,8 @@
   import { GitHubFile, gitBlobSha } from '../github/repository';
   import { draftQueue } from '../github/storage';
   import { vimPhysicalNavigation } from '../vim-physical-navigation';
+  import ChoiceMenu from './ChoiceMenu.svelte';
+  import { activateExtensionFor, type TypstRuntime } from '../extensions';
 
   let { workspace, node, wrapLines, prettyFontSize, prettyMargin, vimMode, vimNavigatePhysical, stylusOnly, showLineNumbers, showLineIndex, pdfMargins, autosaveMs, onExit, onMissing, onOpenLink, initialLocation, onVisualEditor }: {
     /** Shown for a visual document's plaintext main file: save and return to the visual editor. */
@@ -145,7 +149,71 @@
   let githubPending = $state(false);
   let githubPublishing = $state(false);
   let queuePersisted = false;
+  type TypstMode = 'source' | 'preview' | 'mixed' | 'split';
+  let typstMode = $state<TypstMode>('source');
+  let typstRuntime = $state.raw<TypstRuntime>();
+  let typstPreview = $state('');
+  let typstRendering = $state(false);
+  let typstTimer: ReturnType<typeof setTimeout> | undefined;
+  let releaseExtension: (() => void) | undefined;
+  const isTypst = $derived(/\.typ$/i.test(node.name));
   const withGitHubDraft = draftQueue();
+
+  const typstColors = ViewPlugin.fromClass(class {
+    decorations: DecorationSet;
+    constructor(editor: EditorView) { this.decorations = this.build(editor); }
+    update(update: ViewUpdate) { if (update.docChanged || update.selectionSet || update.viewportChanged) this.decorations = this.build(update.view); }
+    build(editor: EditorView) {
+      if (!isTypst) return Decoration.none;
+      const marks: { from: number; to: number; value: Decoration }[] = [];
+      const rules: [RegExp, string][] = [
+        [/\/\/.*$/gm, 'typst-comment'], [/"(?:[^"\\]|\\.)*"/g, 'typst-string'],
+        [/#(?:let|set|show|if|else|for|while|import|include|return|context)\b/g, 'typst-keyword'],
+        [/^=+\s.*$/gm, 'typst-heading'], [/\$[^$]*\$/g, 'typst-math']
+      ];
+      const text = editor.state.doc.toString();
+      for (const [expression, className] of rules) for (const match of text.matchAll(expression)) {
+        const from = match.index!; marks.push({ from, to: from + match[0].length, value: Decoration.mark({ class: className }) });
+      }
+      if (typstMode === 'mixed') {
+        const current = editor.state.doc.lineAt(editor.state.selection.main.head).number;
+        for (let number = 1; number <= editor.state.doc.lines; number++) if (number !== current) {
+          const line = editor.state.doc.line(number);
+          marks.push({ from: line.from, to: line.from, value: Decoration.line({ class: 'typst-mixed-hidden' }) });
+        }
+      }
+      return Decoration.set(marks, true);
+    }
+  }, { decorations: (plugin) => plugin.decorations });
+
+  function chooseTypstMode(value: string) {
+    if (!['source', 'preview', 'mixed', 'split'].includes(value)) return;
+    typstMode = value as TypstMode;
+    view?.dispatch({});
+    if (typstMode !== 'source') scheduleTypstRender();
+  }
+
+  function scheduleTypstRender() {
+    if (!typstRuntime || !view || typstMode === 'source') return;
+    if (typstTimer) clearTimeout(typstTimer);
+    typstTimer = setTimeout(() => { void renderTypst(); }, 120);
+  }
+
+  async function renderTypst() {
+    if (!typstRuntime || !view) return;
+    typstRendering = true;
+    const editor = view;
+    try {
+      const result = await typstRuntime.render(editor.state.doc.toString());
+      typstPreview = result.svg;
+      editor.dispatch(setDiagnostics(editor.state, result.diagnostics.map((item) => ({
+        from: Math.max(0, Math.min(editor.state.doc.length, item.from ?? item.start ?? 0)),
+        to: Math.max(0, Math.min(editor.state.doc.length, item.to ?? item.end ?? item.from ?? item.start ?? 0)),
+        severity: item.severity, message: item.message
+      }))));
+    } catch (cause) { error = cause; }
+    finally { typstRendering = false; }
+  }
 
   function* chunks(doc: Text) {
     let buffer = '';
@@ -774,7 +842,7 @@
             })))),
             vimMode ? vim() : [],
             vimMode && vimNavigatePhysical ? vimPhysicalNavigation() : [],
-            indentFolding, wikiDisplay(leaveEditor), symbolDisplay(), pageWidgets.field, prettyDisplay(prettyFontSize, prettyMargin),
+            indentFolding, wikiDisplay(leaveEditor), symbolDisplay(), pageWidgets.field, prettyDisplay(prettyFontSize, prettyMargin), typstColors,
             isMarkdownName(node.name) ? markdownDisplay() : [],
             pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, catalog, ancestors: [node.id], context: pageContext,
               onOpen: (id, location) => { void followPage(id, location); } }), textLock.of([]),
@@ -790,6 +858,7 @@
               ...(vimMode ? searchKeymap.filter((binding) => binding.key !== 'Mod-f') : searchKeymap)
             ]),
             EditorView.updateListener.of((update) => {
+              if (isTypst && (update.docChanged || update.selectionSet)) scheduleTypstRender();
               if (!update.docChanged) return;
               revision++; dirty = true; waitingForPermission = false;
               queueMicrotask(refreshDrawingPreviews);
@@ -807,6 +876,10 @@
             })
           ] })
         });
+        if (isTypst) {
+          const extension = await activateExtensionFor(node.name);
+          if (extension) { typstRuntime = extension.runtime; releaseExtension = extension.release; }
+        }
         const scroll = container.closest<HTMLElement>('.editor-scroll')!;
         const measurePage = () => {
           if (!view) return;
@@ -845,6 +918,8 @@
     return () => {
       active = false;
       clearAutosave();
+      if (typstTimer) clearTimeout(typstTimer);
+      releaseExtension?.();
       pageResize?.disconnect();
       catalogController.abort();
       releaseGitHubFile?.();
@@ -871,6 +946,9 @@
       <Control onclick={() => imagePicker.click()} disabled={loading || saving || githubPublishing}>insert image</Control>
       <Control onclick={() => { if (view) foldLine(view); }} disabled={loading || githubPublishing}>fold</Control>
       <Control onclick={() => openExport()} disabled={loading || githubPublishing}>export</Control>
+      {#if isTypst && typstRuntime}
+        <ChoiceMenu label="render" value={typstMode} choices={['source', 'preview', 'mixed', 'split'].map((id) => ({ id, label: id }))} onchange={chooseTypstMode} />
+      {/if}
     </div>
     {/if}
     {#if inlineDrawing}
@@ -911,9 +989,32 @@
     </p>
     {#if error}<StorageNotice {error} />{/if}
     <div class="raster-inline-slot" hidden={!inlineDrawing} bind:this={rasterHost}></div>
-    <div class="editor-container" class:line-index-editor={showLineIndex} bind:this={container}></div>
+    <div class="typst-workspace" class:typst-preview-mode={isTypst && typstMode === 'preview'} class:typst-mixed-mode={isTypst && typstMode === 'mixed'} class:typst-split-mode={isTypst && typstMode === 'split'}>
+      <div class="editor-container" class:line-index-editor={showLineIndex} bind:this={container}></div>
+      {#if isTypst && typstMode !== 'source'}
+        <iframe class="typst-preview" title="Typst preview" sandbox="" srcdoc={typstPreview || '<p>preview is empty</p>'}></iframe>
+      {/if}
+    </div>
+    {#if typstRendering}<p class="muted" role="status">rendering Typst…</p>{/if}
   </div>
 </div>
+
+<style>
+  .typst-workspace { position: relative; min-height: 20rem; }
+  .typst-preview { width: 100%; min-height: 70vh; border: 0; background: white; }
+  .typst-preview-mode .editor-container { display: none; }
+  .typst-split-mode { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--min-box); }
+  .typst-mixed-mode .typst-preview { position: absolute; inset: 0; z-index: 0; }
+  .typst-mixed-mode .editor-container { position: relative; z-index: 1; background: transparent; }
+  :global(.typst-mixed-mode .cm-editor), :global(.typst-mixed-mode .cm-scroller) { background: transparent !important; }
+  :global(.typst-mixed-hidden) { visibility: hidden; }
+  :global(.typst-comment) { color: #708070; font-style: italic; }
+  :global(.typst-string) { color: #a85d32; }
+  :global(.typst-keyword) { color: #7651b8; font-weight: 650; }
+  :global(.typst-heading) { color: #176f78; font-weight: 700; }
+  :global(.typst-math) { color: #b44672; }
+  @media (max-width: 800px) { .typst-split-mode { grid-template-columns: 1fr; } }
+</style>
 
 
 

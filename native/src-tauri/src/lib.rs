@@ -12,6 +12,7 @@
 mod agents;
 mod assistant;
 mod cli;
+mod extensions;
 mod fonts;
 mod fs;
 mod github;
@@ -430,6 +431,12 @@ pub fn run() {
             cli::cli_take,
             cli::cli_allow,
             cli::cli_release,
+            extensions::extension_install,
+            extensions::extension_link,
+            extensions::extension_list,
+            extensions::extension_read,
+            extensions::extension_remove,
+            extensions::extension_reveal,
         ])
         .on_menu_event(|app, event| {
             if event.id() == NEW_WINDOW {
