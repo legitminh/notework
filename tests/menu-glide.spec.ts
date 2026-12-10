@@ -29,9 +29,9 @@ test('brush: glide over palette swatches previews them, releasing on one keeps i
   const canvas = await createVisual(page, 'glide-color');
   await press(page, button(page, 'brush 1'));
   await expect(brushMenuOpen(page)).toBeVisible();
-  const swatches = page.getByRole('button', { name: /^use color #/ });
-  const first = (await swatches.nth(0).getAttribute('aria-label'))!.slice(10);
-  const second = (await swatches.nth(1).getAttribute('aria-label'))!.slice(10);
+  const swatches = page.getByRole('button', { name: /^palette slot \d+: #/ });
+  const first = (await swatches.nth(0).getAttribute('aria-label'))!.split(': ')[1];
+  const second = (await swatches.nth(1).getAttribute('aria-label'))!.split(': ')[1];
   await glideTo(page, swatches.nth(0));
   await expect.poll(() => editor(canvas, (e) => e.state.color)).toBe(first);
   await glideTo(page, swatches.nth(1));
@@ -76,7 +76,8 @@ test('brush: gliding into the color wheel picks a color, and releasing there clo
   await press(page, button(page, 'brush 1'));
   const wheel = page.getByRole('slider', { name: /^color wheel/ });
   const box = (await wheel.boundingBox())!;
-  await page.mouse.move(box.x + box.width + 30, box.y + box.height / 2, { steps: 6 });
+  // Come in from the left: the schema drop-down to the right of the wheel would open when a glide crosses it.
+  await page.mouse.move(box.x - 4, box.y + box.height / 2, { steps: 6 });
   // Enter through the ring (hue), then into the triangle (saturation/value).
   await page.mouse.move(box.x + box.width / 2 + 4, box.y + box.height / 2, { steps: 12 });
   await page.mouse.up();
@@ -134,10 +135,10 @@ test('pressing and dragging across toolbar and menu controls never selects their
   expect(await selected()).toBe('');
 });
 
-test('recent colors list only colors that were drawn with', async ({ page }) => {
+test('recent colors list only colors that were drawn with, leaving out the current one', async ({ page }) => {
   const canvas = await createVisual(page, 'glide-recent');
   await press(page, button(page, 'brush 1'));
-  const swatches = page.getByRole('button', { name: /^use color #/ });
+  const swatches = page.getByRole('button', { name: /^palette slot \d+: #/ });
   await glideTo(page, swatches.nth(3));
   await glideTo(page, swatches.nth(5));
   await page.mouse.up();
@@ -146,8 +147,23 @@ test('recent colors list only colors that were drawn with', async ({ page }) => 
   const a = await rasterPoint(canvas, 100, 100), b = await rasterPoint(canvas, 200, 100);
   await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 6 }); await page.mouse.up();
   await expect.poll(() => editor(canvas, (e) => (e.state as unknown as { recentColors: string[] }).recentColors)).toEqual([color]);
+  const recent = page.getByRole('button', { name: new RegExp(`^(\\S+ )?${color}$`) });
   await button(page, 'brush 1').click();
-  await expect(page.getByRole('button', { name: /^use recent color #/ })).toHaveCount(1);
+  // The color in use is left out of the list; choosing another slot brings it back.
+  await button(page, 'recent colors').click();
+  await expect(recent).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await swatches.nth(0).click();
+  await button(page, 'recent colors').click();
+  await expect(recent).toHaveCount(1);
+  // Releasing a glide on a recent color sets the selected slot to it and closes the list.
+  await page.keyboard.press('Escape');
+  await press(page, button(page, 'recent colors'));
+  await glideTo(page, recent);
+  await page.mouse.up();
+  await expect(recent).toHaveCount(0);
+  await expect(swatches.nth(0)).toHaveAttribute('aria-label', `palette slot 1: ${color}`);
+  expect(await editor(canvas, (e) => e.state.color)).toBe(color);
 });
 
 test('svg drawings: glide from a tool into its settings, and releasing on a choice keeps it and closes the menu', async ({ page }) => {
@@ -156,7 +172,7 @@ test('svg drawings: glide from a tool into its settings, and releasing on a choi
   await button(page, 'create svg file').click();
   await button(page, 'open: glide.svg').click();
   await expect(page.getByRole('img', { name: 'drawing canvas for glide.svg', exact: true })).toBeVisible();
-  const swatches = page.getByRole('button', { name: /^use color #/ });
+  const swatches = page.getByRole('button', { name: /^palette slot \d+: / });
   await press(page, button(page, 'brush 1'));
   await expect(brushMenuOpen(page)).toBeVisible();
   const second = (await swatches.nth(1).getAttribute('aria-label'))!;

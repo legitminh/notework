@@ -7,9 +7,11 @@
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
   import Control from './Control.svelte';
   import ToolIcon from './ToolIcon.svelte';
-  import ColorPalette from './ColorPalette.svelte';
+  import ColorPalette, { fitPalette } from './ColorPalette.svelte';
+  import BrushTypes from './BrushTypes.svelte';
+  import BrushConfigure from './BrushConfigure.svelte';
   import SlotIcon from './SlotIcon.svelte';
-  import { brushSlotSettings, brushSlots, saveBrushSlots, type BrushSlot } from '../brush-slots.svelte';
+  import { brushSlotSettings, brushSlots, saveBrushSlots, paintPalette, setPaintPalette, SLOT_COLORS, type BrushSlot } from '../brush-slots.svelte';
   import ChoiceMenu from './ChoiceMenu.svelte';
   import StorageNotice from './StorageNotice.svelte';
   import { preserveContentFocus } from '../editor-focus';
@@ -77,15 +79,11 @@
   const selection = $derived(read(selectionVersion, editor.selection));
   const session = $derived(read(selectionVersion, revision, editor.transform));
   const brushes = $derived(read(stateVersion, [...editor.brushes].map(([reference, brush]) => ({ reference, brush }))));
-  const palette = $derived(read(stateVersion, editor.doc.brushes));
   const missingLayers = $derived(read(layersVersion, revision, editor.missingLayers));
-  const color = $derived(read(stateVersion, editor.state.color));
-  const paletteColors = $derived(read(stateVersion, [...editor.doc.config.palette]));
+  /** The document's palette: always 8 slots (ink follows the theme on pages; plain images get a fixed dark ink). */
+  const paletteFallback = $derived(page ? SLOT_COLORS : SLOT_COLORS.map((item) => item === INK ? '#202733' : item));
+  const paletteColors = $derived(read(stateVersion, fitPalette(editor.doc.config.palette, paletteFallback)));
   const recentColors = $derived(read(stateVersion, [...editor.state.recentColors]));
-  // Brush and eraser menus keep their order while open: choosing a brush or color (also by a menu
-  // glide passing over it) must not reshuffle the controls under the cursor. They re-sort on reopen.
-  let openPalette = $state<string[]>([]), openRecent = $state<string[]>([]);
-  function freezeMenuOrder() { openPalette = [...palette]; openRecent = [...recentColors]; }
   const canUndo = $derived(read(revision, selectionVersion, editor.canUndo)), canRedo = $derived(read(revision, selectionVersion, editor.canRedo));
   const zoomText = $derived(read(viewVersion, `${Math.round(view.zoom * 10000) / 100}%`));
   const statusText = $derived(saving ? 'saving drawing…' : waitingForPermission ? 'autosave is waiting for write permission; exit to save' : dirty ? 'unsaved drawing changes'
@@ -273,6 +271,7 @@
     // Folders have no brush or eraser: they are drawn from their layers.
     if ((next === 'brush' || next === 'eraser' || isPaintTool(next)) && !editor.activeLayer) { notice = 'folders have no drawing tools. choose a layer to draw on.'; return; }
     if (next === 'brush') ensureSlot();
+    if (isPaintTool(next) && paintPalette[next] !== undefined) applyColor(next, paletteColors[paintPalette[next]!]);
     // Re-selecting the active brush/eraser opens its panel; coming back from pan/transform only switches.
     const reselect = !panTool && !transformTool && next === editor.state.tool;
     if (next === 'transform') {
@@ -383,7 +382,8 @@
     const reference = brush && !brush.eraser ? slot.brush : undefined;
     slotApplied = true;
     const patch: Partial<typeof editor.state> = {};
-    if (editor.state.color !== slot.color) patch.color = slot.color;
+    const color = paletteColors[slot.palette ?? index] ?? slot.color;
+    if (editor.state.color !== color) patch.color = color;
     if (slot.brush !== undefined && editor.state.brush !== reference) patch.brush = reference;
     if (slot.size !== undefined && editor.state.brushSize !== slot.size) patch.brushSize = slot.size;
     if (slot.opacity !== undefined && editor.state.brushOpacity !== slot.opacity) patch.brushOpacity = slot.opacity;
@@ -408,10 +408,39 @@
   $effect(() => { void stateVersion; untrack(() => {
     if (!slotApplied) return;
     const state = editor.state, slot = slots[activeSlot];
-    const next: BrushSlot = { color: state.color, brush: state.brush, size: state.brushSize, opacity: state.brushOpacity };
+    const next: BrushSlot = { color: state.color, palette: slot.palette, brush: state.brush, size: state.brushSize, opacity: state.brushOpacity };
     if (slot.color === next.color && slot.brush === next.brush && slot.size === next.size && slot.opacity === next.opacity) return;
     store.slots[activeSlot] = next; saveBrushSlots();
   }); });
+
+  // ------------------------------------------------------------------ palette
+  // One palette slot is always selected per tool (each brush slot, highlighter, line, shape): the tool draws in
+  // that slot's color, and the color setter changes the slot (so every tool on it follows).
+  type ColorTool = 'brush' | PaintTool;
+  /** The tool's palette slot; a highlighter, line or shape not yet put on one uses the slot holding its color, or none (-1). */
+  const paletteOf = (target: ColorTool) => target === 'brush' ? slots[activeSlot]?.palette ?? activeSlot
+    : paintPalette[target] ?? paletteColors.indexOf(editor.paint(target).color);
+  function applyColor(target: ColorTool, color: string) {
+    if (target === 'brush') { if (editor.state.color !== color) editor.setState({ color }); }
+    else if (editor.paint(target).color !== color) editor.setPaint(target, { color });
+  }
+  function selectPalette(target: ColorTool, index: number) {
+    if (target === 'brush') { ensureSlot(); store.slots[activeSlot] = { ...store.slots[activeSlot], palette: index }; saveBrushSlots(); }
+    else setPaintPalette(target, index);
+    applyColor(target, paletteColors[index]);
+  }
+  function setPaletteColor(target: ColorTool, color: string) {
+    if (target === 'brush') ensureSlot();
+    const index = paletteOf(target), next = [...paletteColors];
+    // Not on a slot yet (its own default color): the setter changes only the tool's color.
+    if (index < 0) { applyColor(target, color); return; }
+    if (target !== 'brush' && paintPalette[target] === undefined) setPaintPalette(target, index);
+    next[index] = color;
+    editor.setConfig({ palette: next });
+    applyColor(target, color);
+  }
+  /** A layer effect's color: palette slots and the setter change the effect, not the palette. */
+  const effectColor = (value: string) => value === INK ? inkPreview : value;
 
   // ------------------------------------------------------------------ brush & eraser panels
   const brushRef = $derived(read(stateVersion, editor.state.brush)), eraserRef = $derived(read(stateVersion, editor.state.eraser));
@@ -431,8 +460,6 @@
   const paints = $derived(read(stateVersion, Object.fromEntries(PAINT_TOOLS.map((kind) => [kind, editor.paint(kind)])) as Record<PaintTool, ReturnType<VisualEditor['paint']>>));
   const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
   const inkPreview = $derived(read(stateVersion, viewVersion, editor.ink));
-  /** Palettes show ink (`currentColor`) as "no color": the ink swatch. */
-  const swatch = (value: string) => value === INK ? undefined : value;
   function chooseBrush(kind: 'brush' | 'eraser', reference: string) {
     const brush = editor.brushes.get(reference);
     if (!brush) return;
@@ -470,16 +497,6 @@
     } catch (cause) { error = cause; } finally { brushBusy = false; }
   }
   const shortName = (brush: Brush) => brush.name.replace(/^[a-z]\)\s*/, '');
-  /** Per-brush settings, edited with Keyflow sliders (percentages / degrees for readability). */
-  const brushSettings: { key: string; label: string; unit: string; min: number; max: number; speed: number; get: (b: Brush) => number; set: (v: number) => Partial<Brush> }[] = [
-    { key: 'hardness', label: 'hardness', unit: '%', min: 0, max: 100, speed: 50, get: (b) => b.hardness * 100, set: (v) => ({ hardness: v / 100 }) },
-    { key: 'flow', label: 'flow', unit: '%', min: 1, max: 100, speed: 50, get: (b) => b.flow * 100, set: (v) => ({ flow: v / 100 }) },
-    { key: 'spacing', label: 'spacing', unit: '%', min: 1, max: 100, speed: 50, get: (b) => b.spacing * 100, set: (v) => ({ spacing: v / 100 }) },
-    { key: 'smoothing', label: 'smoothing', unit: '%', min: 0, max: 95, speed: 50, get: (b) => b.smoothing * 100, set: (v) => ({ smoothing: v / 100 }) },
-    { key: 'minSize', label: 'min size', unit: '%', min: 0, max: 100, speed: 50, get: (b) => b.minSize * 100, set: (v) => ({ minSize: v / 100 }) },
-    { key: 'ratio', label: 'roundness', unit: '%', min: 5, max: 100, speed: 50, get: (b) => b.ratio * 100, set: (v) => ({ ratio: v / 100 }) },
-    { key: 'angle', label: 'angle', unit: '°', min: -180, max: 180, speed: 90, get: (b) => b.angle, set: (v) => ({ angle: v }) }
-  ];
 
   // ------------------------------------------------------------------ layers
   const kindLabel = (kind: string) => kind === 'vector' ? 'vector' : kind === 'folder' ? 'folder' : 'raster';
@@ -753,14 +770,16 @@
     {@render effectSlider('stroke width', () => fx.stroke.width, (v) => fx.stroke.width = v, 1, 100, ' px')}
     {@render effectSlider('stroke opacity', () => fx.stroke.opacity, (v) => fx.stroke.opacity = v, 1, 100, '%')}
     <span class="stream-break" aria-hidden="true"></span>
-    <ColorPalette value={fx.stroke.color} palette={paletteColors} recent={openRecent} onchange={(value) => { if (value) fx.stroke.color = value; }} onpalettechange={(palette) => editor.setConfig({ palette })} />
+    <ColorPalette value={fx.stroke.color} selected={paletteColors.indexOf(fx.stroke.color)} palette={paletteColors} recent={recentColors} {inkPreview} ink={page ? INK : undefined}
+      onselect={(index) => fx.stroke.color = effectColor(paletteColors[index])} onset={(value) => fx.stroke.color = effectColor(value)} />
   {:else if kind === 'shadow'}
     {@render effectSlider('shadow x', () => fx.shadow.x, (v) => fx.shadow.x = v, -200, 200, ' px', 80)}
     {@render effectSlider('shadow y', () => fx.shadow.y, (v) => fx.shadow.y = v, -200, 200, ' px', 80)}
     {@render effectSlider('shadow blur', () => fx.shadow.blur, (v) => fx.shadow.blur = v, 0, 200, ' px', 60)}
     {@render effectSlider('shadow opacity', () => fx.shadow.opacity, (v) => fx.shadow.opacity = v, 1, 100, '%')}
     <span class="stream-break" aria-hidden="true"></span>
-    <ColorPalette value={fx.shadow.color} palette={paletteColors} recent={openRecent} onchange={(value) => { if (value) fx.shadow.color = value; }} onpalettechange={(palette) => editor.setConfig({ palette })} />
+    <ColorPalette value={fx.shadow.color} selected={paletteColors.indexOf(fx.shadow.color)} palette={paletteColors} recent={recentColors} {inkPreview} ink={page ? INK : undefined}
+      onselect={(index) => fx.shadow.color = effectColor(paletteColors[index])} onset={(value) => fx.shadow.color = effectColor(value)} />
   {:else}
     {@render effectSlider('brightness', () => fx.color.brightness, (v) => fx.color.brightness = v, -100, 100, '%')}
     {@render effectSlider('contrast', () => fx.color.contrast, (v) => fx.color.contrast = v, -100, 100, '%')}
@@ -771,45 +790,27 @@
 {#snippet brushPanel(kind: 'brush' | 'eraser')}
   {@const brush = kind === 'eraser' ? currentEraser : currentBrush}
   {@const reference = kind === 'eraser' ? eraserRef : brushRef}
-  <!-- Horizontal component stream: every control flows left to right and folds like text. -->
+  {@const types = brushes.filter(({ brush: item }) => kind === 'eraser' ? item.eraser : !item.eraser).sort((a, b) => a.brush.name.localeCompare(b.brush.name, undefined, { numeric: true }))
+    .map((item) => ({ reference: item.reference, name: shortName(item.brush) }))}
+  <!-- size and opacity · palette and recent · color setter · brush types · (indented) configure and save -->
   <div class="tool-stream">
     {#if kind === 'brush'}
-      <span class="pair"><span class="stream-label">pen size</span><NumberBox bind:value={penSize} min={1} max={300} step={1} width="4ch" label="pen size value" /></span>
+      <span class="pair"><span class="stream-label">pen size</span><NumberBox autoSelectAllContent bind:value={penSize} min={1} max={300} step={1} width="4ch" label="pen size value" /></span>
       <HorizontalSlider glide terminal bind:value={penSize} min={1} max={300} step={1} speed={40} label="pen size" />
-      <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={penOpacity} min={1} max={100} step={1} width="4ch" label="brush opacity value" format={(value) => `${value}%`} /></span>
+      <span class="pair"><span class="stream-label">opacity</span><NumberBox autoSelectAllContent bind:value={penOpacity} min={1} max={100} step={1} width="4ch" label="brush opacity value" format={(value) => `${value}%`} /></span>
       <HorizontalSlider glide terminal bind:value={penOpacity} min={1} max={100} step={1} speed={50} label="brush opacity" />
       <span class="stream-break" aria-hidden="true"></span>
-      <ColorPalette glide value={swatch(color)} ink={page} {inkPreview} palette={paletteColors} recent={openRecent} onchange={(value) => { if (value || page) editor.setState({ color: value ?? INK }); }}
-        onpalettechange={(palette) => editor.setConfig({ palette })} />
+      <ColorPalette glide palette={paletteColors} selected={paletteOf('brush')} recent={recentColors} ink={page ? INK : undefined} {inkPreview}
+        onselect={(index) => selectPalette('brush', index)} onset={(value) => setPaletteColor('brush', value)} />
     {:else}
-      <span class="pair"><span class="stream-label">eraser size</span><NumberBox bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
+      <span class="pair"><span class="stream-label">eraser size</span><NumberBox autoSelectAllContent bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
       <HorizontalSlider glide terminal bind:value={eraserSize} min={1} max={500} step={1} speed={60} label="eraser size" />
     {/if}
     <span class="stream-break" aria-hidden="true"></span>
-    <span class="stream-label">{kind === 'brush' ? 'brush type' : 'eraser type'}: <strong class="current-brush">{shortName(brush)}</strong></span>
-    {#each brushes.filter(({ brush: item }) => kind === 'eraser' ? item.eraser : !item.eraser).sort((a, b) => Number(openPalette.includes(b.reference)) - Number(openPalette.includes(a.reference)) || a.brush.name.localeCompare(b.brush.name, undefined, { numeric: true })) as item (item.reference)}
-      <Control glide terminal onclick={() => chooseBrush(kind, item.reference)} aria-pressed={item.reference === reference}>{shortName(item.brush)}</Control>
-    {/each}
-    {#if library}
-      <Control onclick={() => { importKind = kind; brushImport?.click(); }} disabled={brushBusy}>import brush…</Control>
-      {#if reference && !reference.startsWith('builtin:')}<Control onclick={() => { void saveBrushFile(kind); }} disabled={brushBusy || !brushEdited}>save brush file</Control>{/if}
-    {/if}
-    <!-- A nested Keyflow input frame: its trigger and every setting inside are keyboard-routed. -->
-    <SubKeyframe presentation="inline" label={`configure ${shortName(brush)}`} class="brush-config-menu" closeOnOutside={false} glide>
-      {#snippet children()}
-        <div class="tool-stream">
-          {#each brushSettings as setting (setting.key)}
-            <span class="pair"><span class="stream-label">{setting.label}</span><NumberBox value={Math.round(setting.get(brush))} min={setting.min} max={setting.max} step={1} width="4ch" label={`${shortName(brush)} ${setting.label.toLowerCase()} value`}
-              format={(value) => `${value}${setting.unit}`} onchange={(next: number) => editBrush(kind, setting.set(next))} /></span>
-            <HorizontalSlider glide terminal value={Math.round(setting.get(brush))} min={setting.min} max={setting.max} step={1} speed={setting.speed} label={`${shortName(brush)} ${setting.label.toLowerCase()}`}
-              onchange={(next: number) => editBrush(kind, setting.set(next))} />
-          {/each}
-          <Control onclick={() => editBrush(kind, { sizePressure: !brush.sizePressure })} aria-pressed={brush.sizePressure}>pressure → size</Control>
-          <Control onclick={() => editBrush(kind, { opacityPressure: !brush.opacityPressure })} aria-pressed={brush.opacityPressure}>pressure → opacity</Control>
-          <Control onclick={() => editBrush(kind, { flowPressure: !brush.flowPressure })} aria-pressed={brush.flowPressure}>pressure → flow</Control>
-        </div>
-      {/snippet}
-    </SubKeyframe>
+    <BrushTypes {kind} {types} current={reference ?? types.find((type) => type.name === shortName(brush))?.reference} onchoose={(next) => chooseBrush(kind, next)}
+      onimport={library ? () => { importKind = kind; brushImport?.click(); } : undefined} importDisabled={brushBusy} />
+    <BrushConfigure {brush} name={shortName(brush)} onedit={(patch) => editBrush(kind, patch)}
+      onsave={library ? () => { void saveBrushFile(kind); } : undefined} saveDisabled={brushBusy || !brushEdited || !reference || reference.startsWith('builtin:')} />
   </div>
 {/snippet}
 
@@ -828,8 +829,8 @@
     <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} width="4ch" label={`${kind} opacity value`} format={(value: number) => `${value}%`} /></span>
     <HorizontalSlider glide terminal bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} speed={50} label={`${kind} opacity`} />
     <span class="stream-break" aria-hidden="true"></span>
-    <ColorPalette glide value={swatch(paint.color)} ink={page} {inkPreview} palette={paletteColors} recent={openRecent}
-      onchange={(value) => { if (value || page) editor.setPaint(kind, { color: value ?? INK }); }} onpalettechange={(palette) => editor.setConfig({ palette })} />
+    <ColorPalette glide palette={paletteColors} selected={paletteOf(kind)} value={paletteOf(kind) < 0 ? paint.color : undefined} recent={recentColors} ink={page ? INK : undefined} {inkPreview}
+      onselect={(index) => selectPalette(kind, index)} onset={(value) => setPaletteColor(kind, value)} />
   </div>
 {/snippet}
 
@@ -844,7 +845,7 @@
     {#each slots.slice(0, slotCount) as slot, index (index)}
       {@const label = slotCount > 1 ? `brush ${index + 1}` : 'brush'}
       <Control glide onclick={() => chooseSlot(index)} disabled={folderActive} aria-pressed={tool === 'brush' && activeSlot === index} aria-label={label}
-        title={`${label} · ${slot.brush ? shortName(editor.brush(slot.brush)) : shortName(editor.brush())} · choose again for settings`}><SlotIcon color={slot.color} /></Control>
+        title={`${label} · ${slot.brush ? shortName(editor.brush(slot.brush)) : shortName(editor.brush())} · choose again for settings`}><SlotIcon color={paletteColors[slot.palette ?? index] ?? slot.color} /></Control>
     {/each}
     {#if documentMode || page}
       {#each PAINT_TOOLS as kind (kind)}
@@ -893,21 +894,21 @@
       </div>
     {/snippet}
   </SubKeyframe>
-  <SubKeyframe presentation="inline" label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
+  <SubKeyframe presentation="inline" label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('brush')}{/snippet}
   </SubKeyframe>
-  <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
+  <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
   </SubKeyframe>
   {#if documentMode || page}
     {#each PAINT_TOOLS as kind (kind)}
-      <SubKeyframe presentation="inline" label={`${kind} settings`} showTrigger={false} enterTrigger={null} bind:this={paintMenus[kind]} class="drawing-menu persistent-menu" closeOnOutside={false} onopen={freezeMenuOrder} onclose={resumeEditing} disabled={publishing}>
+      <SubKeyframe presentation="inline" label={`${kind} settings`} showTrigger={false} enterTrigger={null} bind:this={paintMenus[kind]} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
         {#snippet children()}{@render paintPanel(kind)}{/snippet}
       </SubKeyframe>
     {/each}
   {/if}
   {#if layered}
-    <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onopen={freezeMenuOrder} onclose={() => { cancelEffect(); resumeEditing(); }} disabled={publishing}>
+    <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onclose={() => { cancelEffect(); resumeEditing(); }} disabled={publishing}>
       {#snippet children()}
         <div class="tool-stream">
             <!-- Choice ids are positions in the tree list, top first. -->

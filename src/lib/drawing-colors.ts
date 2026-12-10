@@ -5,7 +5,7 @@ import { isHexColor } from './drawing';
  * Tool settings shared by every SVG drawing. Visual documents keep theirs in the document itself;
  * SVG files hold only strokes, so the palette, recent colors, brush and tool choices live in this browser.
  */
-export const DEFAULT_DRAWING_PALETTE = ['#202733', '#c92a2a', '#e8590c', '#f08c00', '#2f9e44', '#1971c2', '#6741d9', '#ffffff'];
+export const DEFAULT_DRAWING_PALETTE = [INK, '#c92a2a', '#e8590c', '#f08c00', '#2f9e44', '#1971c2', '#6741d9', '#ffffff'];
 const TOOLS_KEY = 'notework:drawing-tools';
 // Settings saved before SVG drawings used the visual document canvas.
 const PALETTE_KEY = 'notework:drawing-palette';
@@ -20,6 +20,8 @@ const read = (key: string) => { try { return localStorage.getItem(key); } catch 
 const json = (key: string): unknown => { try { return JSON.parse(read(key) ?? 'null'); } catch { return null; } };
 const colorList = (value: unknown) => Array.isArray(value) ? [...new Set(value.filter(isHexColor).map((color) => color.toLowerCase()))] : undefined;
 const drawColor = (value: unknown) => value === INK ? INK : isHexColor(value) ? value.toLowerCase() : undefined;
+/** Palette slots: ink or hex colors, in order (two slots may hold the same color). */
+const paletteList = (value: unknown) => Array.isArray(value) ? value.map(drawColor).filter((color): color is string => !!color) : undefined;
 const number = (value: unknown, min: number, max: number) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : undefined;
 
 function paintFrom(value: unknown, tool: PaintTool): PaintSettings | undefined {
@@ -43,7 +45,7 @@ export function readPageTools(): PageTools {
     const paints = saved.paints as Record<string, unknown> | undefined;
     for (const tool of PAINT_TOOLS) { const paint = paintFrom(paints?.[tool], tool); if (paint) (state.paints ??= {})[tool] = paint; }
     state.recentColors = colorList(saved.recentColors)?.slice(0, 12) ?? [];
-    return { state, palette: colorList(saved.palette) ?? DEFAULT_DRAWING_PALETTE };
+    return { state, palette: paletteList(saved.palette) ?? DEFAULT_DRAWING_PALETTE };
   }
   // First run with the new editor: carry over the earlier per-tool settings (opacity was a percentage).
   const state: Partial<EditorState> = { color: drawColor(read(COLOR_KEY)) ?? INK, brushSize: 3, eraserSize: 16, recentColors: colorList(json(RECENT_KEY)) ?? [] };
@@ -58,7 +60,7 @@ export function readPageTools(): PageTools {
   }
   const shape = read(`${toolKey('shape')}:kind`);
   if (isShapeKind(shape)) state.shape = shape;
-  return { state, palette: colorList(json(PALETTE_KEY)) ?? DEFAULT_DRAWING_PALETTE };
+  return { state, palette: paletteList(json(PALETTE_KEY)) ?? DEFAULT_DRAWING_PALETTE };
 }
 
 export function savePageTools(state: EditorState, palette: readonly string[]) {

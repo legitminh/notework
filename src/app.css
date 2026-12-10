@@ -244,6 +244,20 @@ button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-tou
 .stream-break { flex-basis: 100% !important; height: 0; }
 .tool-stream .keyflow-slider { padding: 0; gap: .3ch; --slider-length: 10rem; }
 .tool-stream .keyflow-subkeyframe { flex-basis: 100% !important; }
+/* Drag frames: press opens, or hold, slide and release on a choice. A drop-down (color schema) lists its choices
+   under the trigger; an inline frame (recent colors, all brush types) replaces its trigger with the choices, in the row. */
+.tool-stream .keyflow-subkeyframe:is(.stream-dropdown, .stream-inline, .brush-config-menu) { flex-basis: auto !important; }
+.tool-stream .keyflow-subkeyframe.brush-config-menu:has(.subkeyframe-panel) { flex-basis: 100% !important; }
+.drawing-bar .drawing-menu .stream-dropdown .subkeyframe-panel { position: absolute; top: 100%; left: 0; z-index: 30; width: max-content; min-width: 100%;
+  max-width: min(24rem, 90vw); border: 1px solid var(--tertiary); }
+/* While a drop-down is open it hangs over the canvas instead of scrolling the panel it opened from. */
+.drawing-bar .drawing-menu :is(.subkeyframe-panel, .subkeyframe-viewport):has(.stream-dropdown .subkeyframe-panel) { overflow: visible; }
+.tool-stream .keyflow-subkeyframe.stream-inline:has(.subkeyframe-panel) { flex: 0 1 auto !important; min-width: 0; }
+.stream-inline:has(.subkeyframe-panel) > .subkeyframe-trigger { display: none; }
+.drawing-bar .drawing-menu .stream-inline .subkeyframe-panel { width: auto; padding: 0; border: 0; background: transparent; overflow: visible; }
+.drawing-bar .stream-inline .subkeyframe-panel .subkeyframe-world,
+.drawing-bar .stream-inline .subkeyframe-panel .subkeyframe-items { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0 .6ch; }
+.stream-inline .subkeyframe-title { display: none; }
 /* Each creation button shares its line with the paths it creates. */
 .creation-option { display: flex; flex-wrap: wrap; align-items: center; column-gap: calc(var(--min-box) / 2); max-width: 100%; }
 .creation-option > .action { flex: none; }

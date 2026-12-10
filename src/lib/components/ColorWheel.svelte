@@ -1,14 +1,33 @@
+<script module lang="ts">
+  /** Color schemas offered by the dropdown; the choice is kept on this device. */
+  export type ColorSchema = 'hsv' | 'rgb' | 'oklch' | 'hex';
+  export const COLOR_SCHEMAS: readonly ColorSchema[] = ['hsv', 'rgb', 'oklch', 'hex'];
+  const SCHEMA_KEY = 'brush-color-schema';
+  function loadSchema(): ColorSchema {
+    try { const saved = localStorage.getItem(SCHEMA_KEY); if (COLOR_SCHEMAS.includes(saved as ColorSchema)) return saved as ColorSchema; } catch { /* default */ }
+    return 'hsv';
+  }
+  const schemaState = $state({ value: (typeof localStorage === 'undefined' ? 'hsv' : loadSchema()) as ColorSchema });
+  function setSchema(schema: ColorSchema) {
+    schemaState.value = schema;
+    try { localStorage.setItem(SCHEMA_KEY, schema); } catch { /* lasts this visit */ }
+  }
+</script>
+
 <script lang="ts">
-  import { HorizontalSlider, NumberBox, TextBox, get_input_frame, glide as glideAction, glide_enters_circle, type GlidePoint } from '@legitminh/keyflow';
+  import { HorizontalSlider, NumberBox, TextBox, SubKeyframe, get_input_frame, glide as glideAction, glide_enters_circle, type GlidePoint } from '@legitminh/keyflow';
   import Control from './Control.svelte';
-  let { value, onchange, size = 184, glide = false }: {
+  let { value, onchange, size = 184, glide = false, ink }: {
     value: string; onchange: (hex: string) => void; size?: number;
-    /** Keyflow menu glide: a held press binds to the wheel when it slides onto it, and its sliders and mode switch join the glide. */
+    /** Keyflow menu glide: a held press binds to the wheel when it slides onto it, and its sliders and schema dropdown join the glide. */
     glide?: boolean;
+    /** Offer "ink", a color that follows the theme. */
+    ink?: { active: boolean; choose: () => void };
   } = $props();
   const frame = get_input_frame();
 
   type HSV = [number, number, number];
+  type LCH = [number, number, number];
   const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
   function hexToRgb(hex: string): [number, number, number] {
     const v = /^#?([0-9a-f]{6})/i.exec(hex)?.[1] ?? '000000';
@@ -25,32 +44,78 @@
     const f = (n: number) => { const k = (n + h / 60) % 6; return (v - v * s * Math.max(0, Math.min(k, 4 - k, 1))) * 255; };
     return [f(5), f(3), f(1)];
   }
+  // OKLCH (Björn Ottosson's Oklab in polar form): L 0…1, C 0…~0.37, H in degrees.
+  const toLinear = (c: number) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const fromLinear = (c: number) => 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.max(c, 0) ** (1 / 2.4) - 0.055);
+  function rgbToOklch(r8: number, g8: number, b8: number): LCH {
+    const r = toLinear(r8), g = toLinear(g8), b = toLinear(b8);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    const A = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    const B = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    return [L, Math.hypot(A, B), (Math.atan2(B, A) * 180 / Math.PI + 360) % 360];
+  }
+  /** Linear sRGB of an OKLCH color; may fall outside 0…1 (out of gamut). */
+  function oklchToLinear([L, C, H]: LCH): [number, number, number] {
+    const A = C * Math.cos(H * Math.PI / 180), B = C * Math.sin(H * Math.PI / 180);
+    const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3, m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3, s = (L - 0.0894841775 * A - 1.2914855480 * B) ** 3;
+    return [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s];
+  }
+  const inGamut = (rgb: number[]) => rgb.every((c) => c >= -1e-4 && c <= 1 + 1e-4);
+  /** sRGB of an OKLCH color, keeping lightness and hue and lowering chroma until it fits. */
+  function oklchToRgb(lch: LCH): [number, number, number] {
+    let low = 0, high = lch[1], linear = oklchToLinear(lch);
+    if (!inGamut(linear)) {
+      for (let i = 0; i < 24; i++) { const mid = (low + high) / 2; if (inGamut(oklchToLinear([lch[0], mid, lch[2]]))) low = mid; else high = mid; }
+      linear = oklchToLinear([lch[0], low, lch[2]]);
+    }
+    return linear.map((c) => fromLinear(clamp(c, 0, 1))) as [number, number, number];
+  }
 
   // Hue is kept separately so it survives greys and black (where it is undefined).
   let hsv = $state<HSV>([0, 0, 0]);
+  let lch = $state<LCH>([0, 0, 0]);
   let lastValue = '';
   $effect(() => {
     if (value.toLowerCase() === lastValue) return;
-    const next = rgbToHsv(...hexToRgb(value));
+    const rgb = hexToRgb(value), next = rgbToHsv(...rgb), nextLch = rgbToOklch(...rgb);
     hsv = [next[1] && next[2] ? next[0] : hsv[0], next[1], next[2]];
+    lch = [nextLch[0], nextLch[1], nextLch[1] > 1e-3 ? nextLch[2] : lch[2]];
     lastValue = value.toLowerCase();
   });
   const rgb = $derived(hsvToRgb(...hsv).map(Math.round) as [number, number, number]);
-  let mode = $state<'hsv' | 'rgb'>('hsv');
-  // The hex field edits a draft; it follows the current colour whenever it is not being edited.
+  const schema = $derived(schemaState.value);
+  // The hex field edits a draft (without "#"); it follows the current colour whenever it is not being edited.
   let hexDraft = $state('');
-  $effect(() => { hexDraft = value; });
+  $effect(() => { hexDraft = value.replace(/^#/, ''); });
 
-  function commit(next: HSV) {
+  /** Commit from HSV; the OKLCH view follows unless `keepLch` (it was the source). */
+  function commit(next: HSV, keepLch = false) {
     hsv = next;
     lastValue = rgbToHex(...hsvToRgb(...next));
+    if (!keepLch) { const nextLch = rgbToOklch(...hexToRgb(lastValue)); lch = [nextLch[0], nextLch[1], nextLch[1] > 1e-3 ? nextLch[2] : lch[2]]; }
     onchange(lastValue);
+  }
+  function commitRgb(next: [number, number, number], keepLch = false) {
+    const converted = rgbToHsv(...next);
+    commit([converted[1] && converted[2] ? converted[0] : hsv[0], converted[1], converted[2]], keepLch);
   }
   function setRgb(index: number, channel: number) {
     const next = [...rgb] as [number, number, number]; next[index] = clamp(channel || 0, 0, 255);
-    const converted = rgbToHsv(...next);
-    commit([converted[1] && converted[2] ? converted[0] : hsv[0], converted[1], converted[2]]);
+    commitRgb(next);
   }
+  function setLch(index: number, channel: number) {
+    const next = [...lch] as LCH; next[index] = channel;
+    lch = next;
+    commitRgb(oklchToRgb(next), true);
+  }
+  const lchChannels: { label: string; name: string; max: number; scale: number; speed: number }[] = [
+    { label: 'L', name: 'lightness', max: 100, scale: 100, speed: 50 },
+    { label: 'C', name: 'chroma', max: 37, scale: 100, speed: 30 },
+    { label: 'H', name: 'hue', max: 359, scale: 1, speed: 120 }
+  ];
 
   // Geometry: a hue ring (annulus between OUTER and INNER radii) around an HSV triangle whose
   // corners are the pure hue, white and black. The triangle turns with the hue, as in Krita/GIMP/MyPaint.
@@ -155,27 +220,37 @@
     <span class="triangle-marker" style:left={`${marker[0]}px`} style:top={`${marker[1]}px`} style:background={value}></span>
     <span class="ring-marker" style:left={`${hueMarker[0]}px`} style:top={`${hueMarker[1]}px`} style:width={`${OUTER - INNER + 2}px`} style:height={`${OUTER - INNER + 2}px`}></span>
   </div>
-  <!-- To the right of the wheel: one horizontal stream of mode, channel values, sliders and hex. -->
+  <!-- To the right of the wheel: one horizontal stream of the schema dropdown, then its channels. -->
   <div class="channels">
-    <Control onclick={() => mode = 'hsv'} aria-pressed={mode === 'hsv'} {glide}>HSV</Control>
-    <Control onclick={() => mode = 'rgb'} aria-pressed={mode === 'rgb'} {glide}>RGB</Control>
+    <SubKeyframe presentation="inline" label="color schema" class="stream-dropdown" {glide}
+      items={COLOR_SCHEMAS.map((item) => ({ id: item, label: item, glide, terminal: glide, on_select: () => setSchema(item) }))}>
+      {#snippet triggerContent()}{schema} ▾{/snippet}
+      {#snippet itemDisplay(item)}{item.label}{item.id === schema ? ' ✓' : ''}{/snippet}
+    </SubKeyframe>
+    {#if ink}<Control onclick={ink.choose} aria-pressed={ink.active} aria-label="use ink color (follows theme)" {glide} terminal={glide}><span class="ink-mark" aria-hidden="true"></span> ink</Control>{/if}
     <span class="swatch current" style:background={value} aria-hidden="true"></span>
-    {#if mode === 'hsv'}
-      <span class="pair"><span class="channel">H</span><NumberBox value={Math.round(hsv[0])} min={0} max={359} step={1} width="4ch" label="hue value" onchange={(hue: number) => commit([hue, hsv[1], hsv[2]])} /></span>
+    {#if schema === 'hsv'}
+      <span class="pair"><span class="channel">H</span><NumberBox autoSelectAllContent value={Math.round(hsv[0])} min={0} max={359} step={1} width="4ch" label="hue value" onchange={(hue: number) => commit([hue, hsv[1], hsv[2]])} /></span>
       <HorizontalSlider {glide} terminal={glide} value={Math.round(hsv[0])} min={0} max={359} step={1} speed={120} label="hue" onchange={(hue: number) => commit([hue, hsv[1], hsv[2]])} />
-      <span class="pair"><span class="channel">S</span><NumberBox value={Math.round(hsv[1] * 100)} min={0} max={100} step={1} width="4ch" label="saturation value" onchange={(sat: number) => commit([hsv[0], sat / 100, hsv[2]])} /></span>
+      <span class="pair"><span class="channel">S</span><NumberBox autoSelectAllContent value={Math.round(hsv[1] * 100)} min={0} max={100} step={1} width="4ch" label="saturation value" onchange={(sat: number) => commit([hsv[0], sat / 100, hsv[2]])} /></span>
       <HorizontalSlider {glide} terminal={glide} value={Math.round(hsv[1] * 100)} min={0} max={100} step={1} speed={50} label="saturation" onchange={(sat: number) => commit([hsv[0], sat / 100, hsv[2]])} />
-      <span class="pair"><span class="channel">V</span><NumberBox value={Math.round(hsv[2] * 100)} min={0} max={100} step={1} width="4ch" label="value value" onchange={(val: number) => commit([hsv[0], hsv[1], val / 100])} /></span>
+      <span class="pair"><span class="channel">V</span><NumberBox autoSelectAllContent value={Math.round(hsv[2] * 100)} min={0} max={100} step={1} width="4ch" label="value value" onchange={(val: number) => commit([hsv[0], hsv[1], val / 100])} /></span>
       <HorizontalSlider {glide} terminal={glide} value={Math.round(hsv[2] * 100)} min={0} max={100} step={1} speed={50} label="value" onchange={(val: number) => commit([hsv[0], hsv[1], val / 100])} />
-    {:else}
+    {:else if schema === 'rgb'}
       {#each ['red', 'green', 'blue'] as channel, index (channel)}
-        <span class="pair"><span class="channel">{channel[0].toUpperCase()}</span><NumberBox value={rgb[index]} min={0} max={255} step={1} width="4ch" label={`${channel} value`} onchange={(next: number) => setRgb(index, next)} /></span>
+        <span class="pair"><span class="channel">{channel[0].toUpperCase()}</span><NumberBox autoSelectAllContent value={rgb[index]} min={0} max={255} step={1} width="4ch" label={`${channel} value`} onchange={(next: number) => setRgb(index, next)} /></span>
         <HorizontalSlider {glide} terminal={glide} value={rgb[index]} min={0} max={255} step={1} speed={120} label={channel} onchange={(next: number) => setRgb(index, next)} />
       {/each}
+    {:else if schema === 'oklch'}
+      {#each lchChannels as channel, index (channel.name)}
+        <span class="pair"><span class="channel">{channel.label}</span><NumberBox autoSelectAllContent value={Math.round(lch[index] * channel.scale)} min={0} max={channel.max} step={1} width="4ch" label={`oklch ${channel.name} value`} onchange={(next: number) => setLch(index, next / channel.scale)} /></span>
+        <HorizontalSlider {glide} terminal={glide} value={Math.round(lch[index] * channel.scale)} min={0} max={channel.max} step={1} speed={channel.speed} label={`oklch ${channel.name}`} onchange={(next: number) => setLch(index, next / channel.scale)} />
+      {/each}
+    {:else}
+      <span class="pair"><span class="channel">hex</span>
+      <TextBox singleLine autoSelectAllContent bind:value={hexDraft} label="hex color" spellcheck={false} --textbox-width="7ch"
+        onexit={(text) => { const hex = text.trim().replace(/^#/, ''); if (/^[0-9a-f]{6}$/i.test(hex)) commitRgb(hexToRgb(hex)); hexDraft = (lastValue || value).replace(/^#/, ''); }} /></span>
     {/if}
-    <span class="pair"><span class="channel">hex</span>
-    <TextBox singleLine bind:value={hexDraft} label="hex color" spellcheck={false}
-      onexit={(text) => { const hex = text.trim(); if (/^#?[0-9a-f]{6}$/i.test(hex)) { const next = rgbToHsv(...hexToRgb(hex)); commit([next[1] && next[2] ? next[0] : hsv[0], next[1], next[2]]); } hexDraft = lastValue || value; }} /></span>
   </div>
 </div>
 
@@ -194,5 +269,6 @@
   /* A label stays on the same line as its value box. */
   .pair { display: inline-flex; align-items: center; gap: .4ch; white-space: nowrap; }
   .channels :global(.keyflow-slider) { padding: 0; gap: .3ch; --slider-length: 8rem; }
+  .ink-mark { display: inline-block; width: 1em; height: 1em; vertical-align: -.15em; border-radius: 3px; border: 1px solid var(--tertiary); background: linear-gradient(135deg, var(--primary) 50%, var(--background) 50%); }
   .swatch { display: inline-block; width: var(--min-box); height: calc(var(--min-box) * .7); border-radius: 4px; border: 1px solid var(--tertiary); }
 </style>

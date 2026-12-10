@@ -516,19 +516,25 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await tools.getByRole('button', { name: 'brush 1', exact: true }).click();
   await expect(page.getByRole('slider', { name: /^color wheel/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'use ink color (follows theme)', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: 'use color #c92a2a', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'use color #c92a2a', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  // The hex field adds a new color that can join the palette.
+  await page.getByRole('button', { name: 'palette slot 2: #c92a2a', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'palette slot 2: #c92a2a', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  // The hex schema: no "#", and entering the field selects it all, so typing replaces the color of the selected slot.
+  await page.getByRole('button', { name: 'color schema', exact: true }).click();
+  await page.getByRole('button', { name: /^(\S+ )?hex$/ }).click();
   await page.getByRole('button', { name: 'hex color', exact: true }).click();
-  await page.getByRole('textbox', { name: 'hex color', exact: true }).press('ControlOrMeta+a');
-  await page.keyboard.type('#0ca678'); await page.keyboard.press('Enter');
-  await page.getByRole('button', { name: 'add current color to palette', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'use color #0ca678', exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'hex color', exact: true })).toHaveValue('c92a2a');
+  await page.keyboard.type('0ca678'); await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'palette slot 2: #0ca678', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await drawOnPage(page, canvas, [[40, 160], [200, 180]]);
   await expect.poll(colors).toEqual(['currentColor', '#0ca678']);
   await tools.getByRole('button', { name: 'brush 1', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'use recent color #0ca678', exact: true })).toBeVisible();
+  // Recent colors leave out the color in use: on the ink slot, the green stroke's color is listed.
+  await page.getByRole('button', { name: 'palette slot 1: ink', exact: true }).click();
+  await page.getByRole('button', { name: 'recent colors', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^(\S+ )?#0ca678$/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'palette slot 2: #0ca678', exact: true }).click();
   await page.keyboard.press('Escape');
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   // Saved as standard SVG paint, so the preview and reopened editor keep it.
@@ -541,7 +547,7 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   // The palette and pen color persist for every SVG drawing in this browser.
   await page.reload(); await action(page, 'colors.svg').click(); await action(page, 'open').click();
   await drawTools(page).getByRole('button', { name: 'brush 1', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'use color #0ca678', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'palette slot 2: #0ca678', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('SVG highlighter, straight line and shape tools sit beside the brush, with their own settings', async ({ page }) => {
@@ -560,7 +566,7 @@ test('SVG highlighter, straight line and shape tools sit beside the brush, with 
   // Choosing it again opens its own settings; the brush's pen size is unchanged.
   await tools.getByRole('button', { name: 'highlighter', exact: true }).click();
   await expect(page.getByRole('slider', { name: 'highlighter size', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'use color #2f9e44', exact: true }).click();
+  await page.getByRole('button', { name: 'palette slot 5: #2f9e44', exact: true }).click();
   await page.keyboard.press('Escape');
   await drawOnPage(page, canvas, [[40, 80], [200, 90]]);
   await expect.poll(async () => (await pagePaints(canvas))[1]?.color).toBe('#2f9e44');
