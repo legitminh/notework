@@ -14,9 +14,12 @@ async function fillLineBox(page: import('@playwright/test').Page, label: string,
 
 test('assistant pane uses scoped retrieval and saves loadable conversations', async ({ page }) => {
   let request: { messages: { role: string; content: string }[] } | undefined;
+  let respond!: () => void;
+  const response = new Promise<void>((resolve) => { respond = resolve; });
   await page.route('http://127.0.0.1:11434/api/chat', async (route) => {
     request = route.request().postDataJSON();
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: 'use home to return to the root [1].' } }) });
+    await response;
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: 'the guide says to use home to return to the root [1].' } }) });
   });
   await page.goto('/');
   await expect(button(page, 'create new file/folder')).toBeEnabled();
@@ -45,9 +48,30 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
   await expect(button(page, 'learn: on')).toBeVisible();
   const message = page.getByRole('textbox', { name: 'message' });
   await expect(message).toBeFocused();
+  await expect(button(page, 'send message')).toHaveCount(0);
+  await expect(button(page, 'send')).toContainText('↑');
+  const layout = await page.locator('.assistant-screen').evaluate((screen) => {
+    const history = screen.querySelector('.assistant-messages') as HTMLElement;
+    const composer = screen.querySelector('.assistant-composer') as HTMLElement;
+    return {
+      screenOverflow: getComputedStyle(screen).overflow,
+      historyOverflow: getComputedStyle(history).overflowY,
+      composerBottom: Math.round(composer.getBoundingClientRect().bottom),
+      screenBottom: Math.round(screen.getBoundingClientRect().bottom)
+    };
+  });
+  expect(layout).toEqual({ screenOverflow: 'hidden', historyOverflow: 'auto', composerBottom: layout.screenBottom - 10, screenBottom: layout.screenBottom });
   await message.fill('how do I return home?');
   await message.press('Shift+Enter');
-  await expect(page.getByText('use home to return to the root [1].')).toBeVisible();
+  await expect(page.getByRole('status', { name: 'assistant is typing' })).toBeVisible();
+  await expect(button(page, 'return to nav')).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'message', exact: true })).toBeEnabled();
+  await button(page, 'return to nav').click();
+  await expect(button(page, 'open assistant')).toBeVisible();
+  await button(page, 'open assistant').click();
+  await expect(page.getByRole('status', { name: 'assistant is typing' })).toBeVisible();
+  respond();
+  await expect(page.getByRole('link', { name: 'guide', exact: true })).toBeVisible();
   expect(request?.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('retrieved Notework knowledge') });
   expect(request?.messages[0].content).toContain('guide');
   await expect(page.getByText('saved in app.assistant/chats/', { exact: false })).toBeVisible();

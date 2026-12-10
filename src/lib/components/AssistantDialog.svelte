@@ -7,6 +7,7 @@
   import { chatModel, type ChatMessage } from '../model-gateway';
   import { retrieveKnowledge, type KnowledgeResult } from '../knowledge-retrieval';
   import { writeDiaryEntry, writeLearnedEntry } from '../assistant-memory';
+  import { wikiCatalog } from '../wiki';
   import { ROOT, type StateNode, type Workspace } from '../workspace';
 
   let { workspace, active = true, scope = $bindable(null), biography = $bindable(null), onPickScope, onPickBiography, onOpen, onSettings, onClose }: {
@@ -15,12 +16,21 @@
   } = $props();
   let input = $state<TextBoxController>(), config = $state<AssistantConfig>({ connections: [], learn: true }), connectionId = $state('');
   let messages = $state.raw<ChatMessage[]>([]), sources = $state.raw<KnowledgeResult[]>([]), chats = $state.raw<StateNode[]>([]);
+  let files = $state.raw<StateNode[]>([]);
   let prompt = $state(''), busy = $state(false), error = $state(''), status = $state(''), sendOnExit = false;
   let chatFile = $state(''), created = $state(new Date().toISOString());
   let ready = $state(false);
   const connection = $derived(config.connections.find(({ id }) => id === connectionId));
   const agents = $derived(config.connections.map(({ id, name, model }) => ({ id, label: `${name} · ${model}` })));
   const history = $derived([{ id: 'new', label: 'new conversation' }, ...chats.map((node) => ({ id: node.id, label: node.name }))]);
+  const referenceIndex = $derived.by(() => {
+    const candidates = new Map<string, StateNode | null>();
+    for (const node of files) for (const token of new Set([node.uri, workspace.label(node), node.name])) {
+      if (!token) continue;
+      const existing = candidates.get(token); candidates.set(token, existing && existing.id !== node.id ? null : node);
+    }
+    return [...candidates].filter((entry): entry is [string, StateNode] => !!entry[1]).sort((a, b) => b[0].length - a[0].length);
+  });
 
   onMount(() => { void initialize(); });
   async function initialize() {
@@ -29,7 +39,7 @@
       connectionId = config.default ?? config.connections[0]?.id ?? '';
       if (config.scope) scope = await workspace.node(config.scope).catch(() => null);
       if (config.biography) biography = await workspace.node(config.biography).catch(() => null);
-      chats = await listAssistantChats(workspace); ready = true; await tick(); await input?.enter();
+      chats = await listAssistantChats(workspace); files = await wikiCatalog(workspace, AbortSignal.timeout(60_000)); ready = true; await tick(); await input?.enter();
     } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
   }
   async function persistConfig(change: Partial<AssistantConfig>) { config = { ...config, ...change }; await saveAssistantConfig(workspace, config); }
@@ -71,7 +81,10 @@
         const target = sources[plan.source - 1].node; status = `updating ${workspace.label(target)}…`;
         await writeLearnedEntry(workspace, target, text); changed.push(`updated ${workspace.label(target)}`);
       }
-      if (changed.length) messages = [...messages, { role: 'assistant', content: `changes made:\n${changed.map((item) => `- ${item}`).join('\n')}` }];
+      if (changed.length) {
+        files = await wikiCatalog(workspace, AbortSignal.timeout(60_000));
+        messages = [...messages, { role: 'assistant', content: `changes made:\n${changed.map((item) => `- ${item}`).join('\n')}` }];
+      }
       status = 'saving the visible transcript…'; await saveTranscript(); status = `saved in app.assistant/chats/${chatFile}`;
     } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); status = ''; }
     finally { busy = false; }
@@ -86,11 +99,31 @@
     if (!config.diary && !biography) { onPickBiography(); return; }
     try { await persistConfig({ diary: !config.diary }); } catch (cause) { error = String(cause); }
   }
+  function referencedParts(content: string) {
+    const parts: { text: string; node?: StateNode }[] = []; let offset = 0;
+    while (offset < content.length) {
+      let found: { index: number; token: string; node: StateNode } | undefined;
+      for (const [token, node] of referenceIndex) {
+        let index = content.indexOf(token, offset);
+        while (index >= 0) {
+          const before = content[index - 1], after = content[index + token.length];
+          const startsWord = /[\p{L}\p{N}_]/u.test(token[0]), endsWord = /[\p{L}\p{N}_]/u.test(token.at(-1)!);
+          if ((!startsWord || !before || !/[\p{L}\p{N}_]/u.test(before)) && (!endsWord || !after || !/[\p{L}\p{N}_]/u.test(after))) break;
+          index = content.indexOf(token, index + token.length);
+        }
+        if (index >= 0 && (!found || index < found.index || (index === found.index && token.length > found.token.length))) found = { index, token, node };
+      }
+      if (!found) { parts.push({ text: content.slice(offset) }); break; }
+      if (found.index > offset) parts.push({ text: content.slice(offset, found.index) });
+      parts.push({ text: found.token, node: found.node }); offset = found.index + found.token.length;
+    }
+    return parts;
+  }
 </script>
 
 <InputFrame {active} name="assistant"><section class="assistant-pane" aria-label="assistant">
   <nav class="assistant-toolbar" aria-label="assistant toolbar">
-    <Action label="return to nav" keys="esc" onSelect={onClose} disabled={busy} />
+    <Action label="return to nav" keys="esc" onSelect={onClose} />
     {#if config.connections.length}<ChoiceMenu label="agent" trigger={connection?.name ?? 'agent'} value={connectionId} choices={agents} onchange={(id) => { connectionId = id; void persistConfig({ default: id }); }} disabled={busy} />{/if}
     <Action label={`scope: ${scope ? workspace.label(scope) : 'home'}`} onSelect={onPickScope} disabled={busy} />
     <ChoiceMenu label="load" trigger="load" value="" choices={history} onchange={(id) => { void load(id); }} disabled={busy} />
@@ -101,23 +134,31 @@
     <p class="muted assistant-context">scope: {scope ? workspace.label(scope) : 'home'} · diary: {config.diary ? biography ? workspace.label(biography) : 'choose a biography folder' : 'off'} · learn: {config.learn === false ? 'off' : 'on'}</p>
     <section class="assistant-messages" aria-live="polite">
       {#if !messages.length}<p class="muted">start a conversation with {connection?.name}. chats are ordinary files in app.assistant/chats.</p>{/if}
-      {#each messages as message, index (index)}<article class:assistant-answer={message.role === 'assistant'}><h2>{message.role}</h2><p>{message.content}</p></article>{/each}
-      {#if sources.length}<section class="assistant-sources" aria-label="sources used"><h2>sources used</h2>{#each sources as source, index (source.node.id)}<Action label={`source ${index + 1}: ${workspace.label(source.node)}, line ${source.line}`} onSelect={() => onOpen(source.node)} disabled={busy} />{/each}</section>{/if}
+      {#each messages as message, index (index)}<article class:assistant-answer={message.role === 'assistant'}><h2>{message.role}</h2><p>{#if message.role === 'assistant'}{#each referencedParts(message.content) as part}{#if part.node}<a class="assistant-file-reference" href={part.node.uri} onclick={(event) => { event.preventDefault(); onOpen(part.node!); }}>{part.text}</a>{:else}{part.text}{/if}{/each}{:else}{message.content}{/if}</p></article>{/each}
+      {#if busy}<div class="assistant-typing" role="status" aria-label="assistant is typing"><span></span><span></span><span></span></div>{/if}
+      {#if sources.length}<section class="assistant-sources" aria-label="sources used"><h2>sources used</h2>{#each sources as source, index (source.node.id)}<Action label={`source ${index + 1}: ${workspace.label(source.node)}, line ${source.line}`} onSelect={() => onOpen(source.node)} />{/each}</section>{/if}
+      {#if status && !busy}<p class="muted" role="status">{status}</p>{/if}{#if error}<p class="notice" role="alert">{error}</p>{/if}
     </section>
     <div class="assistant-composer">
-      <TextBox bind:this={input} bind:value={prompt} label="message" placeholder="message the assistant" rows={5} disabled={busy}
-        onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey) sendOnExit = true; }} onexit={() => { if (sendOnExit) { sendOnExit = false; void send(); } }} />
-      <Action label="send message" onSelect={() => { void input?.exit().then(send); }} disabled={busy || !prompt.trim()} />
+      <TextBox bind:this={input} bind:value={prompt} label="message" placeholder="message the assistant" rows={5}
+        onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey && !busy) sendOnExit = true; }} onexit={() => { if (sendOnExit) { sendOnExit = false; void send(); } }} />
+      <Action label="send" iconOnly onSelect={() => { void input?.exit().then(send); }} disabled={busy || !prompt.trim()}>↑</Action>
     </div>
   {:else}<p class="muted">connect an Ollama, Anthropic, or OpenAI-compatible model before opening a conversation.</p><Action label="open model connections" onSelect={onSettings} />{/if}
-  {#if status}<p class="muted" role="status">{status}</p>{/if}{#if error}<p class="notice" role="alert">{error}</p>{/if}
 </section></InputFrame>
 
 <style>
-  .assistant-pane { min-height: 100%; display: flex; flex-direction: column; gap: .6rem; }
-  .assistant-toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: .35rem; padding-block: .35rem; background: var(--background); border-bottom: 1px solid var(--tertiary); }
-  .assistant-context { margin: 0; }.assistant-messages { display: grid; gap: .75rem; flex: 1; padding-bottom: 1rem; }
+  .assistant-pane { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: .6rem; overflow: hidden; }
+  .assistant-toolbar { flex: none; z-index: 2; display: flex; flex-wrap: wrap; gap: .35rem; padding-block: .35rem; background: var(--background); border-bottom: 1px solid var(--tertiary); }
+  .assistant-context { flex: none; margin: 0; }
+  .assistant-messages { display: grid; align-content: start; gap: .75rem; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; padding-bottom: 1rem; -webkit-overflow-scrolling: touch; }
   article { border-inline-start: 2px solid var(--tertiary); padding-inline: .7rem; white-space: pre-wrap; } article.assistant-answer { border-color: var(--primary); }
   article h2, .assistant-sources h2 { font-size: .65em; margin: 0 0 .25rem; } article p { font-size: .72em; line-height: 1.55; margin: 0; }
-  .assistant-composer { position: sticky; bottom: 0; z-index: 2; display: grid; gap: .35rem; padding-block: .5rem; background: var(--background); border-top: 1px solid var(--tertiary); }
+  .assistant-file-reference { color: inherit; text-decoration: underline; text-underline-offset: .15em; }
+  .assistant-typing { display: flex; gap: .22rem; align-items: center; min-height: 1rem; padding-inline: .7rem; }
+  .assistant-typing span { width: .28rem; height: .28rem; border-radius: 50%; background: var(--tertiary); animation: assistant-dot 1.2s ease-in-out infinite; }
+  .assistant-typing span:nth-child(2) { animation-delay: .15s; }.assistant-typing span:nth-child(3) { animation-delay: .3s; }
+  @keyframes assistant-dot { 0%, 60%, 100% { transform: translateY(0); opacity: .45; } 30% { transform: translateY(-.25rem); opacity: 1; } }
+  .assistant-composer { flex: none; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: .35rem; padding-block: .5rem; background: var(--background); border-top: 1px solid var(--tertiary); }
+  .assistant-composer :global(.action button) { width: var(--min-box); min-width: var(--min-box); height: var(--min-box); padding: 0; font-size: .8em; }
 </style>
