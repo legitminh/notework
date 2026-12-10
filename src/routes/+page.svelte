@@ -10,6 +10,7 @@
   import GlobalSearch from '../lib/components/GlobalSearch.svelte';
   import SearchMenu, { type SearchMode } from '../lib/components/SearchMenu.svelte';
   import ContentSearchDialog from '../lib/components/ContentSearch.svelte';
+  import TagSearch from '../lib/components/TagSearch.svelte';
   import { ContentSearch } from '../lib/content-search';
   import GitHubSyncProgress from '../lib/components/GitHubSyncProgress.svelte';
   import { DEFAULT_GITHUB_POLL_SECONDS, GITHUB_POLL_SECONDS_KEY, readGitHubPollSeconds } from '../lib/github/poll-preferences';
@@ -262,6 +263,7 @@
   let refreshVersion = 0;
   const currentId = $derived(current?.id ?? ROOT);
   let contentSearch = $state(false);
+  let tagSearch = $state(false);
   let contentIndex = $state.raw<ContentSearch>();
   let searchMenu = $state(false);
   let assistantOpen = $state(false);
@@ -290,7 +292,7 @@
   let searchEverywhere = $state(true);
   async function beginSearch(mode: SearchMode) {
     searchMenu = false;
-    contentSearch = false; globalSearch = false;
+    contentSearch = false; globalSearch = false; tagSearch = false;
     panel = null;
     // Unwind the menu frame before activating the search dialog's own frame.
     await tick();
@@ -301,9 +303,9 @@
     searchFrom = searchEverywhere ? ROOT : folder;
     searchLabel = searchFrom === ROOT ? 'home' : current
       ? workspace.label(current.kind === 'directory' ? current : { ...current, path: current.path.slice(0, -1) }) : 'home';
-    if (mode.endsWith('-text')) {
+    if (mode.endsWith('-text') || mode.endsWith('-tags')) {
       contentIndex ??= new ContentSearch();
-      contentSearch = true;
+      if (mode.endsWith('-tags')) tagSearch = true; else contentSearch = true;
     } else globalSearch = true;
   }
   const canCreateHere = $derived(current?.storage === 'github' || (current?.storage === 'local' ? supported : appStorage));
@@ -424,11 +426,13 @@
       if (event.isComposing || event.altKey) return;
       if (event.key === 'Meta' || event.key === 'Control') heldModifier = true;
       const searchKey = event.key.toLowerCase();
-      if ((event.metaKey || event.ctrlKey) && (searchKey === 'p' || (searchKey === 'f' && !editing))) {
-        const mode: SearchMode = `${event.shiftKey ? 'all' : 'folder'}-${searchKey === 'f' ? 'text' : 'files'}`;
-        if (contentSearch || globalSearch) {
+      if ((event.metaKey || event.ctrlKey) && (searchKey === 'p' || ((searchKey === 'f' || searchKey === 's') && !editing))) {
+        // Tag search: Cmd/Ctrl+S covers all files and Shift narrows it to the folder; editors keep Cmd/Ctrl+S for saving.
+        const everywhereKey = searchKey === 's' ? !event.shiftKey : event.shiftKey;
+        const mode: SearchMode = `${everywhereKey ? 'all' : 'folder'}-${searchKey === 'f' ? 'text' : searchKey === 's' ? 'tags' : 'files'}`;
+        if (contentSearch || globalSearch || tagSearch) {
           event.preventDefault(); event.stopImmediatePropagation(); heldModifier = false;
-          if (searchEverywhere === event.shiftKey && (searchKey === 'f' ? contentSearch : globalSearch))
+          if (searchEverywhere === everywhereKey && (searchKey === 'f' ? contentSearch : searchKey === 's' ? tagSearch : globalSearch))
             document.querySelector<HTMLInputElement>('dialog[open] input[type=search]')?.focus();
           else if (!event.repeat && !busy) beginSearch(mode);
           return;
@@ -1042,7 +1046,7 @@
   let dropDialog: HTMLDialogElement;
   let pendingDrop = $state.raw<{ target: StateNode; items: NativeEntry[] }>();
   const dropFallback = $derived(current?.kind === 'file' ? parentId(current) : currentId);
-  const dropsAllowed = () => !editing && !loading && !picking && !searchMenu && !globalSearch && !contentSearch &&
+  const dropsAllowed = () => !editing && !loading && !picking && !searchMenu && !globalSearch && !contentSearch && !tagSearch &&
     !document.querySelector('dialog[open]');
 
   /** The folder under the pointer: a folder, home or .. row, or else the folder on screen. */
@@ -1756,7 +1760,7 @@
   <AppKeyboard enabled={virtualKeyboard} choice={keyboardChoice} />
   <!-- Sync stays silent while editing; nav mode shows progress because the app may be closed from there. -->
   {#if !(editing && current)}<GitHubSyncProgress />{/if}
-  {#if heldModifier && !globalSearch && !contentSearch && !searchMenu}<aside class="modifier-hints" aria-label="Command and Control shortcuts">C · copy &nbsp; V · paste &nbsp; F · search text in folder children &nbsp; P · search file in folder children &nbsp; Shift+F · search text in all files &nbsp; Shift+P · search file in all files &nbsp; S · save{#if isNativeApp()} &nbsp; Shift+T · new window{/if}</aside>{/if}
+  {#if heldModifier && !globalSearch && !contentSearch && !tagSearch && !searchMenu}<aside class="modifier-hints" aria-label="Command and Control shortcuts">C · copy &nbsp; V · paste &nbsp; F · search text in folder children &nbsp; P · search file in folder children &nbsp; Shift+F · search text in all files &nbsp; Shift+P · search file in all files &nbsp; S · {editing ? 'save' : 'search tags in all files'}{#if !editing} &nbsp; Shift+S · search tags in folder children{/if}{#if isNativeApp()} &nbsp; Shift+T · new window{/if}</aside>{/if}
   {#if searchMenu}<SearchMenu onChoose={beginSearch} onClose={closeSearchMenu} />{/if}
   {#if contentSearch && contentIndex}<ContentSearchDialog {workspace} index={contentIndex} from={searchFrom}
     label={searchLabel} {graphRevision}
@@ -1769,6 +1773,17 @@
         if (!choosing) await openFile({ kind: 'text', position });
       }
     }} onClose={() => { contentSearch = false; }} />{/if}
+  {#if tagSearch && contentIndex}<TagSearch {workspace} index={contentIndex} from={searchFrom}
+    label={searchLabel} everywhere={searchEverywhere} {graphRevision}
+    onOpen={async (node, position) => {
+      if (editing && !await activeEditor?.saveForNavigation()) throw new Error('save could not finish. exit search to resolve the editor’s save message.');
+      editing = false;
+      await navigate(node.id);
+      if (currentId === node.id) {
+        tagSearch = false;
+        if (!choosing) await openFile({ kind: 'text', position });
+      }
+    }} onClose={() => { tagSearch = false; }} />{/if}
   {#if globalSearch}<GlobalSearch {workspace} from={searchFrom} everywhere={searchEverywhere} scopeLabel={searchLabel} {graphRevision} relocating={choosing} chooseFiles={linking}
     onChoose={chooseGlobalLocation} onSelect={selectGlobalResult} onClose={() => { globalSearch = false; }} />{/if}
   {#if picking}

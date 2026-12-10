@@ -45,3 +45,20 @@ test('tag filters combine with literal content search and expose visible metadat
   expect(index.search('tag:math', allowed).hits[0]).toMatchObject({ id: 'a', metadata: { tags: ['CS', 'math'] }, matches: [{ line: 1 }] });
   expect(index.search('-tag:draft', allowed).hits.map((hit) => hit.id)).toEqual(['a', 'c']);
 });
+
+test('live tag search counts tags, ranks exact and prefix matches, and supports quoted exact tags', () => {
+  const index = new ContentIndex(), allowed = new Set(['a', 'b', 'c']);
+  index.add('a', 'intro\n\\tag[applied math, CS]\nbody', 40, 0);
+  index.add('b', '\\tag[Math]\nbody', 20, 0);
+  index.add('c', '\\tag[mathematics]\nbody', 20, 0);
+  index.add('d', '\\tag[math]\noutside scope', 20, 0);
+  const all = index.tags('', allowed);
+  expect(all.hits).toEqual([]);
+  expect(all.tags.map((entry) => entry.tag).sort()).toEqual(['CS', 'Math', 'applied math', 'mathematics']);
+  const partial = index.tags('MATH', allowed);
+  expect(partial.tags.map((entry) => entry.tag)).toEqual(['Math', 'mathematics', 'applied math']);
+  expect(partial.hits.map((hit) => hit.id)).toEqual(['b', 'c', 'a']);
+  expect(partial.hits[2]).toMatchObject({ matched: ['applied math'], line: 2, position: 6 });
+  expect(index.tags('"math"', allowed).hits.map((hit) => hit.id)).toEqual(['b']);
+  expect(index.tags('math', allowed, 1)).toMatchObject({ limited: true });
+});

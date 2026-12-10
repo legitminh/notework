@@ -395,6 +395,38 @@ test('tag search respects folder scope and all-resource scope', async ({ page })
   await expect(dialog.locator('[data-action="notes.txt"] button')).toHaveCount(0);
 });
 
+test('tag search lists matching tags live, narrows to a chosen tag, and opens files at their tags', async ({ page }) => {
+  await connectDocuments(page);
+  const write = (name: string, text: string) => page.evaluate(async ([name, text]) => {
+    const documents = await (await navigator.storage.getDirectory()).getDirectoryHandle('Documents');
+    const stream = await (await documents.getFileHandle(name, { create: true })).createWritable();
+    await stream.write(text); await stream.close();
+  }, [name, text]);
+  await write('a.txt', 'first line\n\\tag[math, CS]\nbody');
+  await write('b.txt', '\\tag[applied math]\nbody');
+  await page.keyboard.press('Control+s');
+  const dialog = page.getByRole('dialog', { name: 'search tags in all files', exact: true });
+  await expect(dialog.getByRole('searchbox')).toBeFocused();
+  const tags = dialog.getByRole('region', { name: 'tags' });
+  await expect(tags.getByRole('button')).toHaveCount(3);
+  await dialog.getByRole('searchbox').fill('mat');
+  await expect(tags.getByRole('button')).toHaveCount(2);
+  await expect(tags.getByRole('button').first()).toHaveAccessibleName('math 1');
+  await expect(tags.getByRole('button').last()).toHaveAccessibleName('applied math 1');
+  await expect(dialog.locator('.tag-search-status')).toContainText('2 matching files');
+  await tags.getByRole('button', { name: 'math 1', exact: true }).click();
+  await expect(dialog.getByRole('searchbox')).toHaveValue('"math"');
+  await expect(dialog.locator('.tag-search-status')).toContainText('1 matching file');
+  // Newly tagged files appear without reopening search.
+  await write('c.txt', '\\tag[Math]\nnew');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(dialog.locator('.tag-search-status')).toContainText('2 matching files');
+  await dialog.locator('[data-action="a.txt"] button').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.cm-content')).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.anchorNode?.textContent)).toContain('\\tag[math, CS]');
+});
+
 for (const mode of ['navigation', 'Cmd/Ctrl+Shift+P'] as const) {
   test(`${mode} search ranks most recently edited files first`, async ({ page }) => {
     await connectDocuments(page);
@@ -3474,8 +3506,17 @@ test('content search excludes hidden branches and .git and handles UTF-16, drawi
   }
 });
 
-test('search menu and all four shortcuts select folder or whole-graph scope case insensitively', async ({ page }) => {
+test('search menu and all six shortcuts select folder or whole-graph scope case insensitively', async ({ page }) => {
   await connectDocuments(page);
+  await page.evaluate(async () => {
+    const documents = await (await navigator.storage.getDirectory()).getDirectoryHandle('Documents');
+    const adobe = await documents.getDirectoryHandle('Adobe');
+    const write = async (handle: FileSystemFileHandle, text: string) => {
+      const stream = await handle.createWritable(); await stream.write(text); await stream.close();
+    };
+    await write(await adobe.getFileHandle('tagged.txt', { create: true }), '\\tag[research]\nnested');
+    await write(await documents.getFileHandle('outside.txt', { create: true }), '\\tag[Research notes]\noutside');
+  });
   await button(page, 'Documents/').click(); await button(page, 'Adobe/').click();
   await page.keyboard.down('Meta');
   const hints = page.getByLabel('Command and Control shortcuts');
@@ -3483,6 +3524,8 @@ test('search menu and all four shortcuts select folder or whole-graph scope case
   await expect(hints).toContainText('P · search file in folder children');
   await expect(hints).toContainText('Shift+F · search text in all files');
   await expect(hints).toContainText('Shift+P · search file in all files');
+  await expect(hints).toContainText('S · search tags in all files');
+  await expect(hints).toContainText('Shift+S · search tags in folder children');
   await expect(hints).not.toContainText('new window');
   await page.keyboard.up('Meta');
   for (const entry of ['menu', 'keyboard'] as const) {
@@ -3490,12 +3533,14 @@ test('search menu and all four shortcuts select folder or whole-graph scope case
       { name: 'search text in folder children', key: 'Control+f', query: 'WELCOME', count: '0 matching files', content: true },
       { name: 'search file in folder children', key: 'Meta+p', query: 'NOTES', count: '1 result found', content: false },
       { name: 'search text in all files', key: 'Meta+Shift+f', query: 'WELCOME', count: '1 matching file', content: true },
-      { name: 'search file in all files', key: 'Control+Shift+p', query: 'README', count: '1 result found', content: false }
-    ]) {
+      { name: 'search file in all files', key: 'Control+Shift+p', query: 'README', count: '1 result found', content: false },
+      { name: 'search tags in folder children', key: 'Meta+Shift+s', query: 'research', count: '1 matching file', tags: true },
+      { name: 'search tags in all files', key: 'Control+s', query: 'RESEARCH', count: '2 matching files', tags: true }
+    ] as { name: string; key: string; query: string; count: string; content?: boolean; tags?: boolean }[]) {
       if (entry === 'menu') {
         await button(page, 'search').click();
         const menu = page.getByRole('dialog', { name: 'search', exact: true });
-        await expect(menu.getByRole('button')).toHaveCount(5);
+        await expect(menu.getByRole('button')).toHaveCount(7);
         await expect(button(page, 'configure folder').locator('.pending_route')).toHaveCount(0);
         await menu.getByRole('button', { name: mode.name, exact: true }).click();
         await expect(menu).toHaveCount(0);
@@ -3503,7 +3548,7 @@ test('search menu and all four shortcuts select folder or whole-graph scope case
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByRole('searchbox')).toBeFocused();
       await dialog.getByRole('searchbox').fill(mode.query);
-      await expect(dialog.locator(mode.content ? '.content-search-status' : '.search-status')).toContainText(mode.count);
+      await expect(dialog.locator(mode.tags ? '.tag-search-status' : mode.content ? '.content-search-status' : '.search-status')).toContainText(mode.count);
       await dialog.getByRole('button', { name: 'exit search', exact: true }).click();
     }
   }

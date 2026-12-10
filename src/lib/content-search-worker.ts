@@ -5,7 +5,8 @@ export type IndexRequest =
   | { type: 'begin'; epoch: number; ids?: string[] }
   | { type: 'retain'; epoch: number; ids: string[] }
   | { type: 'file'; epoch: number; id: string; file: File }
-  | { type: 'search'; epoch: number; query: string; limit: number };
+  | { type: 'search'; epoch: number; query: string; limit: number }
+  | { type: 'tags'; epoch: number; query: string; limit: number };
 
 const index = new ContentIndex();
 let epoch = 0;
@@ -39,6 +40,7 @@ self.onmessage = async (event: MessageEvent<{ request: number; message: IndexReq
         }
         if (message.epoch === epoch) active.add(id);
       }
+      if (message.type === 'tags') result = index.tags(message.query, active, message.limit);
       if (message.type === 'search') result = index.search(message.query, active, message.limit);
     }
     self.postMessage({ request, result });

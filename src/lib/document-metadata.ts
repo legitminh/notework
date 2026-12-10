@@ -23,7 +23,7 @@ export interface MetadataSearch {
 
 const command = /^[ \t]*\\(tag|alias|summary|index)(?:\[((?:\\.|[^\\\]\r\n])*)\]|[ \t]+([^\r\n]+))[ \t]*$/i;
 
-const fold = (value: string) => value.normalize('NFC').toLocaleLowerCase();
+export const fold = (value: string) => value.normalize('NFC').toLocaleLowerCase();
 
 /** Comma-separated arguments; a backslash quotes the next comma, bracket, or backslash. */
 export function metadataArguments(value: string) {

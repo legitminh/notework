@@ -188,6 +188,8 @@ button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-tou
 @media (prefers-reduced-motion: reduce) { .image-loading-icon { animation: none; } }
 
 .content-search-result { border-top: 1px solid var(--tertiary); padding-block: .4em; }
+.tag-list { display: flex; flex-wrap: wrap; gap: .25em .6em; padding-block: .3em; }
+.tag-list .resource-hint { margin-left: .2em; }
 .content-match { display: block; font-size: .55em; line-height: 1.6; }
 .content-match button { text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
 .content-match-line { color: var(--secondary); margin-right: .5em; }

@@ -1,4 +1,4 @@
-import { metadataMatches, parseMetadataSearch, readDocumentMetadata, type DocumentMetadata } from './document-metadata';
+import { fold, metadataMatches, parseMetadataSearch, readDocumentMetadata, type DocumentMetadata } from './document-metadata';
 
 /** Literal substring and visible-metadata index. All contents and postings stay in worker memory. */
 export interface ContentMatch {
@@ -10,6 +10,10 @@ export interface ContentMatch {
 }
 export interface ContentHit { id: string; matches: ContentMatch[]; metadata: DocumentMetadata }
 export interface ContentResults { hits: ContentHit[]; limited: boolean; candidates: number; milliseconds: number }
+export interface TagCount { tag: string; count: number }
+/** A file whose tags match; `matched` lists those tags, `position`/`line` point at its tag line. */
+export interface TagHit { id: string; matched: string[]; tags: string[]; position: number; line: number }
+export interface TagResults { tags: TagCount[]; hits: TagHit[]; limited: boolean; milliseconds: number }
 interface Document {
   id: string;
   text: string;
@@ -69,6 +73,10 @@ export class ContentIndex {
     }
   }
 
+  tags(query: string, allowed: Set<string>, limit = 200): TagResults {
+    return searchTags(this.documents.values(), query, allowed, limit);
+  }
+
   search(query: string, allowed: Set<string>, limit = 200): ContentResults {
     const started = performance.now();
     const structured = parseMetadataSearch(query.replace(/\r\n?/g, '\n'));
@@ -125,6 +133,43 @@ export class ContentIndex {
     }
     return { hits, limited, candidates, milliseconds: performance.now() - started };
   }
+}
+
+/** Live tag lookup: a plain query matches tags containing it; a "quoted" query matches one tag exactly. */
+export function tagQuery(query: string) {
+  const trimmed = query.trim();
+  const quoted = /^(["'])(.*)\1$/s.exec(trimmed);
+  return { needle: fold((quoted ? quoted[2] : trimmed).trim()), exact: Boolean(quoted) };
+}
+
+// Exact tags first, then prefixes, then other substrings.
+const tagRank = (tag: string, needle: string) => tag === needle ? 0 : tag.startsWith(needle) ? 1 : 2;
+
+export function searchTags(documents: Iterable<{ id: string; text: string; lines: number[]; metadata: DocumentMetadata }>,
+  query: string, allowed: Set<string>, limit = 200): TagResults {
+  const started = performance.now();
+  const { needle, exact } = tagQuery(query);
+  const counts = new Map<string, TagCount & { rank: number }>();
+  const ranked: (TagHit & { rank: number })[] = [];
+  for (const doc of documents) {
+    if (!allowed.has(doc.id) || !doc.metadata.tags.length) continue;
+    const matched = doc.metadata.tags.filter((tag) => exact ? fold(tag) === needle : fold(tag).includes(needle));
+    for (const tag of matched) {
+      const key = fold(tag), entry = counts.get(key);
+      if (entry) entry.count++; else counts.set(key, { tag, count: 1, rank: tagRank(key, needle) });
+    }
+    if (!needle || !matched.length) continue;
+    const position = Math.max(0, doc.text.search(/^[ \t]*\\tag(?:\[|[ \t])/im));
+    let line = 0;
+    while (line + 1 < doc.lines.length && doc.lines[line + 1] <= position) line++;
+    ranked.push({ id: doc.id, matched, tags: doc.metadata.tags, position, line: line + 1,
+      rank: Math.min(...matched.map((tag) => tagRank(fold(tag), needle))) });
+  }
+  ranked.sort((a, b) => a.rank - b.rank);
+  const tags = [...counts.values()].sort((a, b) => a.rank - b.rank || b.count - a.count || a.tag.localeCompare(b.tag))
+    .map(({ tag, count }) => ({ tag, count }));
+  return { tags, hits: ranked.slice(0, limit).map(({ rank: _, ...hit }) => hit), limited: ranked.length > limit,
+    milliseconds: performance.now() - started };
 }
 
 // Lowercasing can expand Unicode characters (e.g. İ). Preserve editor offsets.

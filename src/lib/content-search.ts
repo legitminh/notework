@@ -1,4 +1,4 @@
-import type { ContentResults } from './content-index';
+import type { ContentResults, TagResults } from './content-index';
 import type { IndexRequest } from './content-search-worker';
 import { isMissing } from './filesystem';
 import type { Workspace, StateNode } from './workspace';
@@ -75,6 +75,10 @@ export class ContentSearch {
 
   search(query: string, limit: number) {
     return this.call({ type: 'search', epoch: this.epoch, query, limit }) as Promise<ContentResults | undefined>;
+  }
+
+  tags(query: string, limit: number) {
+    return this.call({ type: 'tags', epoch: this.epoch, query, limit }) as Promise<TagResults | undefined>;
   }
 
   freeze() {
