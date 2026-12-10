@@ -21,7 +21,7 @@
     "@codemirror/search": "^6.7.2",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.15",
-    "@legitminh/keyflow": "github:legitminh/keyflow#1e6e97cb16f8b2b9cf78bfc1a23572e9c455a5e9",
+    "@legitminh/keyflow": "github:legitminh/keyflow#7a09693771d765fbac0a57c067c6f4776c27a512",
     "@replit/codemirror-vim": "^6.4.0",
     "elheif": "^0.1.0",
     "fflate": "^0.8.3",
