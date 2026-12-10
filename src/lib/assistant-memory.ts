@@ -32,28 +32,38 @@ async function readText(workspace: Workspace, node: StateNode) {
   return { handle, format, text };
 }
 
-async function append(workspace: Workspace, node: StateNode, entry: string) {
+async function append(workspace: Workspace, node: StateNode, entry: string, separator = '\n\n') {
   const { handle, format, text } = await readText(workspace, node);
   const repository = workspace.github(node.sourceId), checkpoint = repository?.checkpoint();
-  await writeResourceContent(handle, node.storage, encodedChunks([text.replace(/\s*$/, ''), text.trim() ? '\n\n' : '', entry, '\n'], format));
+  await writeResourceContent(handle, node.storage, encodedChunks([text.replace(/\s*$/, ''), text.trim() ? separator : '', entry, '\n'], format));
   if (repository && checkpoint) await repository.commit(checkpoint, `assistant: update ${node.name}`);
 }
 
-const safeTitle = (text: string) => (text.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
-  .slice(0, 7).join(' ').slice(0, 72) || 'diary entry';
+async function learnedDayPrefix(workspace: Workspace, biography: StateNode) {
+  const years = (await workspace.children(biography.id)).filter((node) => node.kind === 'directory').sort((a, b) => b.name.localeCompare(a.name));
+  for (const year of years) {
+    const months = (await workspace.children(year.id)).filter((node) => node.kind === 'file' && /^(?:0[1-9]|1[0-2])$/.test(node.name))
+      .sort((a, b) => b.name.localeCompare(a.name));
+    for (const month of months) {
+      const match = /^(d?)\d{1,2}\[h\d{1,2}\.\d{2};/m.exec((await readText(workspace, month)).text);
+      if (match) return match[1] === 'd' ? 'd' : '';
+    }
+  }
+}
 
-export async function writeDiaryEntry(workspace: Workspace, biography: StateNode, text: string, at = new Date()) {
-  let parent = biography;
-  for (const name of [String(at.getFullYear()), String(at.getMonth() + 1).padStart(2, '0'), String(at.getDate()).padStart(2, '0')])
-    parent = await folder(workspace, parent, name);
-  const time = `${String(at.getHours()).padStart(2, '0')}.${String(at.getMinutes()).padStart(2, '0')}`;
-  let name = `h${time}; ${safeTitle(text)}`, suffix = 2;
-  while (await child(workspace, parent, name)) name = `h${time}; ${safeTitle(text)} ${suffix++}`;
-  const node = await createAsset(workspace, parent, name, textType);
-  const { handle, format } = await readText(workspace, node);
-  const body = `\\timestamp[${at.toISOString()}]\n\\tag[diary]\n\n${text.trim()}\n`;
-  await writeResourceContent(handle, node.storage, encodedChunks([body], format));
-  return node;
+export async function writeDiaryEntry(workspace: Workspace, biography: StateNode, summary: string, at = new Date(), preferredPrefix?: 'd') {
+  const year = await folder(workspace, biography, String(at.getFullYear()));
+  const monthName = String(at.getMonth() + 1).padStart(2, '0');
+  let month = await child(workspace, year, monthName);
+  if (!month) month = await createAsset(workspace, year, monthName, textType);
+  if (month.kind !== 'file') throw new Error(`${workspace.label(month)} must be a text file.`);
+  const learned = preferredPrefix ?? await learnedDayPrefix(workspace, biography);
+  const prefix = learned === 'd' ? 'd' : '';
+  const day = String(at.getDate()), time = `${String(at.getHours()).padStart(2, '0')}.${String(at.getMinutes()).padStart(2, '0')}`;
+  const brief = summary.trim().replace(/\s+/g, ' ').replace(/\]/g, '').slice(0, 240);
+  if (!brief) throw new Error('the diary summary is empty.');
+  await append(workspace, month, `${prefix}${day}[h${time}; ${brief}]`, '\n');
+  return { node: month, dayPrefix: prefix === 'd' ? 'd' as const : undefined };
 }
 
 export async function writeLearnedEntry(workspace: Workspace, target: StateNode, text: string, at = new Date()) {

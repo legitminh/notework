@@ -106,3 +106,86 @@ test('assistant directs an unconfigured user to model connections', async ({ pag
   await button(page, 'open model connections').click();
   await expect(page.locator('#settings-heading')).toHaveText('model connections');
 });
+
+test('diary runs separately, learns monthly notation, and records only user activity', async ({ page }) => {
+  const now = new Date(), year = String(now.getFullYear());
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const previousMonth = String(now.getMonth() || 12).padStart(2, '0');
+  const primarySystems: string[] = [], diaryMessages: string[] = [];
+  await page.route('http://127.0.0.1:11434/api/chat', async (route) => {
+    const request = route.request().postDataJSON() as { messages: { role: string; content: string }[] };
+    const system = request.messages.find(({ role }) => role === 'system')?.content ?? '';
+    if (system.includes('secondary diary process')) {
+      const text = request.messages.at(-1)?.content ?? ''; diaryMessages.push(text);
+      const activity = text.includes('blockchain project');
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: activity
+        ? '{"log":true,"summary":"work on blockchain project with jeff"}' : '{"log":false}' } }) });
+      return;
+    }
+    primarySystems.push(system);
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: 'understood.' } }) });
+  });
+  await page.goto('/');
+
+  await button(page, 'create new file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill('biography');
+  await button(page, 'create folder').click();
+  await button(page, 'create new file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill(year);
+  await button(page, 'create folder').click();
+  await button(page, 'create new file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill(previousMonth);
+  await button(page, 'create text file').click();
+  await button(page, 'open').click();
+  await page.getByRole('textbox', { name: `edit ${previousMonth}`, exact: true }).fill('d1[h08.00; existing diary notation]');
+  await page.getByRole('group', { name: 'editor toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
+  await button(page, 'home').click();
+
+  await button(page, 'app settings').click();
+  await button(page, 'model connections').click();
+  await fillLineBox(page, 'connection name', 'local brain');
+  await fillLineBox(page, 'model', 'test-model');
+  await button(page, 'add model connection').click();
+  await button(page, 'close app settings').click();
+  await button(page, 'open assistant').click();
+  await page.getByRole('textbox', { name: 'message' }).press('Shift+Enter');
+  await expect(button(page, 'diary: off')).toBeEnabled();
+  await button(page, 'diary: off').click();
+  const biography = page.locator('.file-navigation-row').filter({ has: page.getByRole('button', { name: 'child: biography/', exact: true }) });
+  await biography.locator('[data-action="choose"] button').click();
+  await expect(button(page, 'diary: on')).toBeVisible();
+
+  await page.getByRole('button', { name: 'message', exact: true }).click();
+  let message = page.getByRole('textbox', { name: 'message' });
+  await message.fill('what happened today?');
+  await message.press('Shift+Enter');
+  await expect(page.locator('article.assistant-answer').last()).toContainText('understood.');
+  await expect.poll(() => diaryMessages.length).toBe(1);
+  expect(diaryMessages[0]).toContain('what happened today?');
+
+  await page.getByRole('button', { name: 'message', exact: true }).click();
+  message = page.getByRole('textbox', { name: 'message' });
+  await message.fill('i am currently working on a blockchain project with a partner named jeff');
+  await message.press('Shift+Enter');
+  await expect.poll(() => diaryMessages.length).toBe(2);
+  await expect.poll(async () => page.evaluate(async ({ year, month }) => {
+    const root = await navigator.storage.getDirectory();
+    const documents = await (await root.getDirectoryHandle('notework')).getDirectoryHandle('documents');
+    for await (const bucket of documents.values()) {
+      if (bucket.kind !== 'directory') continue;
+      const biography = await bucket.getDirectoryHandle('biography').catch(() => undefined); if (!biography) continue;
+      const yearFolder = await biography.getDirectoryHandle(year).catch(() => undefined); if (!yearFolder) continue;
+      const file = await yearFolder.getFileHandle(month).catch(() => undefined); if (file) return (await file.getFile()).text();
+    }
+    return '';
+  }, { year, month })).toContain(`d${now.getDate()}[h`);
+  await expect.poll(async () => page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory(), documents = await (await root.getDirectoryHandle('notework')).getDirectoryHandle('documents');
+    for await (const bucket of documents.values()) if (bucket.kind === 'directory') {
+      const folder = await bucket.getDirectoryHandle('app.assistant').catch(() => undefined); if (!folder) continue;
+      const config = await folder.getFileHandle('connections').catch(() => undefined); if (config) return (await config.getFile()).text();
+    }
+    return '';
+  })).toContain('\\assistant_diary_day_prefix[d]');
+  expect(primarySystems.at(-1)).toContain('current local date and time');
+});

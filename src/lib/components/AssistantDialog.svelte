@@ -19,6 +19,7 @@
   let files = $state.raw<StateNode[]>([]);
   let prompt = $state(''), busy = $state(false), error = $state(''), status = $state(''), sendOnExit = false;
   let chatFile = $state(''), created = $state(new Date().toISOString());
+  let diaryAbort: AbortController | undefined;
   let ready = $state(false);
   const connection = $derived(config.connections.find(({ id }) => id === connectionId));
   const agents = $derived(config.connections.map(({ id, name, model }) => ({ id, label: `${name} · ${model}` })));
@@ -59,8 +60,32 @@
     try { return { answer: answer.slice(0, match.index).trim(), ...(JSON.parse(match[1]) as { learn?: boolean; source?: number }) }; }
     catch { return { answer }; }
   }
+  function diaryPlan(answer: string) {
+    const match = /\{[^{}]*"log"\s*:\s*(?:true|false)[^{}]*\}/i.exec(answer);
+    if (!match) return { log: false };
+    try {
+      const value = JSON.parse(match[0]) as { log?: unknown; summary?: unknown };
+      return { log: value.log === true, summary: typeof value.summary === 'string' ? value.summary.trim() : '' };
+    } catch { return { log: false }; }
+  }
+  async function recordDiary(selected: NonNullable<typeof connection>, folder: StateNode, userText: string, answer: string, at: Date) {
+    if (!config.diary) return;
+    diaryAbort?.abort(); const controller = new AbortController(); diaryAbort = controller;
+    try {
+      const local = `${at.toString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+      const system = `you are a secondary diary process. current local date and time: ${local}. decide whether the person reports something they are doing, did, experienced, or a concrete ongoing personal/work fact. questions and requests for information—including questions about what happened today—are not diary events. do not log the assistant's actions or answers. if there is a real user activity, return only {"log":true,"summary":"a brief lowercase activity summary"}; otherwise return only {"log":false}.`;
+      const result = diaryPlan(await chatModel(selected, [{ role: 'system', content: system }, { role: 'user', content: `person's message:\n${userText}\n\nassistant's answer (context only):\n${answer}` }], controller.signal));
+      if (controller.signal.aborted || !config.diary || !result.log || !result.summary) return;
+      const saved = await writeDiaryEntry(workspace, folder, result.summary, at, config.diaryDayPrefix);
+      if (saved.dayPrefix && config.diaryDayPrefix !== saved.dayPrefix) await persistConfig({ diaryDayPrefix: saved.dayPrefix });
+      files = await wikiCatalog(workspace, AbortSignal.timeout(60_000));
+    } catch (cause) {
+      if (!controller.signal.aborted) error = `diary: ${cause instanceof Error ? cause.message : String(cause)}`;
+    } finally { if (diaryAbort === controller) diaryAbort = undefined; }
+  }
   async function send() {
     const text = prompt.trim(), selected = connection; if (!text || !selected || busy) return;
+    const askedAt = new Date();
     prompt = ''; error = ''; status = 'retrieving relevant knowledge…'; busy = true;
     messages = [...messages, { role: 'user', content: text }]; const changed: string[] = [];
     try {
@@ -69,14 +94,11 @@
       const context = sources.length ? sources.map(({ node, line, passage, metadata }, index) =>
         `[${index + 1}] ${workspace.label(node)}\nURI: ${node.uri}\nline: ${line}\nmetadata: ${JSON.stringify(metadata)}\n${passage}`).join('\n\n') : '(no relevant Notework passages found)';
       const learning = config.learn === false ? '' : `\nwhen the person shares durable knowledge about their work, life, people, or a project—not when merely asking—end with <notework-learn>{"learn":true,"source":1}</notework-learn> using the best source. otherwise use {"learn":false}. never mention this marker.`;
-      const system = `you are the built-in Notework assistant. answer using retrieved passages when relevant. cite them as [1], [2], and so on. keep the answer concise.${learning}\n\nretrieved Notework knowledge:\n${context}`;
+      const local = `${askedAt.toString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+      const system = `you are the built-in Notework assistant. the current local date and time is ${local}; use it to interpret today, yesterday, and other relative dates. answer using retrieved passages when relevant. cite them as [1], [2], and so on. keep the answer concise.${learning}\n\nretrieved Notework knowledge:\n${context}`;
       status = selected.provider === 'ollama' ? 'asking the local model…' : `sending the question and ${sources.length} retrieved passage${sources.length === 1 ? '' : 's'} to ${selected.name}…`;
       const plan = learningPlan(await chatModel(selected, [{ role: 'system', content: system }, ...messages.slice(-20)]));
       messages = [...messages, { role: 'assistant', content: plan.answer }];
-      if (config.diary) {
-        if (!biography) throw new Error('choose a biography folder before using diary.');
-        status = 'writing the diary entry…'; const node = await writeDiaryEntry(workspace, biography, text); changed.push(`created ${workspace.label(node)}`);
-      }
       if (config.learn !== false && plan.learn && plan.source && sources[plan.source - 1]) {
         const target = sources[plan.source - 1].node; status = `updating ${workspace.label(target)}…`;
         await writeLearnedEntry(workspace, target, text); changed.push(`updated ${workspace.label(target)}`);
@@ -86,6 +108,7 @@
         messages = [...messages, { role: 'assistant', content: `changes made:\n${changed.map((item) => `- ${item}`).join('\n')}` }];
       }
       status = 'saving the visible transcript…'; await saveTranscript(); status = `saved in app.assistant/chats/${chatFile}`;
+      if (config.diary && biography) void recordDiary(selected, biography, text, plan.answer, askedAt);
     } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); status = ''; }
     finally { busy = false; }
   }
@@ -97,7 +120,8 @@
   }
   async function toggleDiary() {
     if (!config.diary && !biography) { onPickBiography(); return; }
-    try { await persistConfig({ diary: !config.diary }); } catch (cause) { error = String(cause); }
+    const enabled = !config.diary; if (!enabled) diaryAbort?.abort();
+    try { await persistConfig({ diary: enabled }); } catch (cause) { error = String(cause); }
   }
   function referencedParts(content: string) {
     const parts: { text: string; node?: StateNode }[] = []; let offset = 0;
@@ -127,7 +151,7 @@
     {#if config.connections.length}<ChoiceMenu label="agent" trigger={connection?.name ?? 'agent'} value={connectionId} choices={agents} onchange={(id) => { connectionId = id; void persistConfig({ default: id }); }} disabled={busy} />{/if}
     <Action label={`scope: ${scope ? workspace.label(scope) : 'home'}`} onSelect={onPickScope} disabled={busy} />
     <ChoiceMenu label="load" trigger="load" value="" choices={history} onchange={(id) => { void load(id); }} disabled={busy} />
-    <Action label={config.diary ? 'diary: on' : 'diary: off'} onSelect={() => { void toggleDiary(); }} disabled={busy} />
+    <Action label={config.diary ? 'diary: on' : 'diary: off'} onSelect={() => { void toggleDiary(); }} />
     <Action label={config.learn === false ? 'learn: off' : 'learn: on'} onSelect={() => { void persistConfig({ learn: config.learn === false }); }} disabled={busy} />
   </nav>
   {#if config.connections.length}
