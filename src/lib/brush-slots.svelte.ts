@@ -58,9 +58,9 @@ export function saveBrushSlots() {
   try { localStorage.setItem(SLOTS_KEY, JSON.stringify($state.snapshot(shared))); } catch { /* lasts this visit */ }
 }
 
-/** The selected palette slot of the highlighter, line and shape tools, kept on this device. */
+/** The selected palette slot of the line and shape tools, kept on this device. */
 const PAINT_PALETTE_KEY = 'notework:paint-palette';
-/** Until a slot is chosen for one, a tool keeps its own default color (the yellow highlighter). */
+/** Until a slot is chosen for one, a tool keeps its own default color. */
 function loadPaintPalette(): Partial<Record<PaintTool, number>> {
   let saved: Record<string, unknown> = {};
   try { saved = JSON.parse(localStorage.getItem(PAINT_PALETTE_KEY) ?? '{}') ?? {}; } catch { /* defaults */ }

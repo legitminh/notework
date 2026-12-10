@@ -550,7 +550,7 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await expect(page.getByRole('button', { name: 'palette slot 2: #0ca678', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('SVG highlighter, straight line and shape tools sit beside the brush, with their own settings', async ({ page }) => {
+test('SVG straight line and shape tools sit beside the brush, with their own settings', async ({ page }) => {
   await create(page, 'shapes.svg', 'svg file'); await action(page, 'open').click();
   const tools = drawTools(page);
   const canvas = page.getByRole('img', { name: /^drawing canvas for / });
@@ -558,24 +558,14 @@ test('SVG highlighter, straight line and shape tools sit beside the brush, with 
   const count = async () => (await pageStrokes(canvas)).length;
   const points = async (index: number) => (await pageStrokes(canvas))[index].split(' ').map((pair) => pair.split(',').map(Number));
 
-  // The highlighter is wide, yellow and translucent by default.
-  await tools.getByRole('button', { name: 'highlighter', exact: true }).click();
-  await expect(tools.getByRole('button', { name: 'highlighter', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await drawOnPage(page, canvas, [[40, 40], [200, 60]]);
-  await expect.poll(async () => (await pagePaints(canvas))[0]).toEqual({ color: '#ffd43b', opacity: 0.4, size: 20 });
-  // Choosing it again opens its own settings; the brush's pen size is unchanged.
-  await tools.getByRole('button', { name: 'highlighter', exact: true }).click();
-  await expect(page.getByRole('slider', { name: 'highlighter size', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'palette slot 5: #2f9e44', exact: true }).click();
-  await page.keyboard.press('Escape');
-  await drawOnPage(page, canvas, [[40, 80], [200, 90]]);
-  await expect.poll(async () => (await pagePaints(canvas))[1]?.color).toBe('#2f9e44');
+  // Only the brush slots draw freehand: there is no highlighter.
+  await expect(tools.getByRole('button', { name: 'highlighter', exact: true })).toHaveCount(0);
 
   // A straight line keeps only its two ends, however the pointer wanders.
   await tools.getByRole('button', { name: 'line', exact: true }).click();
   await drawOnPage(page, canvas, [[40, 140], [120, 260], [240, 160]]);
-  await expect.poll(count).toBe(3);
-  expect(await points(2)).toEqual([[40, 140], [240, 160]]);
+  await expect.poll(count).toBe(1);
+  expect(await points(0)).toEqual([[40, 140], [240, 160]]);
   await tools.getByRole('button', { name: 'line', exact: true }).click();
   await expect(page.getByRole('slider', { name: 'line size', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
@@ -583,8 +573,8 @@ test('SVG highlighter, straight line and shape tools sit beside the brush, with 
   // Shapes: choose square, rectangle, circle or oval in the shape settings.
   await tools.getByRole('button', { name: 'shape (rectangle)', exact: true }).click();
   await drawOnPage(page, canvas, [[40, 300], [240, 360]]);
-  await expect.poll(count).toBe(4);
-  expect(await points(3)).toEqual([[40, 300], [240, 300], [240, 360], [40, 360], [40, 300]]);
+  await expect.poll(count).toBe(2);
+  expect(await points(1)).toEqual([[40, 300], [240, 300], [240, 360], [40, 360], [40, 300]]);
   await tools.getByRole('button', { name: 'shape (rectangle)', exact: true }).click();
   await expect(page.getByRole('slider', { name: 'shape size', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'oval', exact: true }).click();
@@ -592,8 +582,8 @@ test('SVG highlighter, straight line and shape tools sit beside the brush, with 
   await page.keyboard.press('Escape');
   await expect(tools.getByRole('button', { name: 'shape (oval)', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await drawOnPage(page, canvas, [[300, 300], [500, 380]]);
-  await expect.poll(count).toBe(5);
-  const oval = await points(4);
+  await expect.poll(count).toBe(3);
+  const oval = await points(2);
   expect(oval.length).toBeGreaterThan(20);
   expect(oval[0]).toEqual(oval.at(-1));
   const xs = oval.map(([x]) => x), ys = oval.map(([, y]) => y);
@@ -602,19 +592,18 @@ test('SVG highlighter, straight line and shape tools sit beside the brush, with 
   await page.getByRole('button', { name: 'square', exact: true }).click();
   await page.keyboard.press('Escape');
   await drawOnPage(page, canvas, [[40, 420], [240, 460]]);
-  await expect.poll(count).toBe(6);
-  expect(await points(5)).toEqual([[40, 420], [80, 420], [80, 460], [40, 460], [40, 420]]);
+  await expect.poll(count).toBe(4);
+  expect(await points(3)).toEqual([[40, 420], [80, 420], [80, 460], [40, 460], [40, 420]]);
   // A click without a drag adds no shape.
   const at = await pagePoint(canvas, 600, 100);
   await page.mouse.click(at.x, at.y);
-  await expect.poll(count).toBe(6);
+  await expect.poll(count).toBe(4);
 
   // Everything saves as ordinary SVG strokes and reopens.
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
-  await expect.poll(async () => fileStrokes(new TextDecoder().decode(new Uint8Array((await bytes(page, 'shapes.svg')) ?? []))).length).toBe(6);
+  await expect.poll(async () => fileStrokes(new TextDecoder().decode(new Uint8Array((await bytes(page, 'shapes.svg')) ?? []))).length).toBe(4);
   await action(page, 'open').click();
-  await expect.poll(count).toBe(6);
-  expect((await pagePaints(canvas))[0].color).toBe('#ffd43b');
+  await expect.poll(count).toBe(4);
   // Tool settings persist in this browser.
   await page.reload(); await action(page, 'shapes.svg').click(); await action(page, 'open').click();
   await expect(drawTools(page).getByRole('button', { name: 'shape (square)', exact: true })).toBeVisible();

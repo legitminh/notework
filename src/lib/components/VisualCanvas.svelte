@@ -66,6 +66,10 @@
   let transformTool = $state(false), allCanvas = $state(false);
   let outsidePrompt = $state<{ resolve: (keep: boolean | undefined) => void }>();
 
+  /** The drawing tools beside the brush slots: line and shape. The highlighter is left out (the brush slots cover it). */
+  const TOOLBAR_PAINTS = PAINT_TOOLS.filter((kind) => kind !== 'highlighter');
+  // A drawing last left on the highlighter opens on the brush.
+  untrack(() => { if (editor.state.tool === 'highlighter') editor.setState({ tool: 'brush' }); });
   const tool = $derived(read(stateVersion, panTool ? 'pan' : transformTool ? 'transform' : editor.state.tool) as CanvasTool);
   const layers = $derived(read(layersVersion, revision, [...editor.layers]));
   const activeLayer = $derived(read(layersVersion, revision, editor.activeLayer));
@@ -414,10 +418,10 @@
   }); });
 
   // ------------------------------------------------------------------ palette
-  // One palette slot is always selected per tool (each brush slot, highlighter, line, shape): the tool draws in
+  // One palette slot is always selected per tool (each brush slot, line, shape): the tool draws in
   // that slot's color, and the color setter changes the slot (so every tool on it follows).
   type ColorTool = 'brush' | PaintTool;
-  /** The tool's palette slot; a highlighter, line or shape not yet put on one uses the slot holding its color, or none (-1). */
+  /** The tool's palette slot; a line or shape not yet put on one uses the slot holding its color, or none (-1). */
   const paletteOf = (target: ColorTool) => target === 'brush' ? slots[activeSlot]?.palette ?? activeSlot
     : paintPalette[target] ?? paletteColors.indexOf(editor.paint(target).color);
   function applyColor(target: ColorTool, color: string) {
@@ -455,7 +459,7 @@
   $effect(() => { const size = penSize; untrack(() => { if (size !== editor.brushSize('brush')) editor.setState({ brushSize: size }); }); });
   $effect(() => { const size = eraserSize; untrack(() => { if (size !== editor.brushSize('eraser')) editor.setState({ eraserSize: size }); }); });
   $effect(() => { const value = penOpacity / 100; untrack(() => { if (Math.abs(value - (editor.state.brushOpacity ?? editor.currentBrush.opacity)) > 1e-6) editor.setState({ brushOpacity: value }); }); });
-  // ------------------------------------------------------------------ highlighter, line and shape panels
+  // ------------------------------------------------------------------ line and shape panels
   let paintMenus = $state<Partial<Record<PaintTool, SubKeyframeController>>>({});
   const paints = $derived(read(stateVersion, Object.fromEntries(PAINT_TOOLS.map((kind) => [kind, editor.paint(kind)])) as Record<PaintTool, ReturnType<VisualEditor['paint']>>));
   const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
@@ -848,7 +852,7 @@
         title={`${label} · ${slot.brush ? shortName(editor.brush(slot.brush)) : shortName(editor.brush())} · choose again for settings`}><SlotIcon color={paletteColors[slot.palette ?? index] ?? slot.color} /></Control>
     {/each}
     {#if documentMode || page}
-      {#each PAINT_TOOLS as kind (kind)}
+      {#each TOOLBAR_PAINTS as kind (kind)}
         <Control glide onclick={() => { void chooseTool(kind); }} disabled={folderActive} aria-pressed={tool === kind} aria-label={kind === 'shape' ? `shape (${shapeKind})` : kind}
           title={`${kind === 'shape' ? `shape (${shapeKind})` : kind} · choose again for settings`}><ToolIcon name={kind === 'shape' ? shapeKind : kind} /></Control>
       {/each}
@@ -901,7 +905,7 @@
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
   </SubKeyframe>
   {#if documentMode || page}
-    {#each PAINT_TOOLS as kind (kind)}
+    {#each TOOLBAR_PAINTS as kind (kind)}
       <SubKeyframe presentation="inline" label={`${kind} settings`} showTrigger={false} enterTrigger={null} bind:this={paintMenus[kind]} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
         {#snippet children()}{@render paintPanel(kind)}{/snippet}
       </SubKeyframe>
