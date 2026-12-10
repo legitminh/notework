@@ -8,6 +8,8 @@
   import Control from './Control.svelte';
   import ToolIcon from './ToolIcon.svelte';
   import ColorPalette from './ColorPalette.svelte';
+  import SlotIcon from './SlotIcon.svelte';
+  import { brushSlotSettings, brushSlots, saveBrushSlots, type BrushSlot } from '../brush-slots.svelte';
   import ChoiceMenu from './ChoiceMenu.svelte';
   import StorageNotice from './StorageNotice.svelte';
   import { preserveContentFocus } from '../editor-focus';
@@ -162,6 +164,7 @@
       }
       if (current !== 'brush' && current !== 'eraser' && !isPaintTool(current)) return;
       if (!inside(p)) return;
+      if (current === 'brush') ensureSlot();
       if (editor.beginStroke(p[0], p[1], point.pressure, current)) gesture = { kind: 'paint', origin: p };
       else if (editor.activeLayer && !editor.canPaint(current)) notice = `the ${current} draws on vector layers. choose or add a vector layer.`;
       else if (!editor.activeLayer) notice = 'a folder is selected. choose a layer to draw on.';
@@ -269,6 +272,7 @@
     input.interrupt();
     // Folders have no brush or eraser: they are drawn from their layers.
     if ((next === 'brush' || next === 'eraser' || isPaintTool(next)) && !editor.activeLayer) { notice = 'folders have no drawing tools. choose a layer to draw on.'; return; }
+    if (next === 'brush') ensureSlot();
     // Re-selecting the active brush/eraser opens its panel; coming back from pan/transform only switches.
     const reselect = !panTool && !transformTool && next === editor.state.tool;
     if (next === 'transform') {
@@ -364,6 +368,50 @@
   function clearSelection() { if (editor.clearSelection()) gestureCount++; }
   export function focusToolbar() { usingTools = true; toolbar?.focus({ preventScroll: true }); }
   export function resumeEditing() { usingTools = false; viewport?.focus({ preventScroll: true }); }
+
+  // ------------------------------------------------------------------ brush slots
+  // Each slot is its own brush (color, type, size, opacity), kept on this device. The active slot follows
+  // every change to the brush, and choosing a slot puts its brush back. Brush choices are saved in visual
+  // documents, so the slot is applied when the brush is first used, not on open (opening stays clean).
+  const slotCount = $derived(brushSlotSettings.count);
+  const store = brushSlots();
+  const slots = $derived(store.slots), activeSlot = $derived(store.active);
+  let slotApplied = false;
+  /** A slot's unset fields (a slot never configured) keep the drawing's current brush, size and opacity. */
+  function applySlot(index: number) {
+    const slot = slots[index], brush = slot.brush ? editor.brushes.get(slot.brush) : undefined;
+    const reference = brush && !brush.eraser ? slot.brush : undefined;
+    slotApplied = true;
+    const patch: Partial<typeof editor.state> = {};
+    if (editor.state.color !== slot.color) patch.color = slot.color;
+    if (slot.brush !== undefined && editor.state.brush !== reference) patch.brush = reference;
+    if (slot.size !== undefined && editor.state.brushSize !== slot.size) patch.brushSize = slot.size;
+    if (slot.opacity !== undefined && editor.state.brushOpacity !== slot.opacity) patch.brushOpacity = slot.opacity;
+    if (!Object.keys(patch).length) return;
+    if (reference && brush && !editor.doc.brushes.includes(reference)) editor.addBrush(reference, brush, true);
+    editor.setState(patch);
+  }
+  function ensureSlot() {
+    if (activeSlot >= slotCount) store.active = 0;
+    if (!slotApplied) applySlot(store.active);
+  }
+  function chooseSlot(index: number) {
+    if (index !== activeSlot && editor.activeLayer) {
+      input.interrupt(); store.active = index; applySlot(index); saveBrushSlots();
+      if (tool === 'brush') { syncInputOptions(); return; }
+    }
+    // The chosen slot again opens its settings; from another tool it switches to the brush.
+    void chooseTool('brush');
+  }
+  // Another open drawing switched slots: this one follows when its brush is next used.
+  $effect(() => { void store.active; slotApplied = false; });
+  $effect(() => { void stateVersion; untrack(() => {
+    if (!slotApplied) return;
+    const state = editor.state, slot = slots[activeSlot];
+    const next: BrushSlot = { color: state.color, brush: state.brush, size: state.brushSize, opacity: state.brushOpacity };
+    if (slot.color === next.color && slot.brush === next.brush && slot.size === next.size && slot.opacity === next.opacity) return;
+    store.slots[activeSlot] = next; saveBrushSlots();
+  }); });
 
   // ------------------------------------------------------------------ brush & eraser panels
   const brushRef = $derived(read(stateVersion, editor.state.brush)), eraserRef = $derived(read(stateVersion, editor.state.eraser));
@@ -793,7 +841,11 @@
     <span class="visual-title" class:page-title={page} class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
     <Control onclick={() => { usingTools = true; void editorMenu?.enter(); }} aria-label="editor" title="editor settings"><ToolIcon name="settings" /></Control>
     {#if onExit}<Control persistent onclick={() => { void save(true); }} disabled={saving || publishing}>exit</Control>{/if}
-    <Control glide onclick={() => { void chooseTool('brush'); }} disabled={folderActive} aria-pressed={tool === 'brush'} aria-label="brush" title={`brush · ${shortName(currentBrush)}`}><ToolIcon name="brush" /></Control>
+    {#each slots.slice(0, slotCount) as slot, index (index)}
+      {@const label = slotCount > 1 ? `brush ${index + 1}` : 'brush'}
+      <Control glide onclick={() => chooseSlot(index)} disabled={folderActive} aria-pressed={tool === 'brush' && activeSlot === index} aria-label={label}
+        title={`${label} · ${slot.brush ? shortName(editor.brush(slot.brush)) : shortName(editor.brush())} · choose again for settings`}><SlotIcon color={slot.color} /></Control>
+    {/each}
     {#if documentMode || page}
       {#each PAINT_TOOLS as kind (kind)}
         <Control glide onclick={() => { void chooseTool(kind); }} disabled={folderActive} aria-pressed={tool === kind} aria-label={kind === 'shape' ? `shape (${shapeKind})` : kind}

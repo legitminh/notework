@@ -2707,6 +2707,9 @@ test('drawing pages preserve geometry through rotation, inline preview, and stan
 });
 
 test('SVG page lasso traces touch input and moves, resizes, and clears only enclosed strokes', async ({ page, context }) => {
+  // One brush slot: with the default four, the toolbar wraps at this width once clear/deselect show, which
+  // moves the page under the handle drags below.
+  await page.evaluate(() => localStorage.setItem('notework:brush-slot-count', '1')); await page.reload();
   await createNote(page, 'lasso.txt');
   await insertDrawing(page);
   const preview = page.getByRole('button', { name: /^edit drawing drawing-/ });
@@ -3354,7 +3357,7 @@ test('Keyflow drawing buttons retain accessible toggle states and keyboard actio
   await button(page, 'create svg file').click();
   await button(page, 'open').click();
   const toolbar = page.getByRole('group', { name: 'drawing toolbar' });
-  const brush = toolbar.getByRole('button', { name: 'brush', exact: true });
+  const brush = toolbar.getByRole('button', { name: 'brush 1', exact: true });
   const eraser = toolbar.getByRole('button', { name: 'eraser', exact: true });
   await expect(brush).toHaveAttribute('aria-pressed', 'true');
   await expect(eraser).toHaveAttribute('aria-pressed', 'false');

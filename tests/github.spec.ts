@@ -458,7 +458,7 @@ for (const format of ['png', 'jpeg', 'ora']) {
       await expectChoiceCount(local, 'active layer', 2);
       await page.keyboard.press('Escape');
     }
-    await remote.getByRole('button', { name: 'brush', exact: true }).click();
+    await remote.getByRole('button', { name: 'brush 1', exact: true }).click();
     const size = remote.getByRole('slider', { name: 'pen size', exact: true });
     await expect(size).toBeVisible();
     await expect(local.getByRole('slider')).toHaveCount(0);

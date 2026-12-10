@@ -160,7 +160,7 @@ test('folders and the root: active folder label, no brush, fold, indentation, tr
   const canvas = await folderSetup(page, 'folders');
   await choose(page, 'active layer', 'folder 1 · folder');
   await expect(activeTrigger(page)).toHaveText(/active folder: folder 1/);
-  await expect(button(page, 'brush')).toBeDisabled();
+  await expect(button(page, 'brush 1')).toBeDisabled();
   await expect(button(page, 'eraser')).toBeDisabled();
 
   // Children are indented two spaces per level below the root.

@@ -421,7 +421,7 @@ test('bracket shortcuts traverse separate navigation and editor histories and br
 
 test('pen size uses a nested Keyflow slider, remains scoped, and survives SVG save/reopen', async ({ page }) => {
   await create(page, 'sized.svg', 'svg file'); await action(page, 'open').click();
-  await drawTools(page).getByRole('button', { name: 'brush', exact: true }).click();
+  await drawTools(page).getByRole('button', { name: 'brush 1', exact: true }).click();
   const slider = page.getByRole('slider', { name: 'pen size', exact: true });
   await expect(slider).toBeVisible();
   const old = Number(await slider.getAttribute('aria-valuenow'));
@@ -440,6 +440,9 @@ test('pen size uses a nested Keyflow slider, remains scoped, and survives SVG sa
 });
 
 test('editor toolbars are one button row tall on an iPad, with no space below', async ({ page }) => {
+  // One brush slot: the default four (each its own button) wrap an iPad's drawing toolbar to a second row.
+  await page.evaluate(() => localStorage.setItem('notework:brush-slot-count', '1'));
+  await page.reload(); await expect(action(page, 'app settings')).toBeEnabled({ timeout: 30_000 });
   await page.setViewportSize({ width: 820, height: 1180 });
   const minBox = () => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--min-box')));
   const measure = (toolbar: string, below: string) => page.evaluate(([toolbar, below]) => {
@@ -510,7 +513,7 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   // Ink is the default and follows the theme.
   await drawOnPage(page, canvas, [[40, 40], [180, 100]]);
   await expect.poll(colors).toEqual(['currentColor']);
-  await tools.getByRole('button', { name: 'brush', exact: true }).click();
+  await tools.getByRole('button', { name: 'brush 1', exact: true }).click();
   await expect(page.getByRole('slider', { name: /^color wheel/ })).toBeVisible();
   await expect(page.getByRole('button', { name: 'use ink color (follows theme)', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'use color #c92a2a', exact: true }).click();
@@ -524,7 +527,7 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await page.keyboard.press('Escape');
   await drawOnPage(page, canvas, [[40, 160], [200, 180]]);
   await expect.poll(colors).toEqual(['currentColor', '#0ca678']);
-  await tools.getByRole('button', { name: 'brush', exact: true }).click();
+  await tools.getByRole('button', { name: 'brush 1', exact: true }).click();
   await expect(page.getByRole('button', { name: 'use recent color #0ca678', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
@@ -537,7 +540,7 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await expect.poll(colors).toEqual(['currentColor', '#0ca678']);
   // The palette and pen color persist for every SVG drawing in this browser.
   await page.reload(); await action(page, 'colors.svg').click(); await action(page, 'open').click();
-  await drawTools(page).getByRole('button', { name: 'brush', exact: true }).click();
+  await drawTools(page).getByRole('button', { name: 'brush 1', exact: true }).click();
   await expect(page.getByRole('button', { name: 'use color #0ca678', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
@@ -634,7 +637,7 @@ test('SVG lasso works like visual documents: Clear, Deselect, Delete key, and La
   await expect(canvas.locator('.ants')).toHaveCount(0);
   await tools.getByRole('button', { name: 'lasso', exact: true }).click();
   await expect(tools.getByRole('button', { name: 'lasso', exact: true })).toHaveAttribute('aria-pressed', 'false');
-  await expect(tools.getByRole('button', { name: 'brush', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(tools.getByRole('button', { name: 'brush 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('raster eraser removes saved pixels locally, supports undo, and keeps surrounding pixels', async ({ page }) => {

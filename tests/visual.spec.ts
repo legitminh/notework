@@ -37,7 +37,7 @@ test('visual documents are page folders whose layers are separate assets, and re
   await drag(page, canvas, [[50, 120], [150, 120]]);
   expect(await canvas.evaluate((node) => (node as Hooked).visualEditor.layers.map((layer) => layer.entry.kind))).toEqual(['raster', 'vector']);
   // Brush settings: select Brush again to open size, color wheel and brush types.
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   await expect(page.getByRole('slider', { name: /^color wheel/ })).toBeVisible();
   // Keyflow single-line textbox: open it, type, Enter commits.
   await button(page, 'hex color').click();
@@ -45,15 +45,17 @@ test('visual documents are page folders whose layers are separate assets, and re
   await page.keyboard.type('#e03131'); await page.keyboard.press('Enter');
   await button(page, 'Basic-1').click();
   await expect(button(page, 'Basic-1')).toHaveAttribute('aria-pressed', 'true');
-  // The chosen brush type is filled and named, so the current one is clear while picking.
+  // The chosen brush type keeps its colors with a stronger highlight, and is named, so the current one is clear while picking.
   await expect(page.locator('.current-brush').first()).toHaveText('Basic-1');
-  const fill = (name: string) => button(page, name).evaluate((node) => getComputedStyle(node).backgroundColor);
-  const other = await page.locator('.drawing-menu button[aria-pressed="false"]').first().evaluate((node) => getComputedStyle(node).backgroundColor);
-  expect(await fill('Basic-1')).not.toBe(other);
+  const tint = (node: Element) => getComputedStyle(node.querySelector('.content')!).backgroundColor;
+  const other = await page.locator('.drawing-menu button[aria-pressed="false"]').first().evaluate(tint);
+  expect(await button(page, 'Basic-1').evaluate(tint)).not.toBe(other);
+  // No color inversion: the chosen one's text keeps the text color.
+  expect(await button(page, 'Basic-1').evaluate((node) => getComputedStyle(node).color)).toBe(await page.locator('.drawing-menu button[aria-pressed="false"]').first().evaluate((node) => getComputedStyle(node).color));
   await page.keyboard.press('Escape');
   // Toolbar tools are compact icons with names and tooltips; the editor menu is a cogwheel.
   const toolbar = page.getByRole('group', { name: 'drawing toolbar' });
-  for (const [name, icon] of [['editor', 'settings'], ['brush', 'brush'], ['eraser', 'eraser'], ['lasso', 'lasso'], ['transform', 'transform'], ['undo', 'undo'], ['redo', 'redo'], ['layer', 'layer'], ['export', 'export']]) {
+  for (const [name, icon] of [['editor', 'settings'], ['brush 1', 'slot'], ['brush 2', 'slot'], ['brush 3', 'slot'], ['brush 4', 'slot'], ['eraser', 'eraser'], ['lasso', 'lasso'], ['transform', 'transform'], ['undo', 'undo'], ['redo', 'redo'], ['layer', 'layer'], ['export', 'export']]) {
     const tool = toolbar.getByRole('button', { name, exact: true });
     await expect(tool.locator(`svg[data-icon="${icon}"]`)).toBeVisible();
     await expect(tool).toHaveAttribute('title', /./);
@@ -118,7 +120,7 @@ test('toolbar streams title, editor, exit, tools, undo/redo, layer, export and f
   const bar = page.getByRole('group', { name: 'drawing toolbar' });
   const labels = await bar.locator(':scope > *').evaluateAll((nodes) => nodes.map((node) => (node.getAttribute('aria-label') ?? node.textContent ?? '').trim()).filter(Boolean));
   expect(labels.slice(0, 3)[0]).toContain('a-long-document-name');
-  for (const name of ['editor', 'exit', 'brush', 'eraser', 'lasso', 'transform', 'undo', 'redo', 'layer']) await expect(button(page, name)).toBeVisible();
+  for (const name of ['editor', 'exit', 'brush 1', 'eraser', 'lasso', 'transform', 'undo', 'redo', 'layer']) await expect(button(page, name)).toBeVisible();
   // The title is bounded to 16 characters and scrolls.
   const title = bar.locator('.keyflow-bounded-text');
   expect(await title.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
@@ -130,7 +132,7 @@ test('toolbar streams title, editor, exit, tools, undo/redo, layer, export and f
   expect(await bar.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await page.setViewportSize({ width: 1600, height: 1600 });
   // Brush settings stay open while painting on the canvas.
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   await expect(page.getByRole('slider', { name: 'pen size', exact: true })).toBeVisible();
   const canvas = page.getByRole('img', { name: 'drawing canvas for a-long-document-name.visual' });
   await drag(page, canvas, [[50, 150], [150, 150]]);
@@ -149,7 +151,7 @@ test('transform tool moves, rotates and asks before keeping content outside the 
   await expect(page.getByRole('slider', { name: 'rotate', exact: true })).toBeVisible();
   await expect(page.getByRole('slider', { name: 'scale', exact: true })).toBeVisible();
   await drag(page, canvas, [[80, 100], [380, 100]]);
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   await expect(button(page, 'crop to canvas')).toBeVisible();
   await button(page, 'crop to canvas').click();
   await expect.poll(() => alpha(canvas, 390, 100)).toBe(255);
@@ -169,7 +171,7 @@ test('vector lasso selects strokes fully inside, then Transform moves only them'
   expect(await canvas.evaluate((node) => (node as unknown as { visualEditor: { selection?: { strokeIds?: Set<string> } } }).visualEditor.selection?.strokeIds?.size)).toBe(1);
   await button(page, 'transform').click();
   await drag(page, canvas, [[50, 30], [50, 90]]);
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   const ys = await canvas.evaluate((node) => (node as unknown as { visualEditor: { activeLayer: { vector: { strokes: { points: number[] }[] } } } }).visualEditor.activeLayer.vector.strokes.map((stroke) => Math.round(stroke.points[1])).sort((a, b) => a - b));
   expect(Math.abs(ys[0] - 90)).toBeLessThanOrEqual(2); expect(Math.abs(ys[1] - 150)).toBeLessThanOrEqual(2);
 });
@@ -178,7 +180,7 @@ test('visual editor settings are Keyflow controls: number boxes, sliders, toggle
   await createVisual(page, 'keys');
   const canvas = await openMain(page, 'keys');
   const state = () => canvas.evaluate((node) => (node as unknown as { visualEditor: { state: { color: string }; currentBrush: { sizePressure: boolean }; activeLayer: { entry: { name?: string } } } }).visualEditor);
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   await button(page, 'RGB').click();
   await button(page, 'red value').click();
   await page.getByRole('textbox', { name: 'red value', exact: true }).press('ControlOrMeta+a');
@@ -218,7 +220,7 @@ test('pressing Lasso or Transform again turns it off', async ({ page }) => {
   await button(page, 'lasso').click();
   await expect(button(page, 'lasso')).toHaveAttribute('aria-pressed', 'false');
   expect(await tool()).toBe('eraser');
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   await button(page, 'transform').click();
   await expect(page.getByRole('slider', { name: 'rotate', exact: true })).toBeVisible();
   await button(page, 'transform').click();
@@ -238,7 +240,7 @@ test('brush configuration stays open while autosave runs, and the colour channel
   await createVisual(page, 'config');
   const canvas = await openMain(page, 'config');
   const dirty = () => canvas.evaluate((node) => (node as unknown as { visualEditor: { dirty: boolean } }).visualEditor.dirty);
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   // Colour panel: wheel on the left, every channel control inside the menu's width (no horizontal overflow).
   const fits = await page.evaluate(() => {
     const panel = document.querySelector('.color-wheel-panel')!, menu = panel.closest('.subkeyframe-viewport')!;

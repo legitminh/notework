@@ -20,6 +20,7 @@
   import Menu from '../lib/components/Menu.svelte';
   import ChoiceMenu from '../lib/components/ChoiceMenu.svelte';
   import { dialogShortcuts, shortcutScope } from '../lib/shortcut-scope.svelte';
+  import { brushSlotSettings, setBrushSlotCount, MAX_BRUSH_SLOTS, DEFAULT_BRUSH_SLOTS } from '../lib/brush-slots.svelte';
   import Action from '../lib/components/Action.svelte';
   import CreateAsset from '../lib/components/CreateAsset.svelte';
   import GitHubSettings from '../lib/components/GitHubSettings.svelte';
@@ -217,7 +218,7 @@
     { id: 'appearance', label: 'appearance', description: 'color theme, type size, and fonts.' },
     { id: 'keyboard', label: 'keyboard', description: 'key labels, shortcut keys, and the virtual keyboard.' },
     { id: 'text-editor', label: 'text editor', description: 'font, line display, Vim mode, wrapping, and pretty display.' },
-    { id: 'image-editor', label: 'image editor', description: 'drawing input.' },
+    { id: 'image-editor', label: 'image editor', description: 'drawing input and brush slots.' },
     { id: 'saving', label: 'saving and sync', description: 'autosave timing and GitHub update checks.' },
     { id: 'export', label: 'export', description: 'PDF export margins.' },
     { id: 'models', label: 'model connections', description: 'connect Ollama and OpenAI-compatible models for the built-in assistant.' },
@@ -1918,6 +1919,12 @@
           stylusOnly = !stylusOnly;
           saveAppearancePreference('notework:stylus-only', stylusOnly);
         }} />
+        <h2>brush slots</h2>
+        <label class="field"><span>brush slots on the drawing toolbar (1–{MAX_BRUSH_SLOTS})</span>
+          <input type="number" min="1" max={MAX_BRUSH_SLOTS} step="1" value={brushSlotSettings.count}
+            onchange={(event) => { setBrushSlotCount(event.currentTarget.value); event.currentTarget.value = String(brushSlotSettings.count); }} />
+        </label>
+        <p class="muted">default: {DEFAULT_BRUSH_SLOTS}. each slot is its own brush: color, brush type, size and opacity, kept on this device. choose a slot again for its settings.</p>
       {:else if settingsSection === 'saving'}
         <h2>autosave</h2>
         <label class="field"><span>autosave at most every (seconds)</span>

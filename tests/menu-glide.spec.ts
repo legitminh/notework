@@ -27,7 +27,7 @@ const brushMenuOpen = (page: Page) => page.getByRole('slider', { name: 'pen size
 
 test('brush: glide over palette swatches previews them, releasing on one keeps it and closes the menu', async ({ page }) => {
   const canvas = await createVisual(page, 'glide-color');
-  await press(page, button(page, 'brush'));
+  await press(page, button(page, 'brush 1'));
   await expect(brushMenuOpen(page)).toBeVisible();
   const swatches = page.getByRole('button', { name: /^use color #/ });
   const first = (await swatches.nth(0).getAttribute('aria-label'))!.slice(10);
@@ -40,7 +40,7 @@ test('brush: glide over palette swatches previews them, releasing on one keeps i
   await expect(brushMenuOpen(page)).toHaveCount(0);
   expect(await editor(canvas, (e) => e.state.color)).toBe(second);
   // A plain click on the tool still opens the menu and keeps it open, and clicks inside keep it open too.
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   await expect(brushMenuOpen(page)).toBeVisible();
   await swatches.nth(0).click();
   await expect(brushMenuOpen(page)).toBeVisible();
@@ -49,14 +49,14 @@ test('brush: glide over palette swatches previews them, releasing on one keeps i
 
 test('brush: releasing on a brush type picks it; pen size binds to its thumb', async ({ page }) => {
   const canvas = await createVisual(page, 'glide-brush');
-  await press(page, button(page, 'brush'));
+  await press(page, button(page, 'brush 1'));
   await glideTo(page, button(page, 'Basic-1'));
   await page.mouse.up();
   await expect(brushMenuOpen(page)).toHaveCount(0);
   expect(await editor(canvas, (e) => e.state.brush)).toContain('basic-1');
 
   const before = await editor(canvas, (e) => e.brushSize('brush'));
-  await press(page, button(page, 'brush'));
+  await press(page, button(page, 'brush 1'));
   const slider = page.getByRole('slider', { name: 'pen size', exact: true });
   const box = (await slider.boundingBox())!;
   const thumb = (await slider.locator('.thumb').boundingBox())!;
@@ -73,7 +73,7 @@ test('brush: releasing on a brush type picks it; pen size binds to its thumb', a
 test('brush: gliding into the color wheel picks a color, and releasing there closes the menu', async ({ page }) => {
   const canvas = await createVisual(page, 'glide-wheel');
   const before = await editor(canvas, (e) => e.state.color);
-  await press(page, button(page, 'brush'));
+  await press(page, button(page, 'brush 1'));
   const wheel = page.getByRole('slider', { name: /^color wheel/ });
   const box = (await wheel.boundingBox())!;
   await page.mouse.move(box.x + box.width + 30, box.y + box.height / 2, { steps: 6 });
@@ -126,7 +126,7 @@ test('pressing and dragging across toolbar and menu controls never selects their
   const lasso = await center(button(page, 'lasso')), undo = await center(button(page, 'undo'));
   await page.mouse.move(lasso.x, lasso.y); await page.mouse.down(); await page.mouse.move(undo.x, undo.y, { steps: 10 }); await page.mouse.up();
   expect(await selected()).toBe('');
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   const label = page.locator('.drawing-menu .stream-label').first();
   const from = await center(label), to = await center(button(page, 'Basic-1'));
   await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(to.x, to.y, { steps: 10 }); await page.mouse.up();
@@ -136,7 +136,7 @@ test('pressing and dragging across toolbar and menu controls never selects their
 
 test('recent colors list only colors that were drawn with', async ({ page }) => {
   const canvas = await createVisual(page, 'glide-recent');
-  await press(page, button(page, 'brush'));
+  await press(page, button(page, 'brush 1'));
   const swatches = page.getByRole('button', { name: /^use color #/ });
   await glideTo(page, swatches.nth(3));
   await glideTo(page, swatches.nth(5));
@@ -146,7 +146,7 @@ test('recent colors list only colors that were drawn with', async ({ page }) => 
   const a = await rasterPoint(canvas, 100, 100), b = await rasterPoint(canvas, 200, 100);
   await page.mouse.move(a.x, a.y); await page.mouse.down(); await page.mouse.move(b.x, b.y, { steps: 6 }); await page.mouse.up();
   await expect.poll(() => editor(canvas, (e) => (e.state as unknown as { recentColors: string[] }).recentColors)).toEqual([color]);
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   await expect(page.getByRole('button', { name: /^use recent color #/ })).toHaveCount(1);
 });
 
@@ -157,14 +157,14 @@ test('svg drawings: glide from a tool into its settings, and releasing on a choi
   await button(page, 'open: glide.svg').click();
   await expect(page.getByRole('img', { name: 'drawing canvas for glide.svg', exact: true })).toBeVisible();
   const swatches = page.getByRole('button', { name: /^use color #/ });
-  await press(page, button(page, 'brush'));
+  await press(page, button(page, 'brush 1'));
   await expect(brushMenuOpen(page)).toBeVisible();
   const second = (await swatches.nth(1).getAttribute('aria-label'))!;
   await glideTo(page, swatches.nth(0));
   await glideTo(page, swatches.nth(1));
   await page.mouse.up();
   await expect(brushMenuOpen(page)).toHaveCount(0);
-  await button(page, 'brush').click();
+  await button(page, 'brush 1').click();
   await expect(page.getByRole('button', { name: second, exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await expect(brushMenuOpen(page)).toHaveCount(0);

@@ -142,8 +142,11 @@ html.editor-locked, html.editor-locked body { overflow: hidden; overscroll-behav
 .svg-page-preview { position: relative; }
 .svg-page-preview > svg { display: block; width: 100%; height: auto; }
 .drawing-controls { flex-wrap: wrap; }
-/* Pressed tools and choices (active tool, current brush type, toggled settings) are filled, so the current one is clear. */
-.drawing-controls button[aria-pressed="true"], .drawing-menu button[aria-pressed="true"] { background: var(--primary); color: var(--background); }
+/* Pressed tools and choices (active tool, current brush type, toggled settings) keep their colors: only their Keyflow
+   highlight gets stronger (the pressed-down tint). Without a shortcut there is no tint to strengthen, so one is added. */
+:is(.drawing-controls, .drawing-menu) button[aria-pressed="true"] .button.colored .content { background-color: var(--shortcut-tint-active); }
+:is(.drawing-controls, .drawing-menu) button[aria-pressed="true"] .button.colored .pending_route { background-color: var(--shortcut-pending-active); }
+:is(.drawing-controls, .drawing-menu) button[aria-pressed="true"] .button:not(.colored) .content { background-color: color-mix(in srgb, var(--primary) 18%, transparent); }
 /* Pressing, holding or gliding over a control selects it, never its text (also no touch callout).
    Toolbars and drawing menus are controls throughout; text fields inside them stay selectable. */
 button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
