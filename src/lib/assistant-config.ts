@@ -154,7 +154,15 @@ export async function loadAssistantChat(workspace: Workspace, node: StateNode) {
   if (!format) throw new Error('the conversation is not text.');
   let text = '';
   for await (const chunk of decodedChunks(file, format)) text += chunk;
-  const messages = [...text.matchAll(/^\\message\[(user|assistant)\]\s*\n([\s\S]*?)(?=^\\message\[|^\\sources\[|$)/gmi)]
+  const messages = [...text.matchAll(/^\\message\[(user|assistant)\]\s*\n([\s\S]*?)(?=^\\message\[|^\\details\[|^\\sources\[|$)/gmi)]
     .map((match) => ({ role: match[1].toLowerCase() as 'user' | 'assistant', content: match[2].trim() }));
+  for (const match of text.matchAll(/^\\details\[message=(\d+)\]\s*\n([^\n]*)$/gmi)) {
+    const message = messages[Number(match[1])];
+    if (!message || message.role !== 'assistant') continue;
+    try {
+      const value = JSON.parse(match[2]);
+      if (value && Array.isArray(value.reasoning) && Array.isArray(value.sources) && Array.isArray(value.artifacts)) Object.assign(message, { details: value });
+    } catch { /* Keep malformed detail metadata visible in the chat file but harmless. */ }
+  }
   return { messages, created: /^\\assistant_chat\[[^\]]*created=([^,\]]+)/mi.exec(text)?.[1]?.trim() };
 }

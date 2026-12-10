@@ -66,6 +66,7 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
   await message.fill('how do I return home?');
   await message.press('Shift+Enter');
   await expect(page.getByRole('status', { name: 'assistant is typing' })).toBeVisible();
+  await expect(button(page, 'halt')).toContainText('■');
   await expect(button(page, 'return to nav')).toBeEnabled();
   await expect(page.getByRole('button', { name: 'message', exact: true })).toBeEnabled();
   await button(page, 'return to nav').click();
@@ -74,6 +75,12 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
   await expect(page.getByRole('status', { name: 'assistant is typing' })).toBeVisible();
   respond();
   await expect(page.getByRole('link', { name: 'guide', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'answer details' })).toContainText('searched the workspace');
+  await expect(button(page, 'low detail')).toBeVisible();
+  await button(page, 'low detail').click();
+  await expect(page.getByRole('region', { name: 'answer details' })).toHaveCount(0);
+  await button(page, 'high detail').click();
+  await expect(page.getByRole('region', { name: 'answer details' })).toBeVisible();
   expect(requests[0].messages[0].content).toContain('do not search Notework');
   expect(requests[1].messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('retrieved Notework knowledge') });
   expect(requests[1].messages[0].content).toContain('your name is "assistant"');
@@ -98,7 +105,8 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
   });
   expect(files.config).toContain('provider="ollama"');
   expect(files.chat).toContain('\\message[user]\nhow do I return home?');
-  expect(files.chat).toContain('\\sources[');
+  expect(files.chat).toContain('\\details[message=1]');
+  expect(files.chat).toContain('"label":"guide"');
   await button(page, 'return to nav').click();
   await expect(button(page, 'open assistant')).toBeVisible();
 });
@@ -124,6 +132,21 @@ test('assistant answers current-time questions without retrieving workspace sour
   expect(requests).toHaveLength(1);
   expect(requests[0].messages[0].content).not.toContain('retrieved Notework knowledge:');
   await expect(page.locator('.assistant-sources')).toHaveCount(0);
+});
+
+test('assistant work can be halted from the composer', async ({ page }) => {
+  await page.route('http://127.0.0.1:11434/api/chat', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: 'too late' } }) }).catch(() => {});
+  });
+  await page.goto('/');
+  await button(page, 'app settings').click(); await button(page, 'model connections').click();
+  await fillLineBox(page, 'connection name', 'local brain'); await fillLineBox(page, 'model', 'test-model');
+  await button(page, 'add model connection').click(); await button(page, 'close app settings').click(); await button(page, 'open assistant').click();
+  const message = page.getByRole('textbox', { name: 'message' }); await message.fill('wait'); await message.press('Shift+Enter');
+  await expect(button(page, 'halt')).toBeVisible(); await button(page, 'halt').click();
+  await expect(button(page, 'send')).toBeVisible();
+  await expect(page.locator('article.assistant-answer')).toHaveCount(0);
 });
 
 test('assistant directs an unconfigured user to model connections', async ({ page }) => {

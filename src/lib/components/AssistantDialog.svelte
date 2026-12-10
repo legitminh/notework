@@ -20,6 +20,8 @@
   let prompt = $state(''), busy = $state(false), error = $state(''), status = $state(''), sendOnExit = false;
   let chatFile = $state(''), created = $state(new Date().toISOString());
   let diaryAbort: AbortController | undefined;
+  let requestAbort: AbortController | undefined;
+  let highDetail = $state.raw(new Set<number>());
   let ready = $state(false);
   const connection = $derived(config.connections.find(({ id }) => id === connectionId));
   const agents = $derived(config.connections.map(({ id, name, model }) => ({ id, label: `${name} · ${model}` })));
@@ -49,7 +51,7 @@
 
   const transcript = () => `\\assistant_chat[connection=${connectionId}, created=${created}]\n` +
     messages.map((message) => `\n\\message[${message.role}]\n${message.content.trim()}\n`).join('') +
-    (sources.length ? `\n\\sources[\n${sources.map(({ node, line }) => `  ${node.uri}, line=${line}`).join('\n')}\n]\n` : '');
+    messages.map((message, index) => message.details ? `\n\\details[message=${index}]\n${JSON.stringify(message.details)}\n` : '').join('');
   async function saveTranscript() {
     if (!chatFile) chatFile = `chat-${created.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z').replace('T', '-')}`;
     await saveAssistantChat(workspace, chatFile, transcript()); chats = await listAssistantChats(workspace);
@@ -91,6 +93,7 @@
     const text = prompt.trim(), selected = connection; if (!text || !selected || busy) return;
     const askedAt = new Date();
     prompt = ''; error = ''; status = 'deciding whether workspace knowledge is needed…'; busy = true;
+    const controller = new AbortController(); requestAbort = controller;
     messages = [...messages, { role: 'user', content: text }]; const changed: string[] = [];
     try {
       sources = [];
@@ -99,37 +102,41 @@
       const assistantName = config.name?.trim() || 'assistant', identity = `your name is ${JSON.stringify(assistantName)}. you are the person's assistant inside Notework. you are not the person and must never claim to be them, use their name as your own, or speak as though their biography is yours. the current local date and time is ${local}; use it to interpret today, yesterday, and other relative dates.`;
       const routing = `${identity} answer directly when the conversation and current date/time are sufficient. do not search Notework for general knowledge, greetings, writing help, calculations, or current date/time. only when the request depends on the person's files or the person shares durable knowledge that should update them, return exactly <notework-retrieve>a concise search query</notework-retrieve> and nothing else. never invent personal facts.`;
       status = selected.provider === 'ollama' ? 'asking the local model…' : `sending the question and ${sources.length} retrieved passage${sources.length === 1 ? '' : 's'} to ${selected.name}…`;
-      const routed = retrievalPlan(await chatModel(selected, [{ role: 'system', content: routing }, ...messages.slice(-20)]));
+      const routed = retrievalPlan(await chatModel(selected, [{ role: 'system', content: routing }, ...messages.slice(-20)], controller.signal));
+      controller.signal.throwIfAborted();
       let rawAnswer = routed.answer;
+      const reasoning = routed.query ? [`searched the workspace for “${routed.query}”`] : ['answered from the conversation and current date/time without searching the workspace'];
       if (routed.query) {
         status = 'retrieving relevant knowledge…';
-        const found = await retrieveKnowledge(workspace, scope?.id ?? ROOT, { query: routed.query, limit: 8, signal: AbortSignal.timeout(60_000) });
+        const found = await retrieveKnowledge(workspace, scope?.id ?? ROOT, { query: routed.query, limit: 8, signal: controller.signal });
         sources = found.results;
         const context = sources.length ? sources.map(({ node, line, passage, metadata }, index) =>
           `[${index + 1}] ${workspace.label(node)}\nURI: ${node.uri}\nline: ${line}\nmetadata: ${JSON.stringify(metadata)}\n${passage}`).join('\n\n') : '(no relevant Notework passages found)';
         const system = `${identity} answer using retrieved passages when relevant. cite them as [1], [2], and so on. keep the answer concise.${learning}\n\nretrieved Notework knowledge:\n${context}`;
         status = selected.provider === 'ollama' ? 'asking the local model…' : `sending the question and ${sources.length} retrieved passage${sources.length === 1 ? '' : 's'} to ${selected.name}…`;
-        rawAnswer = await chatModel(selected, [{ role: 'system', content: system }, ...messages.slice(-20)]);
+        rawAnswer = await chatModel(selected, [{ role: 'system', content: system }, ...messages.slice(-20)], controller.signal);
+        controller.signal.throwIfAborted();
       }
       const plan = learningPlan(rawAnswer ?? '');
-      messages = [...messages, { role: 'assistant', content: plan.answer }];
       if (config.learn !== false && plan.learn && plan.source && sources[plan.source - 1]) {
         const target = sources[plan.source - 1].node; status = `updating ${workspace.label(target)}…`;
         await writeLearnedEntry(workspace, target, text); changed.push(`updated ${workspace.label(target)}`);
       }
       if (changed.length) {
         files = await wikiCatalog(workspace, AbortSignal.timeout(60_000));
-        messages = [...messages, { role: 'assistant', content: `changes made:\n${changed.map((item) => `- ${item}`).join('\n')}` }];
       }
+      const details = { reasoning, sources: sources.map(({ node, line }) => ({ uri: node.uri, label: workspace.label(node), line })), artifacts: changed };
+      const answerIndex = messages.length; messages = [...messages, { role: 'assistant', content: plan.answer, details }];
+      highDetail = new Set(highDetail).add(answerIndex);
       status = 'saving the visible transcript…'; await saveTranscript(); status = `saved in app.assistant/chats/${chatFile}`;
       if (config.diary && biography) void recordDiary(selected, biography, text, plan.answer, askedAt);
-    } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); status = ''; }
-    finally { busy = false; }
+    } catch (cause) { if (!(cause instanceof DOMException && cause.name === 'AbortError')) error = cause instanceof Error ? cause.message : String(cause); status = ''; }
+    finally { if (requestAbort === controller) requestAbort = undefined; busy = false; }
   }
   async function load(id: string) {
-    if (id === 'new') { messages = []; sources = []; chatFile = ''; created = new Date().toISOString(); status = 'new conversation.'; return; }
+    if (id === 'new') { messages = []; sources = []; highDetail = new Set(); chatFile = ''; created = new Date().toISOString(); status = 'new conversation.'; return; }
     const node = chats.find((item) => item.id === id); if (!node) return; busy = true; error = '';
-    try { const loaded = await loadAssistantChat(workspace, node); messages = loaded.messages; sources = []; chatFile = node.name; created = loaded.created ?? new Date().toISOString(); status = `loaded app.assistant/chats/${node.name}`; }
+    try { const loaded = await loadAssistantChat(workspace, node); messages = loaded.messages; sources = []; highDetail = new Set(messages.map((message, index) => message.role === 'assistant' ? index : -1).filter((index) => index >= 0)); chatFile = node.name; created = loaded.created ?? new Date().toISOString(); status = `loaded app.assistant/chats/${node.name}`; }
     catch (cause) { error = String(cause); } finally { busy = false; }
   }
   async function toggleDiary() {
@@ -172,15 +179,14 @@
     <p class="muted assistant-context">scope: {scope ? workspace.label(scope) : 'home'} · diary: {config.diary ? biography ? workspace.label(biography) : 'choose a biography folder' : 'off'} · learn: {config.learn === false ? 'off' : 'on'}</p>
     <section class="assistant-messages" aria-live="polite">
       {#if !messages.length}<p class="muted">start a conversation with {connection?.name}. chats are ordinary files in app.assistant/chats.</p>{/if}
-      {#each messages as message, index (index)}<article class:assistant-answer={message.role === 'assistant'}><h2>{message.role}</h2><p>{#if message.role === 'assistant'}{#each referencedParts(message.content) as part}{#if part.node}<a class="assistant-file-reference" href={part.node.uri} onclick={(event) => { event.preventDefault(); onOpen(part.node!); }}>{part.text}</a>{:else}{part.text}{/if}{/each}{:else}{message.content}{/if}</p></article>{/each}
+      {#each messages as message, index (index)}<article class:assistant-answer={message.role === 'assistant'}><h2>{message.role}</h2><p>{#if message.role === 'assistant'}{#each referencedParts(message.content) as part}{#if part.node}<a class="assistant-file-reference" href={part.node.uri} onclick={(event) => { event.preventDefault(); onOpen(part.node!); }}>{part.text}</a>{:else}{part.text}{/if}{/each}{:else}{message.content}{/if}</p>{#if message.role === 'assistant' && message.details}<Action label={highDetail.has(index) ? 'low detail' : 'high detail'} onSelect={() => { const next = new Set(highDetail); if (next.has(index)) next.delete(index); else next.add(index); highDetail = next; }} />{#if highDetail.has(index)}<section class="answer-details" aria-label="answer details"><h3>reasoning</h3>{#each message.details.reasoning as item}<p>{item}</p>{/each}{#if message.details.sources.length}<h3>sources</h3>{#each message.details.sources as source}<Action label={`${source.label}, line ${source.line}`} onSelect={() => { const target = files.find(({ uri }) => uri === source.uri); if (target) onOpen(target); }} />{/each}{/if}{#if message.details.artifacts.length}<h3>artifacts</h3>{#each message.details.artifacts as item}<p>{item}</p>{/each}{/if}</section>{/if}{/if}</article>{/each}
       {#if busy}<div class="assistant-typing" role="status" aria-label="assistant is typing"><span></span><span></span><span></span></div>{/if}
-      {#if sources.length}<section class="assistant-sources" aria-label="sources used"><h2>sources used</h2>{#each sources as source, index (source.node.id)}<Action label={`source ${index + 1}: ${workspace.label(source.node)}, line ${source.line}`} onSelect={() => onOpen(source.node)} />{/each}</section>{/if}
       {#if status && !busy}<p class="muted" role="status">{status}</p>{/if}{#if error}<p class="notice" role="alert">{error}</p>{/if}
     </section>
     <div class="assistant-composer">
       <TextBox bind:this={input} bind:value={prompt} label="message" placeholder="message the assistant" rows={5}
         onkeydown={(event) => { if (event.key === 'Enter' && event.shiftKey && !busy) sendOnExit = true; }} onexit={() => { if (sendOnExit) { sendOnExit = false; void send(); } }} />
-      <Action label="send" iconOnly onSelect={() => { void input?.exit().then(send); }} disabled={busy || !prompt.trim()}>↑</Action>
+      {#if busy}<Action label="halt" iconOnly onSelect={() => requestAbort?.abort()}>■</Action>{:else}<Action label="send" iconOnly onSelect={() => { void input?.exit().then(send); }} disabled={!prompt.trim()}>↑</Action>{/if}
     </div>
   {:else}<p class="muted">connect an Ollama, Anthropic, or OpenAI-compatible model before opening a conversation.</p><Action label="open model connections" onSelect={onSettings} />{/if}
 </section></InputFrame>
@@ -191,7 +197,9 @@
   .assistant-context { flex: none; margin: 0; }
   .assistant-messages { display: grid; align-content: start; gap: .75rem; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; padding-bottom: 1rem; -webkit-overflow-scrolling: touch; }
   article { border-inline-start: 2px solid var(--tertiary); padding-inline: .7rem; white-space: pre-wrap; } article.assistant-answer { border-color: var(--primary); }
-  article h2, .assistant-sources h2 { font-size: .65em; margin: 0 0 .25rem; } article p { font-size: .72em; line-height: 1.55; margin: 0; }
+  article h2 { font-size: .65em; margin: 0 0 .25rem; } article p { font-size: .72em; line-height: 1.55; margin: 0; }
+  .answer-details { margin-block-start: .5rem; padding-block-start: .4rem; border-block-start: 1px solid var(--tertiary); }
+  .answer-details h3 { font-size: .55em; margin: .35rem 0 .15rem; }
   .assistant-file-reference { color: inherit; text-decoration: underline; text-underline-offset: .15em; }
   .assistant-typing { display: flex; gap: .22rem; align-items: center; min-height: 1rem; padding-inline: .7rem; }
   .assistant-typing span { width: .28rem; height: .28rem; border-radius: 50%; background: var(--tertiary); animation: assistant-dot 1.2s ease-in-out infinite; }
