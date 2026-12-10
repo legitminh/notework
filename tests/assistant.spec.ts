@@ -13,13 +13,15 @@ async function fillLineBox(page: import('@playwright/test').Page, label: string,
 }
 
 test('assistant pane uses scoped retrieval and saves loadable conversations', async ({ page }) => {
-  let request: { messages: { role: string; content: string }[] } | undefined;
+  const requests: { messages: { role: string; content: string }[] }[] = [];
   let respond!: () => void;
   const response = new Promise<void>((resolve) => { respond = resolve; });
   await page.route('http://127.0.0.1:11434/api/chat', async (route) => {
-    request = route.request().postDataJSON();
-    await response;
-    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: 'the guide says to use home to return to the root [1].' } }) });
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) {
+      await response;
+      await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: '<notework-retrieve>how to return home</notework-retrieve>' } }) });
+    } else await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: 'the guide says to use home to return to the root [1].' } }) });
   });
   await page.goto('/');
   await expect(button(page, 'create new file/folder')).toBeEnabled();
@@ -72,8 +74,11 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
   await expect(page.getByRole('status', { name: 'assistant is typing' })).toBeVisible();
   respond();
   await expect(page.getByRole('link', { name: 'guide', exact: true })).toBeVisible();
-  expect(request?.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('retrieved Notework knowledge') });
-  expect(request?.messages[0].content).toContain('guide');
+  expect(requests[0].messages[0].content).toContain('do not search Notework');
+  expect(requests[1].messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('retrieved Notework knowledge') });
+  expect(requests[1].messages[0].content).toContain('your name is "assistant"');
+  expect(requests[1].messages[0].content).toContain('you are not the person');
+  expect(requests[1].messages[0].content).toContain('guide');
   await expect(page.getByText('saved in app.assistant/chats/', { exact: false })).toBeVisible();
 
   const files = await page.evaluate(async () => {
@@ -96,6 +101,29 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
   expect(files.chat).toContain('\\sources[');
   await button(page, 'return to nav').click();
   await expect(button(page, 'open assistant')).toBeVisible();
+});
+
+test('assistant answers current-time questions without retrieving workspace sources', async ({ page }) => {
+  const requests: { messages: { role: string; content: string }[] }[] = [];
+  await page.route('http://127.0.0.1:11434/api/chat', async (route) => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: 'it is 10:30 AM.' } }) });
+  });
+  await page.goto('/');
+  await button(page, 'app settings').click();
+  await button(page, 'model connections').click();
+  await fillLineBox(page, 'connection name', 'local brain');
+  await fillLineBox(page, 'model', 'test-model');
+  await button(page, 'add model connection').click();
+  await button(page, 'close app settings').click();
+  await button(page, 'open assistant').click();
+  const message = page.getByRole('textbox', { name: 'message' });
+  await message.fill('what time is it rn');
+  await message.press('Shift+Enter');
+  await expect(page.locator('article.assistant-answer').last()).toContainText('10:30 AM');
+  expect(requests).toHaveLength(1);
+  expect(requests[0].messages[0].content).not.toContain('retrieved Notework knowledge:');
+  await expect(page.locator('.assistant-sources')).toHaveCount(0);
 });
 
 test('assistant directs an unconfigured user to model connections', async ({ page }) => {

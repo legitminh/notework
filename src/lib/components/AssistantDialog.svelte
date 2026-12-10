@@ -68,6 +68,10 @@
       return { log: value.log === true, summary: typeof value.summary === 'string' ? value.summary.trim() : '' };
     } catch { return { log: false }; }
   }
+  function retrievalPlan(answer: string) {
+    const match = /<notework-retrieve>([\s\S]*?)<\/notework-retrieve>/i.exec(answer);
+    return match ? { query: match[1].trim() } : { answer };
+  }
   async function recordDiary(selected: NonNullable<typeof connection>, folder: StateNode, userText: string, answer: string, at: Date) {
     if (!config.diary) return;
     diaryAbort?.abort(); const controller = new AbortController(); diaryAbort = controller;
@@ -86,18 +90,28 @@
   async function send() {
     const text = prompt.trim(), selected = connection; if (!text || !selected || busy) return;
     const askedAt = new Date();
-    prompt = ''; error = ''; status = 'retrieving relevant knowledge…'; busy = true;
+    prompt = ''; error = ''; status = 'deciding whether workspace knowledge is needed…'; busy = true;
     messages = [...messages, { role: 'user', content: text }]; const changed: string[] = [];
     try {
-      const found = await retrieveKnowledge(workspace, scope?.id ?? ROOT, { query: text, limit: 8, signal: AbortSignal.timeout(60_000) });
-      sources = found.results;
-      const context = sources.length ? sources.map(({ node, line, passage, metadata }, index) =>
-        `[${index + 1}] ${workspace.label(node)}\nURI: ${node.uri}\nline: ${line}\nmetadata: ${JSON.stringify(metadata)}\n${passage}`).join('\n\n') : '(no relevant Notework passages found)';
+      sources = [];
       const learning = config.learn === false ? '' : `\nwhen the person shares durable knowledge about their work, life, people, or a project—not when merely asking—end with <notework-learn>{"learn":true,"source":1}</notework-learn> using the best source. otherwise use {"learn":false}. never mention this marker.`;
       const local = `${askedAt.toString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
-      const system = `you are the built-in Notework assistant. the current local date and time is ${local}; use it to interpret today, yesterday, and other relative dates. answer using retrieved passages when relevant. cite them as [1], [2], and so on. keep the answer concise.${learning}\n\nretrieved Notework knowledge:\n${context}`;
+      const assistantName = config.name?.trim() || 'assistant', identity = `your name is ${JSON.stringify(assistantName)}. you are the person's assistant inside Notework. you are not the person and must never claim to be them, use their name as your own, or speak as though their biography is yours. the current local date and time is ${local}; use it to interpret today, yesterday, and other relative dates.`;
+      const routing = `${identity} answer directly when the conversation and current date/time are sufficient. do not search Notework for general knowledge, greetings, writing help, calculations, or current date/time. only when the request depends on the person's files or the person shares durable knowledge that should update them, return exactly <notework-retrieve>a concise search query</notework-retrieve> and nothing else. never invent personal facts.`;
       status = selected.provider === 'ollama' ? 'asking the local model…' : `sending the question and ${sources.length} retrieved passage${sources.length === 1 ? '' : 's'} to ${selected.name}…`;
-      const plan = learningPlan(await chatModel(selected, [{ role: 'system', content: system }, ...messages.slice(-20)]));
+      const routed = retrievalPlan(await chatModel(selected, [{ role: 'system', content: routing }, ...messages.slice(-20)]));
+      let rawAnswer = routed.answer;
+      if (routed.query) {
+        status = 'retrieving relevant knowledge…';
+        const found = await retrieveKnowledge(workspace, scope?.id ?? ROOT, { query: routed.query, limit: 8, signal: AbortSignal.timeout(60_000) });
+        sources = found.results;
+        const context = sources.length ? sources.map(({ node, line, passage, metadata }, index) =>
+          `[${index + 1}] ${workspace.label(node)}\nURI: ${node.uri}\nline: ${line}\nmetadata: ${JSON.stringify(metadata)}\n${passage}`).join('\n\n') : '(no relevant Notework passages found)';
+        const system = `${identity} answer using retrieved passages when relevant. cite them as [1], [2], and so on. keep the answer concise.${learning}\n\nretrieved Notework knowledge:\n${context}`;
+        status = selected.provider === 'ollama' ? 'asking the local model…' : `sending the question and ${sources.length} retrieved passage${sources.length === 1 ? '' : 's'} to ${selected.name}…`;
+        rawAnswer = await chatModel(selected, [{ role: 'system', content: system }, ...messages.slice(-20)]);
+      }
+      const plan = learningPlan(rawAnswer ?? '');
       messages = [...messages, { role: 'assistant', content: plan.answer }];
       if (config.learn !== false && plan.learn && plan.source && sources[plan.source - 1]) {
         const target = sources[plan.source - 1].node; status = `updating ${workspace.label(target)}…`;

@@ -11,7 +11,7 @@
   let { workspace, onChanged }: { workspace: Workspace; onChanged?: () => void } = $props();
   let config = $state<AssistantConfig>({ connections: [] });
   let loading = $state(true), working = $state(false), message = $state(''), error = $state('');
-  let name = $state(''), provider = $state<ModelProvider>('ollama'), endpoint = $state('http://127.0.0.1:11434'), model = $state(''), secret = $state('');
+  let assistantName = $state('assistant'), name = $state(''), provider = $state<ModelProvider>('ollama'), endpoint = $state('http://127.0.0.1:11434'), model = $state(''), secret = $state('');
   let credentials = $state<Record<string, boolean>>({});
   let form: HTMLFormElement, secretBox = $state<TextBoxController>();
   const providers = [{ id: 'ollama', label: 'Ollama' }, { id: 'openai-compatible', label: 'OpenAI-compatible' }, { id: 'anthropic', label: 'Anthropic' }];
@@ -19,6 +19,7 @@
   onMount(async () => {
     try {
       config = (await loadAssistantConfig(workspace)).config;
+      assistantName = config.name || 'assistant';
       for (const connection of config.connections) if (connection.credential)
         credentials[connection.id] = await modelCredentialExists(connection.credential).catch(() => false);
     } catch (cause) { error = String(cause); }
@@ -58,6 +59,18 @@
     finally { working = false; }
   }
 
+  async function saveAssistantName() {
+    if (working) return;
+    working = true; error = ''; message = '';
+    try {
+      const value = assistantName.trim() || 'assistant';
+      assistantName = value;
+      await persist({ ...config, name: value === 'assistant' ? undefined : value });
+      message = `assistant name saved as ${value}.`;
+    } catch (cause) { error = String(cause); }
+    finally { working = false; }
+  }
+
   async function makeDefault(id: string) {
     if (working || config.default === id) return;
     working = true; error = ''; message = '';
@@ -82,6 +95,11 @@
 <h2>model connections</h2>
 <p class="muted">connection settings are ordinary text in app.assistant/connections. model output and retrieved excerpts go only to the selected endpoint. credentials stay in {isNativeApp() ? 'the operating system credential store' : 'this browser profile'}, referenced by name from the visible configuration.</p>
 {#if loading}<p class="muted" role="status">loading connections…</p>{/if}
+<h2>assistant identity</h2>
+<p class="muted">the assistant is your assistant, not you. its default name is assistant.</p>
+<LineTextBox class="model-textbox" bind:value={assistantName} label="assistant name" placeholder="assistant"
+  maxlength={100} autocomplete="off" disabled={working || loading} />
+<Action label="save assistant name" onSelect={() => { void saveAssistantName(); }} disabled={working || loading} />
 {#each config.connections as connection (connection.id)}
   <section class="model-connection" aria-label={connection.name}>
     <h3>{connection.name}{config.default === connection.id ? ' · default' : ''}</h3>

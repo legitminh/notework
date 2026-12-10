@@ -16,6 +16,7 @@ export interface ModelConnection {
 }
 export interface AssistantConfig {
   connections: ModelConnection[];
+  name?: string;
   default?: string;
   scope?: string;
   biography?: string;
@@ -28,7 +29,7 @@ export const ASSISTANT_FOLDER = 'app.assistant';
 export const ASSISTANT_CONFIG = 'connections';
 const connectionBlock = /^\\assistant_connection\[\s*\n([\s\S]*?)^\][ \t]*$/gmi;
 const defaultLine = /^\\assistant_default\[((?:\\.|[^\\\]\r\n])*)\][ \t]*$/mi;
-const preferenceLine = /^\\assistant_(scope|biography|diary|diary_day_prefix|learn)\[((?:\\.|[^\\\]\r\n])*)\][ \t]*$/gmi;
+const preferenceLine = /^\\assistant_(name|scope|biography|diary|diary_day_prefix|learn)\[((?:\\.|[^\\\]\r\n])*)\][ \t]*$/gmi;
 
 export function parseAssistantConfig(text: string): AssistantConfig {
   const connections: ModelConnection[] = [];
@@ -50,7 +51,7 @@ export function parseAssistantConfig(text: string): AssistantConfig {
     const value = match[2].replace(/\\(.)/g, '$1').trim();
     if (match[1] === 'diary' || match[1] === 'learn') config[match[1]] = value === 'on';
     else if (match[1] === 'diary_day_prefix' && value === 'd') config.diaryDayPrefix = 'd';
-    else if (value) config[match[1] as 'scope' | 'biography'] = value;
+    else if (value) config[match[1] as 'name' | 'scope' | 'biography'] = value;
   }
   return config;
 }
@@ -68,6 +69,7 @@ export function serializeAssistantConfig(config: AssistantConfig) {
   ].join('\n'));
   if (config.default) blocks.unshift(`\\assistant_default[${config.default.replace(/\\/g, '\\\\').replace(/\]/g, '\\]')}]`);
   const escaped = (value: string) => value.replace(/\\/g, '\\\\').replace(/\]/g, '\\]');
+  if (config.name) blocks.unshift(`\\assistant_name[${escaped(config.name)}]`);
   if (config.scope) blocks.unshift(`\\assistant_scope[${escaped(config.scope)}]`);
   if (config.biography) blocks.unshift(`\\assistant_biography[${escaped(config.biography)}]`);
   if (config.diaryDayPrefix) blocks.unshift(`\\assistant_diary_day_prefix[${config.diaryDayPrefix}]`);
