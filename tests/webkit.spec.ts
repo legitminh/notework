@@ -13,6 +13,7 @@ test('WebKit persistent storage creates folders, text, and drawings without clon
   const context = await webkit.launchPersistentContext(profile, { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true });
   try {
     await context.addInitScript(() => {
+      localStorage.setItem('notework:stylus-only', 'true');
       Object.defineProperty(navigator, 'standalone', { value: true });
       Object.defineProperty(navigator, 'canShare', { value: (data: ShareData) =>
         ['application/pdf', 'image/png', 'image/jpeg'].includes(data.files?.[0]?.type ?? '') });
@@ -81,6 +82,21 @@ test('WebKit persistent storage creates folders, text, and drawings without clon
     const drawingToolbar = page.getByRole('group', { name: 'drawing toolbar' });
     await expect(drawingToolbar).toBeVisible();
     const canvas = page.getByRole('img', { name: 'drawing canvas for sketch.svg' });
+    await expect(canvas).toHaveCSS('touch-action', 'pan-y');
+    const touchDefaultPrevented = (touchType: 'direct' | 'stylus') => canvas.evaluate((element, type) => {
+      const event = new Event('touchmove', { bubbles: true, cancelable: true });
+      const touch = { identifier: 1, clientX: 100, clientY: 100, touchType: type };
+      Object.defineProperties(event, {
+        touches: { value: [touch] },
+        changedTouches: { value: [touch] }
+      });
+      return !element.dispatchEvent(event);
+    }, touchType);
+    // Regression: ISSUE-002 — iPad Safari reports Apple Pencil through Touch.touchType.
+    // Found by /qa on 2026-12-12 after reproducing the production hardware report.
+    // Report: .gstack/qa-reports/run-20261212T051657Z/qa-report-ipad-pencil-scroll-2026-12-12.md
+    expect(await touchDefaultPrevented('stylus')).toBe(true);
+    expect(await touchDefaultPrevented('direct')).toBe(false);
     await drawOnPage(page, canvas, [[200, 100], [400, 100], [400, 300], [200, 300], [200, 100]]);
     await expect.poll(async () => (await pageStrokes(canvas)).length).toBe(1);
     const points = await pageStrokes(canvas);

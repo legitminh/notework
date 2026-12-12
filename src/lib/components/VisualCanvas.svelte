@@ -719,6 +719,8 @@
     const contextMenu = (event: MouseEvent) => event.preventDefault();
     // Two/three-finger taps undo/redo. Read from touch events (as on iPad), ignoring palms near pen input.
     let touchTap: { count: number; start: number; points: Map<number, [number, number]>; moved: boolean } | undefined;
+    const hasStylusTouch = (event: TouchEvent) => [...event.touches, ...event.changedTouches]
+      .some((touch) => (touch as Touch & { touchType?: string }).touchType === 'stylus');
     const touchStart = (event: TouchEvent) => {
       if (Date.now() - lastPenAt < 500) { touchTap = undefined; return; }
       const fingers = [...event.touches].filter((touch) => (touch as Touch & { touchType?: string }).touchType !== 'stylus');
@@ -726,6 +728,10 @@
         points: new Map(fingers.map((touch) => [touch.identifier, [touch.clientX, touch.clientY]])), moved: touchTap?.moved ?? false };
     };
     const touchMove = (event: TouchEvent) => {
+      // iPad Safari can expose Apple Pencil as a TouchEvent even when Pointer Events
+      // are also available. Cancel only that legacy path so a finger still scrolls
+      // natively when physical-stylus-only mode gives this page touch-action: pan-y.
+      if (hasStylusTouch(event)) { event.preventDefault(); touchTap = undefined; return; }
       if (!touchTap) return;
       for (const touch of event.touches) { const origin = touchTap.points.get(touch.identifier); if (origin && Math.hypot(touch.clientX - origin[0], touch.clientY - origin[1]) > 8) touchTap.moved = true; }
     };
@@ -737,7 +743,7 @@
       if (tap.count === 2) undo(); else if (tap.count === 3) redo();
     };
     const touchCancel = () => { touchTap = undefined; };
-    viewport?.addEventListener('touchstart', touchStart, { passive: true }); viewport?.addEventListener('touchmove', touchMove, { passive: true });
+    viewport?.addEventListener('touchstart', touchStart, { passive: true }); viewport?.addEventListener('touchmove', touchMove, { passive: false });
     viewport?.addEventListener('touchend', touchEnd, { passive: true }); viewport?.addEventListener('touchcancel', touchCancel, { passive: true });
     viewport?.addEventListener('contextmenu', contextMenu);
     window.addEventListener('keydown', keys, true); window.addEventListener('keyup', release, true);
