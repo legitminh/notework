@@ -143,7 +143,7 @@
       // Drawing continues while a save is in flight; only publishing locks the canvas.
       if (publishing || outsidePrompt) return;
       resumeEditing();
-      const p = docPoint(point.x, point.y), current = tool;
+      const p = docPoint(point.x, point.y), current = point.kind === 'pen' && tool === 'pan' ? editor.state.tool : tool;
       if (current === 'transform') {
         const quad = editor.transform?.quad;
         if (!quad) return;
@@ -241,13 +241,16 @@
     shift = event.shiftKey;
     if (phase === 'down') {
       if (event.button > 2 || publishing) return;
-      event.preventDefault();
+      // A finger may use the page's native scroll only in physical-stylus-only mode.
+      // Pen and drawing-touch moves stay cancelable so they can never pan the page.
+      if (event.pointerType !== 'touch' || !stylusOnly) event.preventDefault();
       viewport.setPointerCapture(event.pointerId);
       const target = event.target as Element;
       const corner = target.getAttribute?.('data-raster-corner'), quadHandle = target.getAttribute?.('data-transform-handle');
       pendingHandle = quadHandle ?? (corner ? `corner:${corner}` : undefined);
       syncInputOptions();
     }
+    if (phase === 'move' && (event.pointerType === 'pen' || (event.pointerType === 'touch' && !stylusOnly))) event.preventDefault();
     const rect = viewport.getBoundingClientRect();
     for (const sample of fromPointerEvents(event, rect, phase)) input.handle(sample);
     if (phase !== 'move') pendingHandle = undefined;
@@ -738,7 +741,7 @@
     viewport?.addEventListener('touchend', touchEnd, { passive: true }); viewport?.addEventListener('touchcancel', touchCancel, { passive: true });
     viewport?.addEventListener('contextmenu', contextMenu);
     window.addEventListener('keydown', keys, true); window.addEventListener('keyup', release, true);
-    window.addEventListener('pointermove', move, { capture: true, passive: true }); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', cancel, true);
+    window.addEventListener('pointermove', move, { capture: true, passive: false }); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', cancel, true);
     window.addEventListener('blur', blur); window.addEventListener('beforeunload', unload);
     viewport?.addEventListener('wheel', wheel, { passive: false });
     refreshDirty();

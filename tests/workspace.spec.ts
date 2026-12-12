@@ -2801,7 +2801,7 @@ test('SVG page lasso traces touch input and moves, resizes, and clears only encl
   await expect(preview.locator('svg > path')).toHaveCount(2);
 });
 
-test('drawing touch gestures undo, redo, pan and zoom; stylus-only mode persists and rejects fingers', async ({ page, context }) => {
+test('drawing touch gestures undo, redo, pan and zoom; stylus-only mode scrolls fingers but pens always draw', async ({ page, context }) => {
   await page.setViewportSize({ width: 820, height: 620 });
   await startCreate(page);
   await page.getByLabel('name', { exact: true }).fill('gestures.svg');
@@ -2877,6 +2877,16 @@ test('drawing touch gestures undo, redo, pan and zoom; stylus-only mode persists
   await tools.getByRole('button', { name: 'eraser' }).click();
   await pen('mousePressed', 350, penTop + 100); await pen('mouseReleased', 350, penTop + 100);
   await expect.poll(count).toBe(2);
+  // Regression: ISSUE-001 — a physical stylus must draw even while the pan tool is selected.
+  // Found by /qa on 2026-12-11
+  // Report: .gstack/qa-reports/run-20261212T042013Z/qa-report-svg-gestures-2026-12-11.md
+  await tools.getByRole('button', { name: 'brush 1' }).click();
+  await tools.getByRole('button', { name: 'editor', exact: true }).click();
+  await page.getByRole('button', { name: 'pan', exact: true }).click();
+  const penScroll = await scrollTop();
+  await pen('mousePressed', 420, penTop + 160); await pen('mouseMoved', 470, penTop + 190); await pen('mouseReleased', 470, penTop + 190);
+  await expect.poll(count).toBe(3);
+  await expect.poll(scrollTop).toBe(penScroll);
 });
 
 test('local creation denial and failed metadata saves leave no child or browser fallback', async ({ page }) => {
