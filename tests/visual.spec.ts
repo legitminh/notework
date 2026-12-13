@@ -40,13 +40,13 @@ test('visual documents are page folders whose layers are separate assets, and re
   await button(page, 'brush 1').click();
   await expect(page.getByRole('slider', { name: /^color wheel/ })).toBeVisible();
   // Keyflow single-line textbox: open it, type, Enter commits.
+  await button(page, 'color schema').click(); await page.getByRole('button', { name: /^(\S+ )?hex$/ }).click();
   await button(page, 'hex color').click();
   await page.getByRole('textbox', { name: 'hex color', exact: true }).press('ControlOrMeta+a');
-  await page.keyboard.type('#e03131'); await page.keyboard.press('Enter');
+  await page.keyboard.type('e03131'); await page.keyboard.press('Enter');
   await button(page, 'Basic-1').click();
   await expect(button(page, 'Basic-1')).toHaveAttribute('aria-pressed', 'true');
-  // The chosen brush type keeps its colors with a stronger highlight, and is named, so the current one is clear while picking.
-  await expect(page.locator('.current-brush').first()).toHaveText('Basic-1');
+  // The chosen brush type keeps its colors with a stronger highlight, so the current one is clear while picking.
   const tint = (node: Element) => getComputedStyle(node.querySelector('.content')!).backgroundColor;
   const other = await page.locator('.drawing-menu button[aria-pressed="false"]').first().evaluate(tint);
   expect(await button(page, 'Basic-1').evaluate(tint)).not.toBe(other);
@@ -181,7 +181,7 @@ test('visual editor settings are Keyflow controls: number boxes, sliders, toggle
   const canvas = await openMain(page, 'keys');
   const state = () => canvas.evaluate((node) => (node as unknown as { visualEditor: { state: { color: string }; currentBrush: { sizePressure: boolean }; activeLayer: { entry: { name?: string } } } }).visualEditor);
   await button(page, 'brush 1').click();
-  await button(page, 'RGB').click();
+  await button(page, 'color schema').click(); await page.getByRole('button', { name: /^(\S+ )?rgb$/ }).click();
   await button(page, 'red value').click();
   await page.getByRole('textbox', { name: 'red value', exact: true }).press('ControlOrMeta+a');
   await page.keyboard.type('300'); await page.keyboard.press('Enter');
