@@ -29,7 +29,8 @@ async function readText(workspace: Workspace, node: StateNode) {
   if (!format) throw new Error(`${node.name} is not text.`);
   let text = '';
   for await (const chunk of decodedChunks(file, format)) text += chunk;
-  return { handle, format, text };
+  // `encodedChunks` restores the file's own line endings, so work with \n until then.
+  return { handle, format, text: text.replace(/\r\n?/g, '\n') };
 }
 
 async function append(workspace: Workspace, node: StateNode, entry: string, separator = '\n\n') {

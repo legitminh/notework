@@ -68,6 +68,8 @@ export class Workspace {
   readonly known = new Map<string, StateNode>();
   private handles = new Map<string, LocalHandle>();
   private drawings = new Set<string>();
+  /** Size and time of SVG files last recognized as drawings, where reading one costs its whole contents. */
+  private drawingStats = new Map<string, string>();
   private formats = new Map<string, TextFormat>();
   readonly moving = new Set<string>();
   revision = 0;
@@ -111,7 +113,8 @@ export class Workspace {
     return node;
   }
 
-  private async locate(id: string): Promise<LocatedResource> {
+  /** `folders` holds folders already resolved in one pass over many ids. */
+  private async locate(id: string, folders?: Map<string, LocalHandle>): Promise<LocatedResource> {
     const [sourceId, ...path] = JSON.parse(id) as string[];
     const source = this.data.sources.find((source) => source.id === sourceId);
     if (!source) throw new DOMException('resource is no longer in the graph.', 'NotFoundError');
@@ -119,6 +122,9 @@ export class Workspace {
     let handle = source.handle;
     this.handles.set(nodeId(sourceId), handle);
     for (const [i, name] of path.entries()) {
+      const at = nodeId(sourceId, path.slice(0, i + 1));
+      const resolved = folders?.get(at);
+      if (resolved) { handle = resolved; continue; }
       if (handle.kind !== 'directory') throw new DOMException('the resource parent no longer exists as a folder.', 'NotFoundError');
       if (i < path.length - 1) {
         try { handle = await handle.getDirectoryHandle(name); }
@@ -133,20 +139,26 @@ export class Workspace {
           handle = await handle.getFileHandle(name);
         }
       }
-      this.handles.set(nodeId(sourceId, path.slice(0, i + 1)), handle);
+      this.handles.set(at, handle);
+      if (handle.kind === 'directory') folders?.set(at, handle);
     }
     return { source, path, handle };
   }
 
   async node(id: string): Promise<StateNode> {
-    try {
-      const { source, path, handle } = await this.locate(id);
-      await this.validate(id, handle);
-      if (this.data.missing?.[id]) delete this.data.missing[id];
-      return this.remember(source.id, path, handle);
-    } catch (error) {
-      throw error;
-    }
+    const { source, path, handle } = await this.locate(id);
+    await this.validate(id, handle);
+    if (this.data.missing?.[id]) delete this.data.missing[id];
+    return this.remember(source.id, path, handle);
+  }
+
+  /** What an id names, without reading the resource, so missing ones can be described too. */
+  describe(id: string): Pick<StateNode, 'sourceId' | 'path' | 'name' | 'uri' | 'storage'> | undefined {
+    const [sourceId, ...path] = JSON.parse(id) as string[];
+    const source = this.data.sources.find((source) => source.id === sourceId);
+    if (!source) return this.missingNode(id);
+    return { sourceId, path, name: path.at(-1) ?? source.handle.name, storage: source.storage ?? 'local',
+      uri: source.uri! + (path.length ? '/' + path.map(encodeURIComponent).join('/') : '') };
   }
 
   private missingNode(id: string): StateNode | undefined {
@@ -170,10 +182,19 @@ export class Workspace {
     return node;
   }
 
+  private async isDrawing(id: string, handle: LocalFile) {
+    const stat = await handle.stat?.();
+    const version = stat && `${stat.size}:${stat.modified}`;
+    if (version && this.drawingStats.get(id) === version) return true;
+    const drawing = await isDrawingFile(await handle.getFile());
+    if (drawing && version) this.drawingStats.set(id, version); else this.drawingStats.delete(id);
+    return drawing;
+  }
+
   private async validate(id: string, handle: LocalHandle) {
     if (handle.name === '.git') { this.known.delete(id); this.handles.delete(id); throw new HiddenResource('git metadata is hidden.'); }
     if (handle.kind === 'file') {
-      if (imageFormat(handle.name) || isVisualDocumentName(handle.name) || (handle.name.toLowerCase().endsWith('.svg') && await isDrawingFile(await handle.getFile()))) {
+      if (imageFormat(handle.name) || isVisualDocumentName(handle.name) || (handle.name.toLowerCase().endsWith('.svg') && await this.isDrawing(id, handle))) {
         this.drawings.add(id);
         return;
       }
@@ -212,6 +233,7 @@ export class Workspace {
     for (const key of this.known.keys()) if (affected(key)) this.known.delete(key);
     for (const key of this.handles.keys()) if (affected(key)) this.handles.delete(key);
     for (const key of this.drawings) if (affected(key)) this.drawings.delete(key);
+    for (const key of this.drawingStats.keys()) if (affected(key)) this.drawingStats.delete(key);
     for (const key of this.formats.keys()) if (affected(key)) this.formats.delete(key);
     for (const key of Object.keys(this.data.formats ?? {})) if (affected(key)) delete this.data.formats![key];
     for (const key of Object.keys(this.data.missing ?? {})) if (affected(key)) delete this.data.missing![key];
@@ -246,14 +268,15 @@ export class Workspace {
   }
 
   async pruneMissing() {
+    const folders = new Map<string, LocalHandle>();
     const ids = new Set([...this.data.sources.map((source) => nodeId(source.id)), ...this.data.rootIds, ...Object.keys(this.data.links), ...Object.values(this.data.links).flat(), ...Object.keys(this.data.formats ?? {}), ...this.known.keys()]);
     for (const id of ids) {
       try {
-        const { path, handle } = await this.locate(id);
+        const { path, handle } = await this.locate(id, folders);
         // Resolving a descendant confirms it exists. A directly connected
         // handle needs a read, but checking existence never decodes its contents.
         if (!path.length) {
-          if (handle.kind === 'file') await handle.getFile();
+          if (handle.kind === 'file') await (handle.stat ? handle.stat() : handle.getFile());
           else {
             const iterator = handle.values();
             try { await iterator.next(); } finally { await iterator.return?.(); }
@@ -272,7 +295,7 @@ export class Workspace {
   }
 
   clearCaches() {
-    this.known.clear(); this.handles.clear(); this.drawings.clear(); this.formats.clear();
+    this.known.clear(); this.handles.clear(); this.drawings.clear(); this.drawingStats.clear(); this.formats.clear();
   }
 
   cachedHandle(id: string) { return this.handles.get(id); }
@@ -317,35 +340,14 @@ export class Workspace {
     this.revision++;
   }
 
-  renameNode(node: StateNode, handle: LocalHandle) {
-    const source = this.data.sources.find((item) => item.id === node.sourceId)!;
-    const path = node.path.length ? [...node.path.slice(0, -1), handle.name] : [];
-    if (!path.length) {
-      source.handle = handle;
-      source.uri = source.uri!.slice(0, source.uri!.lastIndexOf('/') + 1) + encodeURIComponent(handle.name);
-    }
-    const next = nodeId(node.sourceId, path);
-    const remap = (id: string) => id === node.id ? next : id;
-    this.data.rootIds = this.data.rootIds.map(remap);
-    for (const key of ['links', 'hidden'] as const) {
-      this.data[key] = Object.fromEntries(Object.entries(this.data[key]).map(([from, to]) => [remap(from), to.map(remap)]));
-    }
-    this.data.wiki = Object.fromEntries(Object.entries(this.data.wiki ?? {}).map(([from, targets]) =>
-      [remap(from), Object.fromEntries(Object.entries(targets).map(([token, to]) => [token, remap(to)]))]));
-    this.known.delete(node.id); this.handles.delete(node.id); this.formats.delete(node.id);
-    if (this.data.formats) delete this.data.formats[node.id];
-    this.revision++;
-    return this.remember(node.sourceId, path, handle);
-  }
-
-  label(node: StateNode) {
+  label(node: Pick<StateNode, 'sourceId' | 'path' | 'name'>) {
     const source = this.data.sources.find((source) => source.id === node.sourceId);
     return [source?.handle.name ?? (node.path.length ? undefined : node.name), ...node.path].filter(Boolean).join('/');
   }
 
   async children(id: string): Promise<StateNode[]> {
     const node = await this.node(id);
-    const handle = await this.handle(id);
+    const handle = this.handles.get(id) ?? await this.handle(id);
     if (handle.kind !== 'directory') return [];
     const children: StateNode[] = [];
     const live = new Set<string>();
@@ -375,15 +377,19 @@ export class Workspace {
       a.name.localeCompare(b.name, undefined, { numeric: true }));
   }
 
-  async reachable(id: string): Promise<{ nodes: StateNode[]; errors: string[] }> {
+  /** `direct` lists the folder's own children, hidden ones included; `directError` is why it could not. */
+  async reachable(id: string): Promise<{ nodes: StateNode[]; errors: string[]; direct: StateNode[]; directError?: unknown }> {
     const errors: string[] = [];
+    let direct: StateNode[] = [];
+    let directError: unknown;
     const nodes = new Map<string, StateNode>();
     if (id !== ROOT) {
       try {
-        for (const child of await this.children(id)) {
+        direct = await this.children(id);
+        for (const child of direct) {
           if (!this.data.hidden[id]?.includes(child.id)) nodes.set(child.id, child);
         }
-      } catch (error) { if (!(error instanceof HiddenResource) && !isMissing(error)) errors.push(error instanceof Error ? error.message : 'cannot read folder.'); }
+      } catch (error) { directError = error; if (!(error instanceof HiddenResource) && !isMissing(error)) errors.push(error instanceof Error ? error.message : 'cannot read folder.'); }
     }
     for (const target of id === ROOT ? this.data.rootIds : this.data.links[id] ?? []) {
       try { nodes.set(target, await this.node(target)); }
@@ -392,7 +398,7 @@ export class Workspace {
         else if (!(error instanceof HiddenResource)) errors.push(error instanceof Error ? error.message : 'cannot read linked state.');
       }
     }
-    return { nodes: [...nodes.values()], errors };
+    return { nodes: [...nodes.values()], errors, direct, directError };
   }
 
   async searchReachable(from: string, query: string, signal: AbortSignal,

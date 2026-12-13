@@ -11,6 +11,8 @@ export interface HandleBase {
 export interface LocalFile extends HandleBase {
   kind: 'file';
   getFile(): Promise<File>;
+  /** Size and modification time without the contents, where `getFile` would read the whole file. */
+  stat?(): Promise<{ size: number; modified: number }>;
 }
 export interface LocalDirectory extends HandleBase {
   kind: 'directory';

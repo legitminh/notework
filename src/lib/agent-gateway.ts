@@ -31,8 +31,8 @@ export interface AgentHost {
   ask(request: AgentApproval): Promise<boolean>;
   /** The resource open in an editor, which agents must not change underneath it. */
   editing(): string | undefined;
-  /** Save the graph and update the screen after a change; `remap` follows renamed or moved resources. */
-  changed(remap?: (id: string) => string): Promise<void>;
+  /** Save the graph and update the screen after a change; `remap` follows renamed or moved resources, `removed` was deleted. */
+  changed(remap?: (id: string) => string, removed?: StateNode): Promise<void>;
 }
 export interface AgentRequest { id?: number; profile: string; tool: string; arguments?: Record<string, unknown> }
 export interface AgentResponse { text: string; isError: boolean }
@@ -85,11 +85,20 @@ class Call {
   action(action: AgentAction) {
     if (this.profile.actions[action] === 'never') throw new Refusal(`this profile may not ${actionLabel(action)}. the person can allow it in Notework's agent settings.`);
   }
-  async approve(action: AgentAction, summary: string) {
+  /**
+   * Ask the person when the profile says so. They can take minutes, so `changing`, the resource about
+   * to change and the text the change is based on, is checked again before anything is written.
+   */
+  async approve(action: AgentAction, summary: string, changing?: { id: string; node?: StateNode; text?: string }) {
     if (this.profile.actions[action] !== 'ask' || this.asked) return;
     this.asked = true;
     if (!await this.host.ask({ profile: this.profile.name, action: actionLabel(action), summary })) {
       throw new Refusal('the person declined this action in Notework.', 'declined');
+    }
+    if (!changing) return;
+    this.notEditing(changing.id);
+    if (changing.node && changing.text !== undefined && (await this.text(changing.node)).text !== changing.text) {
+      throw new Refusal(`${changing.node.name} changed while the person was deciding. read it again and retry.`);
     }
   }
 
@@ -330,7 +339,7 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const { text, format } = await call.text(node);
     const result = writeDocumentMetadata(text, changes);
     if (result.text !== text) {
-      await call.approve('edit', `update metadata in ${call.workspace.label(node)}`);
+      await call.approve('edit', `update metadata in ${call.workspace.label(node)}`, { id: requested, node, text });
       await call.write(node, result.text);
     }
     return { resource: call.describe(node), metadata: result.metadata, changed: result.text !== text, format: { encoding: format.encoding, line_endings: format.eol } };
@@ -367,8 +376,8 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const node = await call.node(id);
     if (node.kind !== 'file') throw new Refusal(`${node.name} is a folder.`);
     call.notEditing(id);
-    await call.text(node);
-    await call.approve('edit', `replace all of ${call.workspace.label(node)} (${content.length} characters)`);
+    const { text } = await call.text(node);
+    await call.approve('edit', `replace all of ${call.workspace.label(node)} (${content.length} characters)`, { id, node, text });
     await call.write(node, content);
     return { written: call.describe(node), characters: content.length };
   } },
@@ -387,7 +396,7 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const count = text.split(oldText).length - 1;
     if (!count) throw new Refusal('old_text was not found. read the file again and copy the exact text.');
     if (count > 1 && !all) throw new Refusal(`old_text occurs ${count} times. include more surrounding text, or set replace_all.`);
-    await call.approve('edit', `edit ${call.workspace.label(node)} (${count} replacement${count === 1 ? '' : 's'})`);
+    await call.approve('edit', `edit ${call.workspace.label(node)} (${count} replacement${count === 1 ? '' : 's'})`, { id, node, text });
     await call.write(node, all ? text.split(oldText).join(newText) : text.replace(oldText, () => newText));
     return { edited: call.describe(node), replacements: all ? count : 1 };
   } },
@@ -400,7 +409,7 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const name = string(call.args, 'name')!;
     const node = await call.node(id);
     call.notEditing(id);
-    await call.approve('rename', `rename ${call.workspace.label(node)} to “${name}”`);
+    await call.approve('rename', `rename ${call.workspace.label(node)} to “${name}”`, { id });
     const result = await renameResource(call.workspace, node, name);
     return { renamed: call.describe(result.node), ...(result.warning ? { warning: result.warning } : {}), remap: result.remap };
   } },
@@ -415,7 +424,7 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const node = await call.node(id);
     const destination = await call.folder(destinationId);
     call.notEditing(id);
-    await call.approve('move', `move ${call.workspace.label(node)} into ${destination ? call.workspace.label(destination) : 'home'}`);
+    await call.approve('move', `move ${call.workspace.label(node)} into ${destination ? call.workspace.label(destination) : 'home'}`, { id });
     const result = await relocateResource(call.workspace, node, destination);
     return { moved: call.describe(result.node), ...(result.warning ? { warning: result.warning } : {}), remap: result.remap };
   } },
@@ -458,11 +467,11 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const node = await call.node(id);
     if (!canDeleteResource(call.workspace, node)) throw new Refusal(`${node.name} cannot be deleted from Notework. the person can reconnect it through its containing folder first.`);
     call.notEditing(id);
-    await call.approve('delete', `permanently delete ${call.workspace.label(node)}${node.kind === 'directory' ? ' and everything inside it' : ''}`);
+    await call.approve('delete', `permanently delete ${call.workspace.label(node)}${node.kind === 'directory' ? ' and everything inside it' : ''}`, { id });
     await deleteResource(call.workspace, node);
     call.workspace.forget(node.id);
     forgetAgentAccess(node.id);
-    return { deleted: { uri: node.uri, name: node.name, path: call.workspace.label(node) } };
+    return { deleted: { uri: node.uri, name: node.name, path: call.workspace.label(node) }, removed: node };
   } }
 };
 
@@ -484,9 +493,10 @@ export async function runAgentTool(host: AgentHost, request: AgentRequest): Prom
     const call = new Call(host, profile, request.tool, args);
     const result = await tool.run(call) as Record<string, unknown>;
     const remap = result.remap as ((id: string) => string) | undefined;
-    delete result.remap;
+    const removed = result.removed as StateNode | undefined;
+    delete result.remap; delete result.removed;
     if (tool.mutates) {
-      await host.changed(remap);
+      await host.changed(remap, removed);
       document.dispatchEvent(new CustomEvent('notework-agent-changed'));
     }
     return result;

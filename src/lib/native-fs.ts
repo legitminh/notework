@@ -83,9 +83,13 @@ abstract class NativeHandle {
 
 export class NativeFile extends NativeHandle implements LocalFile {
   readonly kind = 'file';
-  async getFile() {
+  async stat() {
     const stat = await call<NativeStat>('fs_stat', { path: this.path });
     if (stat.kind !== 'file') throw new DOMException('this path is a folder.', 'TypeMismatchError');
+    return stat;
+  }
+  async getFile() {
+    const stat = await this.stat();
     const bytes = await call<ArrayBuffer>('fs_read', { path: this.path });
     return new File([bytes], this.name, { lastModified: stat.modified });
   }

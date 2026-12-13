@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { serializeDrawing } from '../src/lib/drawing';
 
 // The agent gateway's MCP server runs in the native app's Rust shell and hands each
 // tool call to the page. This fixture stands in for the shell with an in-memory
@@ -24,8 +25,8 @@ test.beforeEach(async ({ page }) => {
     const need = (path: string) => { if (path !== documents && !path.startsWith(documents + '/')) fail('NotAllowedError', 'not granted'); };
     const children = (fs: Record<string, Item>, path: string) => Object.keys(fs).filter((item) => parent(item) === path && item !== path)
       .sort().map((item) => ({ name: name(item), path: item, kind: fs[item].kind, text: true }));
-    const state = window as unknown as { gatewayConfig?: unknown; agentReplies: Record<number, unknown>; agentReady: number };
-    state.agentReplies = {}; state.agentReady = 0;
+    const state = window as unknown as { gatewayConfig?: unknown; agentReplies: Record<number, unknown>; agentReady: number; nativeReads: number };
+    state.agentReplies = {}; state.agentReady = 0; state.nativeReads = 0;
     (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
       async invoke(command: string, args: Record<string, unknown> | Uint8Array, options?: { headers?: Record<string, string> }) {
         const fs = load();
@@ -44,7 +45,7 @@ test.beforeEach(async ({ page }) => {
           case 'fs_grant': return null;
           case 'fs_list': need(path); return children(fs, path);
           case 'fs_stat': need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return { kind: fs[path].kind, size: (fs[path].content ?? '').length, modified: 1 };
-          case 'fs_read': need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return new TextEncoder().encode(fs[path].content).buffer;
+          case 'fs_read': state.nativeReads++; need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return new TextEncoder().encode(fs[path].content).buffer;
           case 'fs_write': need(path); fs[path] = { kind: 'file', content: new TextDecoder().decode(args as Uint8Array) }; save(fs); return null;
           case 'fs_create': need(path); fs[path] = { kind: 'file', content: '' }; save(fs); return null;
           case 'fs_mkdir': need(path); fs[path] = { kind: 'directory' }; save(fs); return null;
@@ -210,6 +211,68 @@ test('resource access is inherited, can be set differently inside a folder, and 
   await expect(buttonStarting(resources, 'research notes/: read+write')).toBeVisible();
   const files = (await agent(page, profile, 'list', { uri: renamed.json.renamed.uri })).json.items;
   expect(files.map((item: { name: string }) => item.name)).toEqual(['b.md']);
+});
+
+test('an approved change is refused when the file changed while the person decided', async ({ page }) => {
+  await openAgents(page);
+  const profile = await createProfile(page, 'writer');
+  for (const action of ['read files and folders', 'create files and folders']) await choose(page, action, 'allow');
+  await choose(page, 'edit file contents', 'ask');
+  await button(page, 'create and link at home: off').click();
+  const uri = (await agent(page, profile, 'create', { name: 'plan.md', content: 'one two' })).json.created.uri as string;
+  const approval = page.getByRole('dialog', { name: 'allow writer to edit file contents?' });
+  let text = 'one two';
+  for (const [tool, args] of [['edit', { old_text: 'two', new_text: '2' }], ['metadata', { add_tags: ['x'] }], ['write', { content: 'replaced' }]] as const) {
+    const pending = agent(page, profile, tool, { uri, ...args });
+    await expect(approval).toBeVisible();
+    // Another program saves the file while the approval waits.
+    text += ' and more';
+    await page.evaluate((text) => {
+      const fs = JSON.parse(localStorage.getItem('native-fs')!);
+      fs[Object.keys(fs).find((path) => path.endsWith('/plan.md'))!].content = text;
+      localStorage.setItem('native-fs', JSON.stringify(fs));
+    }, text);
+    await approval.getByRole('button', { name: 'allow' }).click();
+    const reply = await pending;
+    expect.soft(reply.isError, tool).toBe(true);
+    expect.soft(reply.text, tool).toContain('changed');
+    expect.soft((await agent(page, profile, 'read', { uri })).json.text, tool).toBe(text);
+  }
+});
+
+test('deleting what is on screen returns to its folder without leaving a missing item', async ({ page }) => {
+  await openAgents(page);
+  const profile = await createProfile(page, 'cleaner');
+  for (const action of ['create files and folders', 'delete']) await choose(page, action, 'allow');
+  await button(page, 'create and link at home: off').click();
+  const uri = (await agent(page, profile, 'create', { name: 'old.md', content: 'old' })).json.created.uri as string;
+  await page.reload();
+  await button(page, 'child: old.md').click();
+  await expect(page.getByRole('heading', { name: 'old.md', exact: true })).toBeVisible();
+  expect((await agent(page, profile, 'delete', { uri })).json).toEqual({ deleted: { uri, name: 'old.md', path: 'old.md' } });
+  await expect(page.getByRole('heading', { name: 'old.md', exact: true })).toHaveCount(0);
+  await expect(button(page, 'app settings')).toBeVisible();
+  await page.goBack();
+  await page.waitForTimeout(500);
+  await expect(button(page, 'app settings')).toBeVisible();
+  await expect(button(page, 'child: old.md')).toHaveCount(0);
+});
+
+test('an idle window does not keep rereading unchanged native files', async ({ page }) => {
+  await openAgents(page);
+  const profile = await createProfile(page, 'writer');
+  await choose(page, 'create files and folders', 'allow');
+  await button(page, 'create and link at home: off').click();
+  for (const name of ['a.md', 'b.md']) await agent(page, profile, 'create', { name, content: 'unchanged' });
+  // Drawings are recognized by their contents, so they are remembered separately.
+  await agent(page, profile, 'create', { name: 'c.svg', content: serializeDrawing([]) });
+  await page.reload();
+  await expect(button(page, 'child: c.svg')).toBeVisible();
+  const reads = () => page.evaluate(() => (window as unknown as { nativeReads: number }).nativeReads);
+  await page.waitForTimeout(1000);
+  const before = await reads();
+  await page.waitForTimeout(6000);
+  expect(await reads()).toBe(before);
 });
 
 test('the PWA explains that the gateway runs in the desktop app', async ({ page }) => {

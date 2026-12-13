@@ -11,6 +11,10 @@ export class HiddenResource extends Error {}
 
 /** Validate actual bytes, not a filename extension. Never persist file contents. */
 export async function inspectText(handle: LocalFile, cached?: TextFormat): Promise<TextFormat | null> {
+  if (cached && handle.stat) {
+    const stat = await handle.stat();
+    if (cached.size === stat.size && cached.modified === stat.modified) return cached;
+  }
   return inspectTextFile(await handle.getFile(), cached);
 }
 

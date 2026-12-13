@@ -3,7 +3,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { Keyflow, Document, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
-  import { NavigationHistory } from '../lib/navigation-history';
+  import { MovedResources, NavigationHistory } from '../lib/navigation-history';
   import FilePreview from '../lib/components/FilePreview.svelte';
   import type { PreviewLocation } from '../lib/preview-location';
   import AppKeyboard from '../lib/components/AppKeyboard.svelte';
@@ -49,7 +49,7 @@
   import { setGitHubRecovery } from '../lib/github/recovery';
   import { clearRepository } from '../lib/github/storage';
   import { finishRedirectLogin } from '../lib/github/app';
-  import { loadWorkspace, saveWorkspace } from '../lib/persistence';
+  import { loadWorkspace, saveWorkspace, saveWorkspaceChanges } from '../lib/persistence';
   import { addIntroduction, introductionAdded, INTRODUCTION } from '../lib/introduction';
   import { supportsBrowserDocuments, storageInfo, storageError } from '../lib/browser-documents';
   import { canDeleteResource, deleteResource } from '../lib/delete-resource';
@@ -67,6 +67,20 @@
   let current = $state.raw<StateNode | null>(null);
   const navigationHistory = new NavigationHistory(ROOT);
   const editorHistory = new NavigationHistory();
+  const movedResources = new MovedResources();
+  /** Keep back and forward on resources that were renamed or moved. */
+  function followMove(remap: (id: string) => string) {
+    navigationHistory.remap(remap); editorHistory.remap(remap); movedResources.moved(remap);
+  }
+  /** Take deleted or disconnected resources out of back and forward. */
+  function forgetVisits(matches: (id: string) => boolean, destination = ROOT) {
+    navigationHistory.forget(matches); editorHistory.forget(matches); movedResources.deleted(matches, destination);
+  }
+  const isWithin = (id: string, ancestor: string) => {
+    if (id === ROOT) return false;
+    const parts = JSON.parse(id) as string[];
+    return (JSON.parse(ancestor) as string[]).every((part, index) => parts[index] === part);
+  };
   let traversingHistory = false;
   let historyQueue = Promise.resolve();
   let pendingNavigation: Promise<void> | undefined;
@@ -408,8 +422,14 @@
       if (returned.account || githubInstalled || ('error' in returned && returned.error)) await showGitHubSettings();
       await sync.restore();
     })();
-    const poll = () => { if (!document.hidden && !loading && !picking && !busy) void refresh(); };
-    const interval = setInterval(() => { poll(); if (!loading) sync.retry(); }, 30_000);
+    // A slow refresh must finish before the next poll: each refresh cancels the one before it.
+    let polling = false;
+    const poll = () => {
+      if (document.hidden || loading || picking || busy || polling) return;
+      polling = true;
+      void refresh().finally(() => { polling = false; });
+    };
+    const interval = setInterval(() => { if (!loading) sync.retry(); }, 30_000);
     const pruneInterval = setInterval(poll, 5000);
     const online = () => { sync.retry(); };
     window.addEventListener('online', online);
@@ -421,7 +441,7 @@
       // while typing, where the library intentionally leaves keys untouched.
       if (!(event.target instanceof HTMLElement) || !event.target.closest('input, textarea, select, [contenteditable]')) return;
       event.preventDefault(); event.stopImmediatePropagation();
-      void (relocateTarget ? cancelRelocate() : cancelLink());
+      void (relocateTarget ? cancelRelocate() : assistantPick ? cancelAssistantPick() : cancelLink());
     };
     const modifierDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.altKey) return;
@@ -500,18 +520,15 @@
     }
     const id = currentId;
     const reachable = await workspace.reachable(id);
-    let direct: StateNode[] = [];
-    if (current?.kind === 'directory') {
-      try { direct = await workspace.children(id); }
-      catch (error) { if (version === refreshVersion) message = error instanceof GitHubApiError ? error : explainError(error); }
-    }
     if (version !== refreshVersion || id !== currentId) return;
+    const { direct, directError } = reachable;
+    if (directError && current?.kind === 'directory') message = directError instanceof GitHubApiError ? directError : explainError(directError);
     edges = reachable.nodes;
     children = direct;
     rootIds = [...workspace.data.rootIds];
     void findMainFiles(current ? direct : reachable.nodes.filter((node) => rootIds.includes(node.id)), version);
     // Persist pruning so missing nodes/edges do not reappear after reload.
-    try { await saveWorkspace(workspace.data); } catch { /* Explicit saves report storage failures. */ }
+    try { await saveWorkspaceChanges(workspace.data); } catch { /* Explicit saves report storage failures. */ }
     if (reachable.errors.length && !(message instanceof GitHubApiError)) message = `${reachable.errors.length} connection(s) could not be read. Reconnect the source in app settings, or remove its shortcut. ${reachable.errors[0]}`;
   }
 
@@ -553,6 +570,19 @@
     finally { if (pendingNavigation === operation) { pendingNavigation = undefined; navigationTarget = undefined; } }
   }
 
+  /** Where a missing resource went when Notework renamed, moved or deleted it; otherwise the same id. */
+  async function followMissing(id: string) {
+    const seen = new Set<string>();
+    let target = id;
+    while (target !== ROOT && !seen.has(target)) {
+      seen.add(target);
+      try { await workspace.node(target); return target; }
+      catch (error) { if (!isMissing(error)) return target; }
+      target = movedResources.follow(target);
+    }
+    return target;
+  }
+
   async function performNavigate(id: string, updateHistory: boolean, recordVisit: boolean, openLocation?: PreviewLocation) {
     previewLocation = undefined;
     const version = ++navigationVersion;
@@ -592,7 +622,17 @@
       displayElement?.focus({ preventScroll: true });
     } catch (error) {
       if (version !== navigationVersion) return;
-      if (isMissing(error)) { current = workspace.markMissing(id); message = 'this resource is missing. configure it to reconnect or delete it.'; await refresh(); }
+      if (isMissing(error)) {
+        const live = await followMissing(id);
+        if (version !== navigationVersion) return;
+        if (live !== id) {
+          // Correct the browser's entry in place, unless this visit is about to add its own.
+          navigationTarget = live;
+          if (!updateHistory) await goto(location.pathname, { state: { notework: live }, shallow: true, replace: true, reset: false });
+          return performNavigate(live, updateHistory, recordVisit, openLocation);
+        }
+        current = workspace.markMissing(id); message = 'this resource is missing. configure it to reconnect or delete it.'; await refresh();
+      }
       else message = error instanceof GitHubApiError ? error : explainError(error);
     }
   }
@@ -678,6 +718,7 @@
     refreshVersion++;
     try {
       const result = await renameResource(workspace, renameTarget, renameName);
+      followMove(result.remap);
       if (relocateTargets.length) relocateTargets = await Promise.all(relocateTargets.map((node) => workspace.node(result.remap(node.id))));
       if (selection) selection = await liveSelection(selection, result.remap);
       if (linkOrigin) linkOrigin = await workspace.node(result.remap(linkOrigin.id));
@@ -721,6 +762,7 @@
     if (targets.length === 1 && !selecting) {
       try {
         const result = await relocateResource(workspace, targets[0], destination);
+        followMove(result.remap);
         relocateDialog.close();
         relocateTargets = []; relocateDestination = null;
         permissions[result.node.sourceId] = 'granted';
@@ -741,6 +783,7 @@
       for (const node of targets) {
         try {
           const result = await relocateResource(workspace, node, destination);
+          followMove(result.remap);
           permissions[result.node.sourceId] = 'granted';
           if (result.warning) warnings.push(result.warning);
           moved++;
@@ -819,6 +862,7 @@
           await deleteResource(workspace, node);
           workspace.forget(node.id);
           forgetAgentAccess(node.id);
+          forgetVisits((id) => isWithin(id, node.id), parentId(node));
           deleted++;
         } catch (error) { failure = error; break; }
       }
@@ -1206,6 +1250,7 @@
     if (sessionOpen === session) sessionOpen = undefined;
     if (inside) await navigate(ROOT);
     workspace.forget(nodeId(session.sourceId));
+    forgetVisits((id) => isWithin(id, nodeId(session.sourceId)));
     await releaseNativeOpen(session.path).catch(() => {});
     await refresh();
   }
@@ -1240,7 +1285,13 @@
     workspace: () => workspace,
     ask: askAgentApproval,
     editing: () => editing && current ? current.id : undefined,
-    async changed(remap) {
+    async changed(remap, removed) {
+      if (remap) followMove(remap);
+      if (removed) {
+        forgetVisits((id) => isWithin(id, removed.id), parentId(removed));
+        // Leave a resource on screen that an agent deleted, as deleting it here would.
+        if (isWithin(currentId, removed.id)) await navigate(parentId(removed));
+      }
       // Follow the resource on screen when an agent renames or moves it.
       const next = remap && current ? remap(current.id) : undefined;
       if (current && next && next !== current.id) {
@@ -1290,6 +1341,7 @@
       if (!node.missing) await deleteResource(workspace, node);
       workspace.forget(node.id);
       forgetAgentAccess(node.id);
+      forgetVisits((id) => isWithin(id, node.id), parentId(node));
       if (relocateTargets.length) relocateTargets = await liveSelection(relocateTargets);
       if (selection) selection = await liveSelection(selection);
       if (linkOrigin) {
@@ -1324,13 +1376,7 @@
     const repositories = removed.flatMap((source) => source.handle instanceof GitHubDirectory ? [source.handle.repository] : []);
     const disconnecting = repositories.map((repository) => repository.disconnect());
     if (from === ROOT) {
-      const prefix = JSON.parse(to) as string[];
-      const forgotten = (id: string) => {
-        if (id === ROOT) return false;
-        const parts = JSON.parse(id) as string[];
-        return prefix.every((part, index) => parts[index] === part) || removed.some((source) => source.id === parts[0]);
-      };
-      navigationHistory.forget(forgotten); editorHistory.forget(forgotten);
+      forgetVisits((id) => isWithin(id, to) || removed.some((source) => isWithin(id, nodeId(source.id))));
     }
     await sync.forget(removed.map((source) => source.id));
     await Promise.all(disconnecting);
@@ -1413,6 +1459,7 @@
       workspace.github(id)?.assertNoQueuedSync('');
       await clearRepository(id);
       workspace.forget(nodeId(id));
+      forgetVisits((visited) => isWithin(visited, nodeId(id)));
       await saveWorkspace(workspace.data);
       await refresh();
     } catch (error) { recordGitHubError(error); }

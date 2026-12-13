@@ -1,4 +1,4 @@
-import type { LocalFile, LocalHandle } from './filesystem';
+import { isMissing, type LocalFile, type LocalHandle } from './filesystem';
 import { assertAvailable, containingFolder, requireWrite, validFilename, wikiPattern } from './wiki';
 import { decodedChunks, encodedChunks, inspectText, type TextFormat } from './text-resource';
 import { saveWorkspace, snapshotWorkspace } from './persistence';
@@ -191,21 +191,33 @@ async function transferResourceInternal(workspace: Workspace, source: StateNode,
       next.data[table] = mapped;
     }
     next.data.formats = Object.fromEntries(Object.entries(next.data.formats ?? {}).map(([id, format]) => [remap(id), format]));
+    next.data.missing = Object.fromEntries(Object.entries(next.data.missing ?? {}).map(([id, item]) => {
+      const to = remap(id), place = to === id ? undefined : next.describe(to);
+      return [to, place ? { ...item, name: place.name, storage: place.storage, uri: place.uri } : item];
+    }));
     next.data.wiki = {};
     const writes = new Map<string, { handle: LocalFile; before: string; after: string; format: TextFormat; outside: boolean }>();
     for (const [from, references] of Object.entries(previous.wiki ?? {})) {
       const replacements = new Map<string, string>();
       const targets: Record<string, string> = Object.create(null);
       for (const [token, target] of Object.entries(references)) {
-        const oldTarget = await workspace.node(target);
-        const newTarget = await next.node(remap(target));
-        const updated = token === oldTarget.uri ? newTarget.uri : token === oldTarget.name ? newTarget.name : next.label(newTarget);
+        // Names come from ids, not files: a link to a missing resource must not stop the operation.
+        const oldTarget = workspace.describe(target);
+        const newTarget = next.describe(remap(target));
+        const updated = !oldTarget || !newTarget ? token : token === oldTarget.uri ? newTarget.uri : token === oldTarget.name ? newTarget.name : next.label(newTarget);
         targets[updated] = remap(target);
         if (token !== updated) replacements.set(token, updated);
       }
-      next.data.wiki[remap(from)] = { ...next.data.wiki[remap(from)], ...targets };
-      if (!replacements.size) continue;
-      const handle = await workspace.handle(from);
+      let handle: LocalHandle | undefined;
+      if (replacements.size) {
+        try { handle = await workspace.handle(from); }
+        catch (error) { if (!isMissing(error)) throw error; }
+      }
+      // A missing linking file cannot be rewritten; keep its links under the names it still contains.
+      const kept = handle || !replacements.size ? targets
+        : Object.fromEntries(Object.entries(references).map(([token, target]) => [token, remap(target)]));
+      next.data.wiki[remap(from)] = { ...next.data.wiki[remap(from)], ...kept };
+      if (!handle) continue;
       if (handle.kind !== 'file') continue;
       const format = await inspectText(handle);
       if (!format) throw new Error('a linking file cannot be updated as text.');

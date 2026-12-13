@@ -3673,3 +3673,73 @@ test('create link picks any resource in nav mode and follows it through rename a
   await button(page, 'Hub/').click(); await button(page, 'renamed.txt').click();
   await expect(page.locator('.path')).toContainText('Archive/renamed.txt');
 });
+
+/** Delete a home resource behind Notework's back, as another program would. */
+async function deleteOutside(page: Page, name: string) {
+  await page.evaluate(async (name) => {
+    const app = await (await navigator.storage.getDirectory()).getDirectoryHandle('notework');
+    for await (const bucket of (await app.getDirectoryHandle('documents')).values()) {
+      if (bucket.kind === 'directory') await bucket.removeEntry(name, { recursive: true }).catch(() => {});
+    }
+  }, name);
+}
+
+test('a link to a missing file does not stop other files from being renamed', async ({ page }) => {
+  await createNote(page, 'index.txt');
+  await page.getByRole('textbox', { name: 'edit index.txt' }).fill('[[gone.txt]] [[kept.txt]]');
+  await toolbar(page, 'exit').click();
+  await expect(button(page, 'gone.txt')).toBeVisible();
+  await deleteOutside(page, 'gone.txt');
+  await button(page, 'kept.txt').click();
+  await button(page, 'configure file').click(); await button(page, 'rename').click();
+  const dialog = page.getByRole('dialog', { name: 'rename file' });
+  await dialog.getByRole('textbox').fill('moved.txt');
+  await dialog.getByRole('button', { name: 'rename and update links' }).click();
+  await expect(page.getByRole('heading', { name: 'moved.txt', exact: true })).toBeVisible();
+  await button(page, 'home').click(); await button(page, 'index.txt').click(); await openEditor(page);
+  // The broken link is kept as written; the live one follows the rename.
+  await expect(page.getByRole('textbox', { name: 'edit index.txt' })).toHaveText('[[gone.txt]] [[moved.txt]]');
+});
+
+test('back and forward follow renamed resources and skip deleted ones', async ({ page }) => {
+  const missing = () => page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve) => { const request = indexedDB.open('notework', 1); request.onsuccess = () => resolve(request.result); });
+    const data = await new Promise<WorkspaceData>((resolve) => { const request = db.transaction('workspace').objectStore('workspace').get('current'); request.onsuccess = () => resolve(request.result); });
+    db.close();
+    return Object.values(data.missing ?? {}).map((item) => item.name);
+  });
+  await connectDocuments(page); await button(page, 'Documents/').click(); await button(page, 'Adobe/').click(); await button(page, 'notes.txt').click();
+  await expect(page.getByRole('heading', { name: 'notes.txt', exact: true })).toBeVisible();
+  await button(page, '..').click(); await expect(page.getByRole('heading', { name: 'Adobe/', exact: true })).toBeVisible();
+  await button(page, 'configure folder').click(); await button(page, 'rename').click();
+  const dialog = page.getByRole('dialog', { name: 'rename folder' });
+  await dialog.getByRole('textbox').fill('Renamed');
+  await dialog.getByRole('button', { name: 'rename and update links' }).click();
+  await expect(page.getByRole('heading', { name: 'Renamed/', exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'notes.txt', exact: true })).toBeVisible();
+  await expect(page.locator('.path')).toContainText('Documents/Renamed/notes.txt');
+  await button(page, 'configure file').click(); await button(page, 'delete this file').click();
+  await page.getByRole('dialog', { name: 'delete notes.txt?' }).getByRole('button', { name: 'delete file' }).click();
+  await expect(page.getByRole('heading', { name: 'Renamed/', exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Renamed/', exact: true })).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.getByRole('heading', { name: 'Renamed/', exact: true })).toBeVisible();
+  await expect(button(page, 'notes.txt')).toHaveCount(0);
+  expect(await missing()).toEqual([]);
+});
+
+test('an idle window does not undo what another window saved', async ({ page, context }) => {
+  await createNote(page, 'first.txt');
+  await toolbar(page, 'exit').click(); await button(page, 'home').click();
+  const other = await context.newPage();
+  await other.goto('/');
+  await expect(button(other, 'first.txt')).toBeVisible();
+  await createNote(other, 'second.txt');
+  await expect.poll(async () => (await storedGraph(other)).sources.map((source) => source.name)).toEqual(['first.txt', 'second.txt']);
+  await other.close();
+  // Longer than the first window's refresh interval.
+  await page.waitForTimeout(6500);
+  expect((await storedGraph(page)).sources.map((source) => source.name)).toEqual(['first.txt', 'second.txt']);
+});

@@ -141,7 +141,7 @@
           for (const name of new Set(view.state.field(pages.field).pages.map((page) => page.name))) {
             view.dispatch({ effects: pages.setLoading.of({ name, loading: true }) });
             try {
-              const resource = await loadDrawingReference(workspace, node, handle, name);
+              const resource = await loadDrawingReference(workspace, node, handle, name, await catalog());
               if (!active) return;
               if (resource) view.dispatch({ effects: pages.setPreview.of({ name, strokes: resource.strokes,
                 image: resource.image && resource.preview ? { src: resource.preview, height: resource.image.height / resource.image.width * 1024 } : undefined }) });

@@ -26,6 +26,7 @@ function storedWorkspace(data: WorkspaceData): StoredWorkspace {
     const kept = (id: string) => !temporary.has((JSON.parse(id) as string[])[0]);
     const keep = <T>(table: Record<string, T> | undefined) => table && Object.fromEntries(Object.entries(table).filter(([id]) => kept(id)));
     data = { ...data, sources: data.sources.filter((source) => !source.temporary), formats: keep(data.formats), wiki: keep(data.wiki),
+      missing: keep(data.missing), hidden: keep(data.hidden)!,
       links: Object.fromEntries(Object.entries(data.links).filter(([id]) => kept(id)).map(([id, targets]) => [id, targets.filter(kept)])) };
   }
   return { ...data, sources: data.sources.map(({ handle, ...source }) =>
@@ -165,12 +166,25 @@ export async function loadWorkspace(): Promise<WorkspaceData> {
   return workspace.data;
 }
 
+/** What this window last saved, to tell whether its graph has changed since. */
+let lastSaved: string | undefined;
+const fingerprint = (stored: StoredWorkspace) => JSON.stringify(stored);
+
+/**
+ * Save only when this window changed the graph. Background refreshes use this: an idle window
+ * must not write its older graph over what another window has saved.
+ */
+export async function saveWorkspaceChanges(data: WorkspaceData): Promise<void> {
+  if (fingerprint(storedWorkspace(data)) !== lastSaved) await saveWorkspace(data);
+}
+
 export async function saveWorkspace(data: WorkspaceData): Promise<void> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction('workspace', 'readwrite');
-    transaction.objectStore('workspace').put(storedWorkspace(data), 'current');
-    transaction.oncomplete = () => resolve();
+    const stored = storedWorkspace(data), saved = fingerprint(stored);
+    transaction.objectStore('workspace').put(stored, 'current');
+    transaction.oncomplete = () => { lastSaved = saved; resolve(); };
     transaction.onerror = () => reject(transaction.error);
     transaction.onabort = () => reject(transaction.error ?? new Error('local save was interrupted.'));
   });
