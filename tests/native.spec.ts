@@ -35,7 +35,11 @@ test.beforeEach(async ({ page }) => {
       '/dropped/song.bin': { kind: 'file', content: '\u0000binary' },
       '/dropped/trip': { kind: 'directory' },
       '/dropped/trip/day [1].txt': { kind: 'file', content: 'beach' },
-      '/dropped/trip/.DS_Store': { kind: 'file', content: 'hidden' }
+      '/dropped/trip/.DS_Store': { kind: 'file', content: 'hidden' },
+      // Distinct names that become the same valid Notework name.
+      '/dropped/clash': { kind: 'directory' },
+      '/dropped/clash/a(1).txt': { kind: 'file', content: 'round' },
+      '/dropped/clash/a[1].txt': { kind: 'file', content: 'square' }
     };
     const load = (): Record<string, Item> => JSON.parse(localStorage.getItem('native-fs') ?? 'null') ?? seed;
     const save = (fs: Record<string, Item>) => localStorage.setItem('native-fs', JSON.stringify(fs));
@@ -292,7 +296,7 @@ async function dropFiles(page: Page, at: Locator | null, names: string[]) {
   const send = (detail: unknown) => page.evaluate((detail) => document.dispatchEvent(new CustomEvent('notework-native-drop', { detail })), detail);
   await send({ type: 'over', ...point });
   await expect(page.locator('.drop-hint')).toBeVisible();
-  const kinds: Record<string, [string, boolean]> = { 'idea.md': ['file', true], 'song.bin': ['file', false], trip: ['directory', false] };
+  const kinds: Record<string, [string, boolean]> = { 'idea.md': ['file', true], 'song.bin': ['file', false], trip: ['directory', false], clash: ['directory', false] };
   const items = names.map((name) => ({ name, path: `/dropped/${name}`, kind: kinds[name][0], text: kinds[name][1] }));
   await send({ type: 'drop', ...point, items });
   await expect(page.locator('.drop-hint')).toHaveCount(0);
@@ -353,6 +357,15 @@ test('files dropped at home are copied into native storage', async ({ page }) =>
   // Copies at home stay after a reload.
   await page.reload();
   await expect(button(page, 'idea 2.md')).toBeVisible();
+});
+
+test('files inside a dropped folder never overwrite each other when their names are cleaned', async ({ page }) => {
+  await page.goto('/');
+  await expect(button(page, 'app settings')).toBeEnabled();
+  await dropFiles(page, null, ['clash']);
+  await expect(page.getByText('copied “clash” into home.')).toBeVisible();
+  const copies = Object.entries(await nativeFs(page)).filter(([path, item]) => path.startsWith('/app data/') && path.includes('/clash/') && item.kind === 'file');
+  expect(copies.map(([path, item]) => [path.split('/').at(-1), item.content])).toEqual([['a(1).txt', 'round'], ['a(1) 2.txt', 'square']]);
 });
 
 /** What the app does for `notework [path]`: queue the path and tell the page. */

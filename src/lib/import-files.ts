@@ -47,9 +47,13 @@ async function copyItem(directory: FileSystemDirectoryHandle, item: NativeEntry,
   if (item.kind === 'directory') {
     const folder = await directory.getDirectoryHandle(name, { create: true });
     let skipped = 0;
+    // Distinct names can become the same one once cleaned; keep every file.
+    const taken = new Set<string>();
     for (const child of await listDropped(item.path)) {
       if (!importable(child)) { skipped += child.kind === 'file' ? 1 : 0; continue; }
-      skipped += await copyItem(folder, child, cleanName(child.name), storage);
+      const childName = freeName(cleanName(child.name), child.kind, taken);
+      taken.add(fold(childName));
+      skipped += await copyItem(folder, child, childName, storage);
     }
     return skipped;
   }
