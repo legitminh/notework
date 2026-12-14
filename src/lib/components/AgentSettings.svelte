@@ -14,6 +14,7 @@
   import { AGENT_ACTIONS, ACTION_RULES, accessLabel, accessOf, createProfile, mixedBelow, newToken, readAgentLog,
     readAgentSettings, saveAgentSettings, configureGateway, DEFAULT_AGENT_PORT,
     type Access, type ActionRule, type AgentLogEntry, type AgentProfile, type AgentSettings, type GatewayStatus } from '../agent-settings';
+  import { agentInstructions } from '../agent-gateway';
 
   let { workspace, graphRevision }: { workspace: Workspace; graphRevision: number } = $props();
 
@@ -43,6 +44,18 @@
     window.addEventListener('storage', storage);
     return () => { document.removeEventListener('notework-agent-log', update); document.removeEventListener('notework-agent-changed', changed); window.removeEventListener('storage', storage); };
   });
+
+  /** What this profile's agent is told when it connects, as the gateway builds it. */
+  let instructions = $state('');
+  let instructionsRun = 0;
+  async function refreshInstructions() {
+    if (!profile) return;
+    const run = ++instructionsRun;
+    const text = await agentInstructions(workspace, $state.snapshot(profile) as AgentProfile).catch((cause) => String(cause));
+    if (run === instructionsRun) instructions = text;
+  }
+  $effect(() => { void graphRevision; void JSON.stringify(profile); void refreshInstructions(); });
+  const instructionsNode = $derived(profile?.instructions ? workspace.known.get(profile.instructions) : undefined);
 
   async function save() {
     error = '';
@@ -217,7 +230,7 @@
       <Action label="copy command" onSelect={() => { void copy(command(fresh!.token), 'command'); }} />
       <details class="muted"><summary>other MCP clients</summary><pre class="agent-command">{json(fresh.token)}</pre></details>
       <Action label="copy JSON config" onSelect={() => { void copy(json(fresh!.token), 'JSON config'); }} />
-      {#if copied}<p class="muted" role="status">{copied}</p>{/if}
+      {#if copied && !copied.includes('instructions')}<p class="muted" role="status">{copied}</p>{/if}
     {:else}
       <p class="muted">the token was shown when it was made. regenerate it to connect again; the old token stops working.</p>
     {/if}
@@ -247,13 +260,29 @@
         <div class="file-navigation-row agent-resource" class:selected={level.level !== 'off'} class:own={level.from === node.id}
           class:mixed={mixedBelow(profile, node.id)} data-resource={node.id} data-access={level.level}>
           <Action label={`${relation(node)}${rowName(node)}: ${accessLabel(level.level)}`} onSelect={() => { void cycle(node.id); }} />
-          {#if node.kind === 'directory'}<Action label={`open ${rowName(node)}`} onSelect={() => { void enter(node.id); }} />{/if}
+          {#if node.kind === 'directory'}<Action label={`open ${rowName(node)}`} onSelect={() => { void enter(node.id); }} />
+          {:else if node.id !== profile.instructions}<Action label={`use ${rowName(node)} as instructions`} onSelect={() => { profile.instructions = node.id; void save(); }} />{/if}
         </div>
         <p class="muted agent-resource-detail">{describe(profile, node.id)}</p>
       {/each}
       {#if !items.length && !loadError}<p class="muted">{folder === ROOT ? 'home has no items.' : 'this folder is empty.'}</p>{/if}
       {#if loadError}<p class="muted" role="status">{loadError}</p>{/if}
     </nav>
+
+    <h2>agent instructions</h2>
+    <p class="muted">agents receive these when they connect: how to work with Notework, what this profile may do, and the document syntax, kept up to date. add your own notes with a text document; its text is sent to this agent even when the document is not shared with it.</p>
+    {#if profile.instructions}
+      <p class="muted" data-instructions-document>instructions document: {instructionsNode ? workspace.label(instructionsNode) : 'unavailable'}</p>
+      <Action label="stop using instructions document" onSelect={() => { delete profile.instructions; void save(); }} />
+    {:else}
+      <p class="muted">no instructions document. choose use … as instructions on a file above.</p>
+    {/if}
+    <details class="muted" ontoggle={(event) => { if (event.currentTarget.open) void refreshInstructions(); }}>
+      <summary>show agent instructions</summary>
+      <pre class="agent-command agent-instructions" aria-label="agent instructions">{instructions}</pre>
+    </details>
+    <Action label="copy agent instructions" onSelect={() => { void refreshInstructions().then(() => copy(instructions, 'instructions')); }} />
+    {#if copied.includes('instructions')}<p class="muted" role="status">{copied}</p>{/if}
 
     <h2>recent activity</h2>
     {#if !entries.length}<p class="muted">no calls yet.</p>{/if}

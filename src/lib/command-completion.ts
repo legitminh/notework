@@ -52,23 +52,32 @@ interface EditorCommand {
   detail: string;
   targets?: typeof drawingTargets;
   placement?: 'next-line' | 'brackets';
+  /** How it is written, when the argument needs showing. */
+  example?: string;
 }
 
-const commands: readonly EditorCommand[] = [
+const directives: readonly EditorCommand[] = [
   { name: 'page', detail: 'Embed a read-only file', targets: (workspace, source, query, files) => drawingTargets(workspace, source, query, files, false) },
-  ...['svg', 'png', 'jpeg', 'heic', 'ora'].map((format) => ({ name: `${format}page`, detail: `insert a ${format.toUpperCase()} page`, targets: targetsFor(format) })),
+  ...['svg', 'png', 'jpeg', 'heic', 'ora'].map((format) => ({ name: `${format}page`, detail: `insert ${format === 'svg' || format === 'ora' ? 'an' : 'a'} ${format.toUpperCase()} page`, targets: targetsFor(format) })),
   { name: 'visualpage', detail: 'insert a layered visual document', targets: targetsFor('visual') },
   { name: 'prettify', detail: 'format and color parent lines', placement: 'next-line' },
   { name: 'pretty', detail: 'format the following lines', placement: 'next-line' },
   { name: 'unpretty', detail: 'return to regular text', placement: 'next-line' },
   { name: 'pretty1', detail: 'Format a block, then return to regular text', placement: 'brackets' },
   { name: 'unpretty1', detail: 'Use regular text in a block, then resume formatting', placement: 'brackets' },
-  { name: 'tag', detail: 'add searchable topic tags', placement: 'brackets' },
-  { name: 'alias', detail: 'add retrieval names and synonyms', placement: 'brackets' },
-  { name: 'summary', detail: 'summarize this document for retrieval', placement: 'brackets' },
-  { name: 'index', detail: 'include or exclude this document from retrieval', placement: 'brackets' },
-  ...Array.from(symbolShorthands, ([name, symbol]) => ({ name, detail: symbol }))
+  { name: 'tag', detail: 'add searchable topic tags', placement: 'brackets', example: '\\tag[CS, math]' },
+  { name: 'alias', detail: 'add retrieval names and synonyms', placement: 'brackets', example: '\\alias[AI, artificial intelligence]' },
+  { name: 'summary', detail: 'summarize this document for retrieval', placement: 'brackets', example: '\\summary[a short description]' },
+  { name: 'index', detail: 'include or exclude this document from retrieval', placement: 'brackets', example: '\\index[exclude]' }
 ];
+const commands: readonly EditorCommand[] = [...directives, ...Array.from(symbolShorthands, ([name, symbol]) => ({ name, detail: symbol }))];
+
+/** How each editor directive is written, for people and agents: `\tag[…]`, or `\pretty` before the lines it formats. */
+export const directiveReference = directives.map(({ name, detail, targets, placement, example }) => ({
+  usage: example ?? (targets ? `\\${name}[file]` : placement === 'brackets' ? `\\${name}[…]` : `\\${name}`),
+  detail: detail[0].toLowerCase() + detail.slice(1),
+  nextLine: placement === 'next-line'
+}));
 
 const commandOptions = commands.map(({ name, detail, targets, placement }): Completion => ({
   label: `\\${name}`, detail, type: 'keyword', boost: name === 'pretty' ? 1 : 0,

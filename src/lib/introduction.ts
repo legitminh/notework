@@ -37,8 +37,13 @@ work with agents
       { "mcpServers": { "notework": { "type": "http", "url": "http://127.0.0.1:47821/mcp",
         "headers": { "Authorization": "Bearer YOUR_TOKEN" } } } }
 
+  agent instructions
+    when an agent connects, Notework tells it how to work with your notes, what its profile may do, and the \\ commands documents use.
+    read them under the profile in app settings → agent access → show agent instructions.
+    to add your own notes, choose use … as instructions on a text document there. its text is sent to that agent each time it connects.
+
   tools
-    list, read, search, create, write, edit, rename, move, link, unlink, and delete. resources are named by their Notework URI.
+    list, read, search, retrieve, metadata, create, write, edit, rename, move, link, unlink, and delete. resources are named by their Notework URI.
     recent calls are listed under each profile in app settings → agent access.
 `;
 

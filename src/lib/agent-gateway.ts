@@ -21,6 +21,8 @@ import { isNativeApp } from './native-fs';
 import type { LocalFile } from './filesystem';
 import { metadataMatches, parseMetadataSearch, readDocumentMetadata, writeDocumentMetadata, type DocumentMetadata, type MetadataChanges } from './document-metadata';
 import { retrieveKnowledge } from './knowledge-retrieval';
+import { directiveReference } from './command-completion';
+import { symbolShorthands } from './symbol-shorthand';
 
 export interface AgentApproval { profile: string; action: string; summary: string }
 export interface AgentHost {
@@ -74,6 +76,18 @@ const isWithin = (id: string, ancestor: string) => {
   const parts = JSON.parse(id) as string[], prefix = JSON.parse(ancestor) as string[];
   return prefix.every((part, index) => parts[index] === part);
 };
+async function readText(workspace: Workspace, node: StateNode) {
+  if (node.kind !== 'file') throw new Refusal(`${node.name} is a folder. use list to see what is inside.`);
+  const handle = await workspace.handle(node.id) as LocalFile;
+  const file = await handle.getFile();
+  if (file.size > MAX_FILE_BYTES) throw new Refusal(`${node.name} is too large for agents to read.`);
+  const format = await inspectTextFile(file, workspace.format(node.id));
+  if (!format) throw new Refusal(`${node.name} is not a text file.`);
+  let text = '';
+  for await (const chunk of decodedChunks(file, format)) text += chunk;
+  // Agents always see \n line endings; writes restore the file's own.
+  return { handle, format, text: text.replace(/\r\n?/g, '\n') };
+}
 const actionLabel = (action: AgentAction) => AGENT_ACTIONS.find((item) => item.id === action)!.label;
 
 class Call {
@@ -164,18 +178,7 @@ class Call {
     };
   }
 
-  async text(node: StateNode) {
-    if (node.kind !== 'file') throw new Refusal(`${node.name} is a folder. use list to see what is inside.`);
-    const handle = await this.workspace.handle(node.id) as LocalFile;
-    const file = await handle.getFile();
-    if (file.size > MAX_FILE_BYTES) throw new Refusal(`${node.name} is too large for agents to read.`);
-    const format = await inspectTextFile(file, this.workspace.format(node.id));
-    if (!format) throw new Refusal(`${node.name} is not a text file.`);
-    let text = '';
-    for await (const chunk of decodedChunks(file, format)) text += chunk;
-    // Agents always see \n line endings; writes restore the file's own.
-    return { handle, format, text: text.replace(/\r\n?/g, '\n') };
-  }
+  text(node: StateNode) { return readText(this.workspace, node); }
 
   async write(node: StateNode, text: string) {
     const handle = await this.workspace.handle(node.id) as LocalFile;
@@ -475,6 +478,77 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
   } }
 };
 
+const INSTRUCTIONS_DOCUMENT_LIMIT = 20_000;
+const SHARED_LIMIT = 40;
+
+/** The symbol shorthands, listing a capitalized name only when it is not simply the capital letter. */
+function shorthands() {
+  const capital = ([name, symbol]: [string, string]) => name[0] !== name[0].toLowerCase() &&
+    symbolShorthands.get(name[0].toLowerCase() + name.slice(1))?.toUpperCase() === symbol;
+  const entries = [...symbolShorthands];
+  const listed = entries.filter((entry) => !capital(entry)).map(([name, symbol]) => `\\${name} ${symbol}`).join(', ');
+  return entries.some(capital) ? `${listed} (capitalize a Greek name for its capital: \\Gamma Γ)` : listed;
+}
+
+/**
+ * What an agent is told when it connects, built from this profile's settings and the editor's
+ * own directive list so it stays current. The person sees the same text in agent settings.
+ */
+export async function agentInstructions(workspace: Workspace, profile: AgentProfile) {
+  const call = new Call({ workspace: () => workspace, ask: async () => false, editing: () => undefined, changed: async () => {} }, profile, 'instructions', {});
+  const rules = (rule: string) => AGENT_ACTIONS.filter(({ id }) => profile.actions[id] === rule).map(({ label }) => label).join(', ') || 'nothing';
+  const shared: string[] = [];
+  for (const [id, level] of Object.entries(profile.access)) {
+    if (id === ROOT || level === 'off' || shared.length >= SHARED_LIMIT) continue;
+    try {
+      const node = await call.node(id);
+      if (node.uri && call.resolve(node.uri) === id) shared.push(`- ${workspace.label(node)} (${node.uri}): ${accessLabel(level)}${node.kind === 'directory' ? ', with what is inside unless set differently' : ''}`);
+    } catch { /* Missing or removed resources are not shared. */ }
+  }
+  const lines = [
+    'Notework is a network of text documents and folders. you are connected as the agent profile “' + profile.name + '”.',
+    '',
+    'working with Notework',
+    '- resources are named by URI, as list, search, and retrieve return them. home is the virtual root. do not build URIs or file paths yourself.',
+    '- start with list (no uri) to see what this profile may use. a folder lists its children and its directed links, which may lead elsewhere.',
+    '- use retrieve for compact ranked knowledge, search to find resources, and read for a whole document.',
+    '- prefer edit for small changes: write replaces a whole document. text always uses \\n line endings.',
+    '- use the metadata tool for tags, aliases, summaries, and retrieval inclusion instead of editing those lines.',
+    '- only text documents are visible. images, other binary files, and .git folders are hidden.',
+    '- a document open in Notework\'s editor cannot be changed until the person closes it. some actions wait for the person to approve them.',
+    '- when a call is refused, report its message. the person controls access in Notework\'s agent settings; do not look for a way around it.',
+    '',
+    'this profile',
+    `- allowed: ${rules('allow')}.`,
+    `- asks the person first: ${rules('ask')}.`,
+    `- not allowed: ${rules('never')}.`,
+    `- creating and linking at home: ${profile.access[ROOT] === 'write' ? 'allowed' : 'not allowed'}.`,
+    ...(shared.length ? ['- shared resources:', ...shared] : ['- no resources are shared yet.']),
+    '',
+    'document syntax',
+    'these directives go on their own line in a text document:',
+    ...directiveReference.map(({ usage, detail, nextLine }) => `- ${usage}: ${detail}${nextLine ? ' (applies to the lines after it)' : ''}`),
+    '- [[a file name]] anywhere in a line links to another document.',
+    `- symbol shorthands anywhere in a line show as symbols: ${shorthands()}. a doubled backslash keeps the text literal.`,
+    '- markdown (.md) documents use ordinary markdown.'
+  ];
+  if (profile.instructions) {
+    let section: string[];
+    try {
+      const node = await call.node(profile.instructions);
+      if (!node.uri || call.resolve(node.uri) !== node.id) throw new Refusal('this resource is not available to agents.');
+      const { text } = await call.text(node);
+      const part = text.slice(0, INSTRUCTIONS_DOCUMENT_LIMIT).trim();
+      section = [`the person's instructions (from ${workspace.label(node)}, ${node.uri})`, part || '(empty)',
+        ...(text.length > INSTRUCTIONS_DOCUMENT_LIMIT ? [`(cut at ${INSTRUCTIONS_DOCUMENT_LIMIT} characters.)`] : [])];
+    } catch (error) {
+      section = ['the person\'s instructions', `(their instructions document could not be read: ${error instanceof Error ? error.message : String(error)})`];
+    }
+    lines.push('', ...section);
+  }
+  return lines.join('\n');
+}
+
 let queue = Promise.resolve();
 
 /** Run one tool call for a profile. Changes run one at a time; reads run alongside them. */
@@ -517,13 +591,23 @@ export async function runAgentTool(host: AgentHost, request: AgentRequest): Prom
   }
 }
 
+async function instructionsFor(host: AgentHost, id: string): Promise<AgentResponse> {
+  await host.ready;
+  const profile = readAgentSettings().profiles.find((item) => item.id === id);
+  if (!profile || profile.paused) return { text: 'this agent profile is paused or no longer exists.', isError: true };
+  try { return { text: await agentInstructions(host.workspace(), profile), isError: false }; }
+  catch (error) { return { text: error instanceof Error ? error.message : String(error), isError: true }; }
+}
+
 /** Answer the native gateway's requests in this window. Returns a cleanup function. */
 export function startAgentGateway(host: AgentHost) {
   if (!isNativeApp()) return () => {};
   const internals = window.__TAURI_INTERNALS__!;
   const listener = (event: Event) => {
     const request = (event as CustomEvent<AgentRequest>).detail;
-    void runAgentTool(host, request).then((response) =>
+    // Not an agent tool: the gateway asks for this at the MCP handshake.
+    const answer = request.tool === 'instructions' ? instructionsFor(host, request.profile) : runAgentTool(host, request);
+    void answer.then((response) =>
       internals.invoke('agent_gateway_reply', { id: request.id, response })).catch(() => {});
   };
   document.addEventListener('notework-agent-request', listener);

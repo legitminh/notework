@@ -69,7 +69,7 @@ async function agent(page: Page, profile: string, tool: string, args: Record<str
   await page.evaluate((detail) => document.dispatchEvent(new CustomEvent('notework-agent-request', { detail })), { id, profile, tool, arguments: args });
   await expect.poll(() => page.evaluate((id) => !!(window as unknown as { agentReplies: Record<number, unknown> }).agentReplies[id], id), { timeout: 15_000 }).toBe(true);
   const reply = await page.evaluate((id) => (window as unknown as { agentReplies: Record<number, { text: string; isError: boolean }> }).agentReplies[id], id);
-  return { ...reply, json: reply.isError ? undefined : JSON.parse(reply.text) };
+  return { ...reply, json: reply.isError || tool === 'instructions' ? undefined : JSON.parse(reply.text) };
 }
 
 async function openAgents(page: Page) {
@@ -172,6 +172,46 @@ test('agents work only within their profile’s actions and resources, asking wh
   expect((await agent(page, profile, 'list')).text).toContain('paused');
   await expect(page.locator('.agent-log li').first()).toContainText('list · home · refused');
   await expect(page.locator('.agent-log')).toContainText('edit · ' + uri + ' · declined');
+});
+
+test('agents are told the live document syntax, their profile, and the person’s instructions document', async ({ page }) => {
+  await openAgents(page);
+  await button(page, 'agent gateway: off').click();
+  const profile = await createProfile(page, 'codex');
+  await choose(page, 'read files and folders', 'allow');
+  await choose(page, 'create files and folders', 'allow');
+  await choose(page, 'delete', 'ask');
+  await button(page, 'create and link at home: off').click();
+  const created = await agent(page, profile, 'create', { name: 'rules.md', content: 'always cite sources.\r\nkeep notes short.' });
+  expect(created.isError).toBe(false);
+
+  // The handshake asks the page for the instructions; agents cannot call it as a tool.
+  let told = await agent(page, profile, 'instructions');
+  expect(told.isError).toBe(false);
+  expect(told.text).toContain('connected as the agent profile “codex”');
+  expect(told.text).toContain('- allowed: read files and folders, create files and folders.');
+  expect(told.text).toContain('- asks the person first: delete.');
+  expect(told.text).toContain('- creating and linking at home: allowed.');
+  expect(told.text).toMatch(/- rules\.md \(native:\/\/\S+\/rules\.md\): read\+write/);
+  for (const directive of ['\\tag[CS, math]: add searchable topic tags', '\\index[exclude]', '\\svgpage[file]: insert an SVG page', '\\Gamma Γ', '\\page[file]: embed a read-only file', '\\pretty: format the following lines (applies to the lines after it)', '\\alpha α'])
+    expect(told.text).toContain(directive);
+  expect(told.text).not.toContain('the person\'s instructions');
+
+  // The same text is visible in the profile's settings.
+  await page.getByText('show agent instructions').click();
+  await expect(page.getByLabel('agent instructions', { exact: true })).toContainText('\\summary[a short description]: summarize this document for retrieval');
+  await expect(page.getByLabel('agent instructions', { exact: true })).toContainText('- asks the person first: delete.');
+
+  await button(page, 'use rules.md as instructions').click();
+  await expect(page.locator('[data-instructions-document]')).toContainText('rules.md');
+  await expect(page.getByLabel('agent instructions', { exact: true })).toContainText('always cite sources.\nkeep notes short.');
+  told = await agent(page, profile, 'instructions');
+  expect(told.text).toMatch(/the person's instructions \(from rules\.md, native:\/\/\S+\)\nalways cite sources\.\nkeep notes short\.$/);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('notework:agents')!).profiles[0].instructions)).toBeTruthy();
+
+  await button(page, 'stop using instructions document').click();
+  await expect(page.getByLabel('agent instructions', { exact: true })).not.toContainText('always cite sources.');
+  expect((await agent(page, profile, 'instructions')).text).not.toContain('the person\'s instructions');
 });
 
 test('resource access is inherited, can be set differently inside a folder, and follows renames', async ({ page }) => {

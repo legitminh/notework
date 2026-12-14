@@ -29,6 +29,8 @@ export interface AgentProfile {
   actions: Record<AgentAction, ActionRule>;
   /** Explicit access by resource id (`root` is home). Children inherit their nearest folder's access. */
   access: Record<string, Access>;
+  /** A document whose text is added to what the agent is told when it connects. */
+  instructions?: string;
 }
 export interface AgentSettings { enabled: boolean; port: number; profiles: AgentProfile[] }
 export interface AgentLogEntry { at: number; profile: string; tool: string; target: string; outcome: 'done' | 'declined' | 'refused' | 'failed'; detail?: string }
@@ -137,6 +139,7 @@ export function remapAgentAccess(remap: (id: string) => string) {
       access[next] = level;
     }
     profile.access = access;
+    if (profile.instructions && remap(profile.instructions) !== profile.instructions) { profile.instructions = remap(profile.instructions); changed = true; }
   }
   if (changed) void saveAgentSettings(settings).catch(() => {});
 }
@@ -151,6 +154,7 @@ export function forgetAgentAccess(id: string) {
     for (const key of Object.keys(profile.access)) {
       if (within(key, prefix)) { delete profile.access[key]; changed = true; }
     }
+    if (profile.instructions && within(profile.instructions, prefix)) { delete profile.instructions; changed = true; }
   }
   if (changed) void saveAgentSettings(settings).catch(() => {});
 }

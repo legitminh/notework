@@ -23,6 +23,8 @@ use tauri::{Runtime, State, WebviewWindow};
 const MAX_BODY: u64 = 4 * 1024 * 1024;
 /// How long a tool call may take, including waiting for the person to approve it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long the handshake waits for the page's instructions before using the fixed ones.
+const INSTRUCTIONS_TIMEOUT: Duration = Duration::from_secs(5);
 /// Tool calls allowed per profile per minute.
 const CALLS_PER_MINUTE: usize = 240;
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -164,7 +166,7 @@ impl Inner {
     }
 
     /// Hand a tool call to a Notework window and wait for its answer.
-    fn call_page(&self, profile: &str, tool: &str, arguments: Value) -> Result<Value, String> {
+    fn call_page(&self, profile: &str, tool: &str, arguments: Value, timeout: Duration) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, receiver) = mpsc::channel();
         lock(&self.pending).insert(id, sender);
@@ -179,10 +181,20 @@ impl Inner {
             lock(&self.pending).remove(&id);
             return Err("Notework has no open window to answer. open Notework and try again.".into());
         }
-        receiver.recv_timeout(CALL_TIMEOUT).map_err(|_| {
+        receiver.recv_timeout(timeout).map_err(|_| {
             lock(&self.pending).remove(&id);
             "Notework did not answer in time.".to_string()
         })
+    }
+
+    /// What the agent is told at the handshake: built by the page from the profile's settings, the
+    /// editor's directives and the person's instructions document, or the fixed text when no page answers.
+    fn instructions(&self, profile: &str) -> String {
+        self.call_page(profile, "instructions", json!({}), INSTRUCTIONS_TIMEOUT)
+            .ok()
+            .filter(|answer| answer.get("isError").and_then(Value::as_bool) != Some(true))
+            .and_then(|answer| answer.get("text").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_else(|| INSTRUCTIONS.to_string())
     }
 }
 
@@ -263,7 +275,7 @@ fn handle(inner: &Inner, mut request: tiny_http::Request, port: u16) {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "notework", "title": "Notework", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
+                "instructions": inner.instructions(&profile),
             }))
         }
         "ping" => Ok(json!({})),
@@ -276,7 +288,7 @@ fn handle(inner: &Inner, mut request: tiny_http::Request, port: u16) {
             } else if !inner.within_rate(&profile) {
                 Ok(tool_result("too many calls. wait a minute, then try again.", true))
             } else {
-                Ok(match inner.call_page(&profile, name, arguments) {
+                Ok(match inner.call_page(&profile, name, arguments, CALL_TIMEOUT) {
                     Ok(answer) => tool_result(
                         answer.get("text").and_then(Value::as_str).unwrap_or_default(),
                         answer.get("isError").and_then(Value::as_bool).unwrap_or(false),
@@ -531,6 +543,7 @@ mod tests {
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(body["result"]["serverInfo"]["name"], "notework");
+        assert_eq!(body["result"]["instructions"], "instructions home");
         assert_eq!(post(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), "secret").0, 202);
         let (_, body) = post(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), "secret");
         let names: Vec<String> = serde_json::from_str::<Value>(&body).unwrap()["result"]["tools"]
