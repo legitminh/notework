@@ -4,6 +4,7 @@ import { BlockType, Decoration, EditorView, GutterMarker, WidgetType, lineNumber
 import { foldsChanged, insideFold } from './indent-folding';
 import { outlinePath } from 'visual.editor';
 import { DRAWING_WIDTH, DRAWING_PAGE_HEIGHT, drawingBottom, svgPagePattern, type Drawing } from './drawing';
+import { onlineUrl } from './online-resources';
 
 export interface SvgPage { from: number; to: number; name: string }
 interface ActivePage { from: number; host: HTMLElement }
@@ -91,7 +92,8 @@ export function svgPages(open: (page: SvgPage) => void, vimMode: () => boolean, 
       if (readOnly && !drawings.has(page.name) && !loading.has(page.name)) return [];
       if (active?.from === page.from) return [Decoration.replace({ block: true, widget: new DrawingHost(active.host) }).range(page.from, page.to)];
       if (!readOnly && state.selection.ranges.some((range) => range.from <= page.to && range.to >= page.from)) return [];
-      const widget = new SvgPageWidget(page, drawings.get(page.name)?.strokes, open, drawings.get(page.name)?.image, readOnly, loading.has(page.name));
+      // An online image cannot be edited, so it never opens the drawing editor.
+      const widget = new SvgPageWidget(page, drawings.get(page.name)?.strokes, open, drawings.get(page.name)?.image, readOnly || !!onlineUrl(page.name), loading.has(page.name));
       // Vim measures display lines for vertical motions. Keep a real line to land on.
       if (vimMode()) return [
         Decoration.line({ class: 'svg-page-source' }).range(page.from),

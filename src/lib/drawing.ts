@@ -1,4 +1,5 @@
 import { INK, VectorLayerData, isVectorFile, parseVector, serializeVector, strokeBounds, strokeId, type VectorStroke } from 'visual.editor';
+import { onlineUrl } from './online-resources';
 
 export type Point = readonly [number, number];
 /** SVG drawings are vector layers: pressure-shaped strokes, `currentColor` being the theme's ink. */
@@ -87,7 +88,8 @@ export function svgPageNames(lines: Iterable<string>) {
   const names = new Set<string>();
   for (const line of lines) {
     const match = svgPagePattern.exec(line);
-    if (match) names.add(match[1]);
+    // Online resources are shown read-only; they are never files to resolve or create.
+    if (match && !onlineUrl(match[1])) names.add(match[1]);
   }
   return names;
 }

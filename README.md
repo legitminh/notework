@@ -59,6 +59,8 @@ Type `\` on its own line and choose a command from autocomplete. Accepting `\pre
 
 On its own line, `\page[path]` embeds another connected file as a read-only view. Names, graph paths, resource URIs, and relative paths resolve within the active graph. Leading spaces or tabs indent the referenced contents, and the current pretty mode and hierarchy colors carry into the embedded view. The referenced file’s own formatting switches still apply. Click the view to open that file at the clicked position; press Escape for its toolbar, then Cmd/Ctrl+[ to return. Nested references are supported, with cycle and depth checks. Missing references show a message without creating or changing the target file. Saves record the directed link, and renaming or moving a target updates the directive.
 
+An `http(s)` URL works in place of a file: `\page[https://…]` shows an online image, video or audio in its own element, or fetches other content without credentials and shows it as plain text when the site allows it (up to 2 MB). `\pngpage[https://…]` and the other image page directives show an online image as a page. Online resources are read-only: they never open an editor, saves do not resolve, create or link them, and agents cannot read them through the gateway. `file:` and other schemes are not treated as online resources. PDF export downloads online images when their site allows it.
+
 **App settings → appearance → color theme** uses a Keyflow dropdown with **dark**, **light**, and **system**. System is the default and follows OS appearance changes; explicit choices persist.
 
 ## Export

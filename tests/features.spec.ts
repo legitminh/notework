@@ -766,6 +766,46 @@ test('nested page references stop cycles and missing references do not create fi
   expect(await bytes(page, 'missing.txt')).toBeNull();
 });
 
+test('online page and image references show read-only and are never resolved, created, or edited', async ({ page }) => {
+  const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
+  const requests: { url: string; cookie?: string }[] = [];
+  await page.route('https://example.test/**', async (route) => {
+    const url = route.request().url();
+    requests.push({ url, cookie: route.request().headers().cookie });
+    if (url.endsWith('.svg')) return route.fulfill({ status: 200, contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#3070c0"/></svg>' });
+    return route.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', headers: { 'access-control-allow-origin': '*' }, body: 'hello from the web\nsecond line' });
+  });
+  await page.route('https://blocked.test/**', (route) => route.abort('failed'));
+  await create(page, 'online.txt'); await action(page, 'open').click();
+  const editor = page.getByRole('textbox', { name: 'edit online.txt', exact: true });
+  await editor.fill('\\page[https://example.test/notes]\n\\page[https://example.test/photo.svg]\n\\svgpage[https://example.test/photo.svg]\n\\pngpage[https://example.test/photo.svg]\n\\page[https://blocked.test/page]\nEnd');
+
+  const text = page.getByRole('region', { name: 'referenced online resource https://example.test/notes', exact: true });
+  await expect(text.locator('.online-text')).toHaveText('hello from the web\nsecond line');
+  await expect(text).toContainText('online, read-only · example.test');
+  await expect(page.getByRole('region', { name: 'referenced online resource https://example.test/photo.svg', exact: true })
+    .getByRole('img', { name: 'online image https://example.test/photo.svg' })).toBeVisible();
+  await expect(page.getByText('blocked.test does not allow Notework to load this page. open it in a browser instead.', { exact: true })).toBeVisible();
+
+  // Image pages show the online image read-only: a preview, not an edit button.
+  const previews = page.locator('[aria-label="preview of https://example.test/photo.svg"]');
+  await expect(previews).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'edit drawing https://example.test/photo.svg' })).toHaveCount(0);
+  await expect(previews.first().locator('image')).toHaveAttribute('href', 'https://example.test/photo.svg');
+  await expect(previews.first().locator('svg')).toHaveAttribute('viewBox', '0 0 1024 512');
+  await previews.first().click();
+  await expect(page.getByRole('img', { name: /^drawing canvas for / })).toHaveCount(0);
+
+  // Saving neither creates files for the URLs nor records them as graph links.
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.getByText('saved in native storage', { exact: true })).toBeVisible();
+  expect(Buffer.from((await bytes(page, 'online.txt'))!).toString()).toContain('\\svgpage[https://example.test/photo.svg]');
+  expect(await bytes(page, 'photo.svg')).toBeNull();
+  expect(requests.every((request) => !request.cookie)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
 test('a click low in a drawing preview opens that drawing point without adding ink', async ({ page }) => {
   await create(page, 'tall.svg', 'svg file');
   await expect(page.getByRole('button', { name: 'open: tall.svg', exact: true })).toBeVisible();

@@ -71,6 +71,7 @@ navigation
   links between files
     write [[a file name]] to link to another file. click the link, or follow it from the editor.
     write \\page[a file name] on its own line to show another file inside this one.
+    \\page[https://…] shows an online page, image, video, or audio instead, and \\pngpage[https://…] shows an online image as a page. online resources are read-only: you can view them but not edit them.
 
   more
     Cmd/Ctrl+Shift+T opens another window.

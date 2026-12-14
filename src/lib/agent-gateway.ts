@@ -528,6 +528,7 @@ export async function agentInstructions(workspace: Workspace, profile: AgentProf
     'document syntax',
     'these directives go on their own line in a text document:',
     ...directiveReference.map(({ usage, detail, nextLine }) => `- ${usage}: ${detail}${nextLine ? ' (applies to the lines after it)' : ''}`),
+    '- a URL (https://…) in place of a file shows an online page, image, video, or audio. online resources are read-only: they cannot be edited, and they are not resources you can read with these tools.',
     '- [[a file name]] anywhere in a line links to another document.',
     `- symbol shorthands anywhere in a line show as symbols: ${shorthands()}. a doubled backslash keeps the text literal.`,
     '- markdown (.md) documents use ordinary markdown.'

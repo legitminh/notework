@@ -64,7 +64,8 @@
   import DrawingEditor from './DrawingEditor.svelte';
   import { svgPages, type SvgPage } from '../svg-pages';
   import type { PreviewLocation } from '../preview-location';
-  import { svgPageNames, type Point, type Drawing } from '../drawing';
+  import { DRAWING_PAGE_HEIGHT, DRAWING_WIDTH, svgPageNames, type Point, type Drawing } from '../drawing';
+  import { onlineImageBlob, onlineImageSize, onlineUrl } from '../online-resources';
   import { canCreateSiblingDrawing, hasDrawingDraft, loadDrawingReference, prepareSvgPages, saveDrawing, saveSiblingDrawing, type DrawingResource } from '../drawing-files';
   import { wikiDisplay } from '../wiki-display';
   import { containingFolder, findWikiTarget, prepareWikiSave, requireWrite, validFilename, wikiCatalog, wikiScore, wikiToken, wikiTokens, WritePermissionRequired } from '../wiki';
@@ -126,6 +127,8 @@
   const pageWidgets = svgPages((page) => { void openDrawing(page); }, () => vimMode);
   const newDrawings = new Set<string>();
   const previews = new Map<string, Promise<DrawingResource | undefined>>();
+  /** Online images already shown; they load from their site and never change here. */
+  const onlineImages = new Set<string>();
   let savedPages = new Set<string>();
   let savedTokens = new Set<string>();
   const requestedCreates = new Set<string>();
@@ -346,7 +349,18 @@
   function refreshDrawingPreviews() {
     if (!view || !active) return;
     for (const { name } of view.state.field(pageWidgets.field).pages) {
-      if (newDrawings.has(name) || previews.has(name)) continue;
+      if (newDrawings.has(name) || previews.has(name) || onlineImages.has(name)) continue;
+      const url = onlineUrl(name);
+      if (url) {
+        // Shown straight from its site, read-only; a failed load shows as unavailable.
+        onlineImages.add(name);
+        view.dispatch({ effects: pageWidgets.setLoading.of({ name, loading: true }) });
+        void onlineImageSize(url).catch(() => ({ width: DRAWING_WIDTH, height: DRAWING_PAGE_HEIGHT })).then(({ width, height }) => {
+          if (active) view?.dispatch({ effects: [pageWidgets.setLoading.of({ name, loading: false }),
+            pageWidgets.setPreview.of({ name, strokes: [], image: { src: url.href, height: height / width * DRAWING_WIDTH } })] });
+        });
+        continue;
+      }
       const loading = catalog().then((files) => loadDrawingReference(workspace, node, handle, name, files));
       previews.set(name, loading);
       view.dispatch({ effects: pageWidgets.setLoading.of({ name, loading: true }) });
@@ -361,7 +375,7 @@
   }
 
   async function openDrawing(page: SvgPage, point?: Point) {
-    if (!view || saving || githubPublishing || inlineDrawing || openingDrawing || followingLink) return;
+    if (!view || saving || githubPublishing || inlineDrawing || openingDrawing || followingLink || onlineUrl(page.name)) return;
     openingDrawing = true; error = '';
     try {
       let resource = newDrawings.has(page.name) ? undefined : await (previews.get(page.name) ?? loadDrawingReference(workspace, node, handle, page.name, await catalog()));
@@ -722,6 +736,8 @@
       kind: 'text', name: node.name, lines: () => snapshot.iterLines(), style,
       drawing: async (name) => {
         if (override?.name === name) return override.strokes;
+        const url = onlineUrl(name);
+        if (url) return onlineImageBlob(url);
         const resource = await loadDrawingReference(workspace, node, handle, name, await catalog());
         if (resource?.image) return { blob: await canvasBlob(await composite(resource.image)), width: resource.image.width, height: resource.image.height };
         if (resource) return resource.strokes;

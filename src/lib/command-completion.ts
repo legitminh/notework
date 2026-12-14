@@ -74,7 +74,7 @@ const commands: readonly EditorCommand[] = [...directives, ...Array.from(symbolS
 
 /** How each editor directive is written, for people and agents: `\tag[…]`, or `\pretty` before the lines it formats. */
 export const directiveReference = directives.map(({ name, detail, targets, placement, example }) => ({
-  usage: example ?? (targets ? `\\${name}[file]` : placement === 'brackets' ? `\\${name}[…]` : `\\${name}`),
+  usage: example ?? (targets ? `\\${name}[file or URL]` : placement === 'brackets' ? `\\${name}[…]` : `\\${name}`),
   detail: detail[0].toLowerCase() + detail.slice(1),
   nextLine: placement === 'next-line'
 }));

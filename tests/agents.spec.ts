@@ -193,7 +193,7 @@ test('agents are told the live document syntax, their profile, and the person’
   expect(told.text).toContain('- asks the person first: delete.');
   expect(told.text).toContain('- creating and linking at home: allowed.');
   expect(told.text).toMatch(/- rules\.md \(native:\/\/\S+\/rules\.md\): read\+write/);
-  for (const directive of ['\\tag[CS, math]: add searchable topic tags', '\\index[exclude]', '\\svgpage[file]: insert an SVG page', '\\Gamma Γ', '\\page[file]: embed a read-only file', '\\pretty: format the following lines (applies to the lines after it)', '\\alpha α'])
+  for (const directive of ['\\tag[CS, math]: add searchable topic tags', '\\index[exclude]', '\\svgpage[file or URL]: insert an SVG page', '\\Gamma Γ', '\\page[file or URL]: embed a read-only file', '\\pretty: format the following lines (applies to the lines after it)', '\\alpha α'])
     expect(told.text).toContain(directive);
   expect(told.text).not.toContain('the person\'s instructions');
 

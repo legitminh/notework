@@ -2,6 +2,7 @@ import { isMissing, type LocalDirectory, type LocalFile } from './filesystem';
 import { ROOT, appOwned, type StateNode, type Workspace } from './workspace';
 import { nativeParent } from './native-fs';
 import { pageReferencePattern } from './page-pattern';
+import { onlineUrl } from './online-resources';
 
 export const wikiPattern = /\[\[([^\[\]\r\n]+)\]\]/g;
 const fold = (value: string) => value.toLowerCase();
@@ -19,7 +20,7 @@ export function wikiTokens(lines: Iterable<string>, includePages = true) {
       if (token) tokens.add(token);
     }
     const page = includePages ? pageReferencePattern.exec(line) : null;
-    if (page?.[2].trim()) tokens.add(page[2].trim());
+    if (page?.[2].trim() && !onlineUrl(page[2])) tokens.add(page[2].trim());
   }
   return tokens;
 }
