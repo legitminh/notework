@@ -1,6 +1,7 @@
 // Online resources: an http(s) URL in a page directive, such as \page[https://…] or
 // \pngpage[https://…]. They are shown read-only. Notework never writes to them, never
 // sends credentials with them, and never treats them as files of the person's graph.
+import { mediaKind } from './media';
 
 /** Largest online text shown in a page embed. */
 const TEXT_LIMIT = 2 * 1024 * 1024;
@@ -14,19 +15,11 @@ export function onlineUrl(reference: string): URL | undefined {
 
 export type OnlineMedia = 'image' | 'video' | 'audio';
 
-const extension = (url: URL) => /\.([a-z0-9]+)$/i.exec(url.pathname)?.[1].toLowerCase() ?? '';
-const videos = new Set(['mp4', 'm4v', 'webm', 'ogv', 'mov']);
-const audios = new Set(['mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac']);
-// Formats browsers show in an image element.
-const images = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico']);
-
 /** What a URL most likely holds, from its name alone, so media need no fetch. */
 export function onlineKindFromName(url: URL): OnlineMedia | undefined {
-  const type = extension(url);
-  if (images.has(type)) return 'image';
-  if (videos.has(type)) return 'video';
-  if (audios.has(type)) return 'audio';
-  return undefined;
+  const kind = mediaKind(url.pathname);
+  // Browsers cannot show HEIC or OpenRaster images in an image element.
+  return kind === 'pdf' || /\.(heic|ora)$/i.test(url.pathname) ? undefined : kind;
 }
 
 export type OnlineContent = { kind: OnlineMedia } | { kind: 'text'; text: string; truncated: boolean };

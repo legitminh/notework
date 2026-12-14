@@ -19,8 +19,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Runtime, State, WebviewWindow};
 
-/// Largest request body accepted (a whole file write fits well within this).
-const MAX_BODY: u64 = 4 * 1024 * 1024;
+/// Largest request body accepted: a 25 MB media file, base64 encoded, fits within this.
+const MAX_BODY: u64 = 40 * 1024 * 1024;
 /// How long a tool call may take, including waiting for the person to approve it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long the handshake waits for the page's instructions before using the fixed ones.
@@ -289,10 +289,17 @@ fn handle(inner: &Inner, mut request: tiny_http::Request, port: u16) {
                 Ok(tool_result("too many calls. wait a minute, then try again.", true))
             } else {
                 Ok(match inner.call_page(&profile, name, arguments, CALL_TIMEOUT) {
-                    Ok(answer) => tool_result(
-                        answer.get("text").and_then(Value::as_str).unwrap_or_default(),
-                        answer.get("isError").and_then(Value::as_bool).unwrap_or(false),
-                    ),
+                    Ok(answer) => {
+                        let mut result = tool_result(
+                            answer.get("text").and_then(Value::as_str).unwrap_or_default(),
+                            answer.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                        );
+                        // Images the page returns as MCP image blocks, after the text.
+                        if let (Some(blocks), Some(content)) = (answer.get("content").and_then(Value::as_array), result["content"].as_array_mut()) {
+                            content.extend(blocks.iter().filter(|block| block["type"] == "image").cloned());
+                        }
+                        result
+                    }
                     Err(message) => tool_result(&message, true),
                 })
             }
@@ -326,11 +333,12 @@ fn tools() -> Value {
         {
             "name": "read",
             "title": "read file",
-            "description": "Read a text file. Long files are returned in parts: pass offset (in characters) to continue.",
+            "description": "Read a file. Text is returned in parts: pass offset (in characters) to continue. Images (PNG, JPEG, GIF, WebP) are returned as images; other media (video, audio, PDF, other images) return their details, and their bytes as base64 when include_base64 is true.",
             "inputSchema": { "type": "object", "properties": {
                 "uri": uri,
                 "offset": { "type": "integer", "minimum": 0 },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 200000 }
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200000 },
+                "include_base64": { "type": "boolean", "default": false }
             }, "required": ["uri"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
         },
@@ -376,21 +384,22 @@ fn tools() -> Value {
         {
             "name": "create",
             "title": "create file or folder",
-            "description": "Create a text file (with optional content) or a folder inside a folder, or at home when parent is omitted.",
+            "description": "Create a file or a folder inside a folder, or at home when parent is omitted. Give text as content, or a media file's bytes (image, video, audio, PDF; up to 25 MB) as content_base64.",
             "inputSchema": { "type": "object", "properties": {
                 "parent": place,
                 "name": { "type": "string", "minLength": 1 },
                 "kind": { "type": "string", "enum": ["file", "folder"], "default": "file" },
-                "content": { "type": "string" }
+                "content": { "type": "string" },
+                "content_base64": { "type": "string" }
             }, "required": ["name"], "additionalProperties": false }
         },
         {
             "name": "write",
             "title": "replace file contents",
-            "description": "Replace a text file's whole contents.",
+            "description": "Replace a file's whole contents: text as content, or a media file's bytes as content_base64.",
             "inputSchema": { "type": "object", "properties": {
-                "uri": uri, "content": { "type": "string" }
-            }, "required": ["uri", "content"], "additionalProperties": false },
+                "uri": uri, "content": { "type": "string" }, "content_base64": { "type": "string" }
+            }, "required": ["uri"], "additionalProperties": false },
             "annotations": { "destructiveHint": true }
         },
         {
@@ -517,7 +526,9 @@ mod tests {
             let inner = inner.clone();
             std::thread::spawn(move || {
                 if let Some(sender) = lock(&inner.pending).remove(&id) {
-                    let _ = sender.send(json!({ "text": text, "isError": false }));
+                    // Reads hand back an image block, as the page does for images.
+                    let image = json!([{ "type": "image", "data": "AA==", "mimeType": "image/png" }, { "type": "audio", "data": "x" }]);
+                    let _ = sender.send(json!({ "text": text, "isError": false, "content": if text.starts_with("read") { image } else { json!(null) } }));
                 }
             });
             true
@@ -551,7 +562,7 @@ mod tests {
         assert_eq!(names, ["list", "read", "search", "retrieve", "metadata", "create", "write", "edit", "rename", "move", "link", "unlink", "delete"]);
         let (_, body) = post(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "read", "arguments": { "uri": "native://x" } } }), "secret");
         let body: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body["result"], json!({ "content": [{ "type": "text", "text": "read native://x" }], "isError": false }));
+        assert_eq!(body["result"], json!({ "content": [{ "type": "text", "text": "read native://x" }, { "type": "image", "data": "AA==", "mimeType": "image/png" }], "isError": false }));
         let (_, body) = post(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "format_disk" } }), "secret");
         assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"]["code"], -32602);
         assert_eq!(post(json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }), "wrong").0, 401);

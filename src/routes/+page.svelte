@@ -32,6 +32,7 @@
   import { AUTOSAVE_SECONDS_KEY, DEFAULT_AUTOSAVE_SECONDS, MIN_AUTOSAVE_SECONDS, normalizeAutosaveSeconds, readAutosaveSeconds } from '../lib/autosave-preferences';
   import { createAsset } from '../lib/create-asset';
   import type { AssetType } from '../lib/asset-types';
+  import MediaViewer from '../lib/components/MediaViewer.svelte';
   import TextEditor from '../lib/components/TextEditor.svelte';
   import StandaloneDrawing from '../lib/components/StandaloneDrawing.svelte';
   import { isVisualName } from '../lib/visual-documents';
@@ -1523,7 +1524,9 @@
       {:else if editing && current}
         {@const id = current.id}
         {#key current.uri}
-          {#if current.drawing && rawTextId !== id}
+          {#if current.media}
+            <MediaViewer bind:this={activeEditor} {workspace} node={current} onExit={exitEditor} />
+          {:else if current.drawing && rawTextId !== id}
             <StandaloneDrawing initialPoint={previewLocation?.id === id && previewLocation.location.kind === 'drawing' ? previewLocation.location.point : undefined} bind:this={activeEditor} {pdfMargins} {stylusOnly} autosaveMs={autosaveSeconds * 1000} {workspace} node={current} onExit={exitEditor} onMissing={() => { void unavailableCurrent(id, 'missing'); }}
               onRawText={isVisualName(current.name) ? () => { rawTextId = id; } : undefined} />
           {:else}

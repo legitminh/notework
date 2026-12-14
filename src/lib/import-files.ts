@@ -10,6 +10,7 @@ import { saveWorkspace } from './persistence';
 import { requireWrite, validFilename } from './wiki';
 import { withGitHubRepositories } from './github/repository';
 import { ROOT, nodeId, type StateNode, type Storage, type Workspace } from './workspace';
+import { shownByName } from './media';
 
 export interface ImportResult {
   /** Names of the copies in the destination, after renaming any that collided. */
@@ -23,7 +24,7 @@ const fold = (name: string) => name.toLowerCase();
 
 /** Whether Notework can show a dropped item. `.git` metadata is never copied. */
 export const importable = (item: NativeEntry) =>
-  item.name.toLowerCase() !== '.git' && (item.kind === 'directory' || item.text || !!imageFormat(item.name));
+  item.name.toLowerCase() !== '.git' && (item.kind === 'directory' || item.text || shownByName(item.name));
 
 /** A valid Notework name: square brackets would break wiki links, so they become parentheses. */
 function cleanName(name: string) {

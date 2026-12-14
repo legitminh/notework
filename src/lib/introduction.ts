@@ -42,6 +42,9 @@ work with agents
     read them under the profile in app settings → agent access → show agent instructions.
     to add your own notes, choose use … as instructions on a text document there. its text is sent to that agent each time it connects.
 
+  media
+    agents can add and replace images, video, audio, and PDF files, and see the images they read.
+
   tools
     list, read, search, retrieve, metadata, create, write, edit, rename, move, link, unlink, and delete. resources are named by their Notework URI.
     recent calls are listed under each profile in app settings → agent access.
@@ -101,8 +104,11 @@ file types
     a visual document is a folder with a .visual file: a canvas with pages and layers.
     a page folder is a folder with a .main file, opened as one document.
 
+  media
+    GIF, WebP, AVIF, and other images, video, audio, and PDF files open read-only: you can view or play them, but not edit them.
+
   hidden
-    files Notework cannot read as text or images, and .git folders, stay hidden.
+    other files Notework cannot read as text or media, and .git folders, stay hidden.
 `;
 
 const knowledge = `\\pretty

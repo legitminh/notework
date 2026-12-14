@@ -9,6 +9,7 @@
   import { imageFormat } from '../images';
   import { explainError, type LocalSelection } from '../filesystem';
   import { browseNative, nativeHandle, nativePlaces, NativeDirectory, parentPath, searchNative, type NativeEntry, type NativePlace } from '../native-fs';
+  import { shownByName } from '../media';
 
   let { onSelect, onCancel, fileExtensions = [] }: {
     onSelect: (selections: LocalSelection[]) => Promise<void>;
@@ -33,8 +34,8 @@
   let generation = 0;
   const selected = $derived(Object.values(chosen));
   const shown = $derived(query.trim() ? results : entries);
-  // Same rule as the browser picker: folders, images and text files; nothing hidden.
-  const visible = (entry: NativeEntry) => entry.name !== '.git' && (entry.kind === 'directory' || entry.text || !!imageFormat(entry.name)
+  // Same rule as the browser picker: folders, images, media and text files; nothing hidden.
+  const visible = (entry: NativeEntry) => entry.name !== '.git' && (entry.kind === 'directory' || entry.text || shownByName(entry.name)
     || fileExtensions.some((suffix) => entry.name.toLowerCase().endsWith(suffix.toLowerCase())));
 
   onMount(() => {

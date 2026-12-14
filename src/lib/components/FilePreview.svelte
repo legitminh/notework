@@ -11,6 +11,7 @@
   import { shortcutScope } from '../shortcut-scope.svelte';
   import StorageNotice from './StorageNotice.svelte';
   import ImageLoading from './ImageLoading.svelte';
+  import MediaView from './MediaView.svelte';
   import type { Workspace, StateNode } from '../workspace';
   import { decodedChunks, inspectTextFile } from '../text-resource';
   import { loadDrawing, loadDrawingReference } from '../drawing-files';
@@ -103,7 +104,7 @@
     void (async () => {
       try {
         const handle = await workspace.handle(node.id);
-        if (handle.kind !== 'file') return;
+        if (handle.kind !== 'file' || node.media) return;
         if (node.drawing) {
           const resource = await loadDrawing(handle, node.storage, { workspace, node });
           if (!active) return;
@@ -167,6 +168,7 @@
     {#if (node.drawing || isSvg) && !error && !imageFailed && (loading || !imageReady)}<ImageLoading />
     {:else if loading}<p class="muted">loading preview…</p>{/if}
     {#if image}<img class:svg-image={isSvg && !node.drawing} src={image} alt={`preview of ${node.name}`} onload={() => { imageReady = true; }} onerror={() => { imageFailed = true; error = new Error('could not display this image.'); }} />{/if}
+    {#if node.media}<MediaView {workspace} {node} onError={(cause) => { error = cause; }} />{/if}
     <div bind:this={host}></div>
   </div>
 </div>

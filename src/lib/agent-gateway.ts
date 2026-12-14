@@ -21,6 +21,8 @@ import { isNativeApp } from './native-fs';
 import type { LocalFile } from './filesystem';
 import { metadataMatches, parseMetadataSearch, readDocumentMetadata, writeDocumentMetadata, type DocumentMetadata, type MetadataChanges } from './document-metadata';
 import { retrieveKnowledge } from './knowledge-retrieval';
+import { imageFormat } from './images';
+import { mediaKind, mediaType } from './media';
 import { directiveReference } from './command-completion';
 import { symbolShorthands } from './symbol-shorthand';
 
@@ -37,7 +39,8 @@ export interface AgentHost {
   changed(remap?: (id: string) => string, removed?: StateNode): Promise<void>;
 }
 export interface AgentRequest { id?: number; profile: string; tool: string; arguments?: Record<string, unknown> }
-export interface AgentResponse { text: string; isError: boolean }
+/** `content` carries MCP image blocks the agent can see, alongside the text. */
+export interface AgentResponse { text: string; isError: boolean; content?: { type: 'image'; data: string; mimeType: string }[] }
 
 /** A refusal the agent should read, as opposed to a failure while doing the work. */
 class Refusal extends Error {
@@ -49,6 +52,27 @@ const MAX_READ_LIMIT = 200_000;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const SEARCH_TIME = 60_000;
+/** Largest media file an agent may add, replace, or read as base64. */
+const MAX_BINARY_BYTES = 25 * 1024 * 1024;
+/** Largest image returned as an image the agent can see. */
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const visibleImageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+/** A file shown by its bytes rather than its text: an editable image or other media. */
+const isBinaryFile = (node: StateNode) => !!node.media || !!imageFormat(node.name);
+function bytesFrom(base64: string) {
+  const clean = base64.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || clean.length % 4 === 1) throw new Refusal('content_base64 must be standard base64.');
+  if (clean.length * 3 / 4 > MAX_BINARY_BYTES + 3) throw new Refusal(`media files may be at most ${MAX_BINARY_BYTES / 1024 / 1024} MB.`);
+  const binary = atob(clean);
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+async function base64From(blob: Blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  return btoa(binary);
+}
 
 const string = (args: Record<string, unknown>, key: string, required = true) => {
   const value = args[key];
@@ -172,19 +196,23 @@ class Call {
   }
 
   describe(node: StateNode, relation?: 'child' | 'link') {
+    const media = node.media ?? (node.kind === 'file' && imageFormat(node.name) ? 'image' : undefined);
     return {
-      uri: node.uri, name: node.name, kind: node.kind === 'directory' ? 'folder' : 'file',
+      uri: node.uri, name: node.name, kind: node.kind === 'directory' ? 'folder' : 'file', ...(media ? { media } : {}),
       path: this.workspace.label(node), access: accessLabel(this.access(node.id)), ...(relation ? { relation } : {})
     };
   }
 
   text(node: StateNode) { return readText(this.workspace, node); }
 
-  async write(node: StateNode, text: string) {
+  async write(node: StateNode, text: string | Uint8Array<ArrayBuffer>) {
     const handle = await this.workspace.handle(node.id) as LocalFile;
-    const format = this.workspace.format(node.id) ?? await inspectText(handle);
-    if (!format) throw new Refusal(`${node.name} is not a text file.`);
-    const content = () => encodedChunks([text.replace(/\r\n?/g, '\n')], format);
+    let content: () => Iterable<Uint8Array<ArrayBuffer> | string>;
+    if (typeof text === 'string') {
+      const format = this.workspace.format(node.id) ?? await inspectText(handle);
+      if (!format) throw new Refusal(`${node.name} is not a text file.`);
+      content = () => encodedChunks([text.replace(/\r\n?/g, '\n')], format);
+    } else content = () => [text];
     const repository = this.workspace.github(node.sourceId);
     if (repository) {
       const path = node.path.join('/');
@@ -246,6 +274,17 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     if (id === ROOT) throw new Refusal('home is a folder. use list to see what is inside.');
     const node = await call.node(id);
     await call.approve('read', `read ${call.workspace.label(node)}`);
+    if (node.kind === 'file' && isBinaryFile(node)) {
+      const file = await (await call.workspace.handle(node.id) as LocalFile).getFile();
+      const type = mediaType(node.name);
+      const details = { uri: node.uri, name: node.name, path: call.workspace.label(node), media: node.media ?? 'image', type, bytes: file.size };
+      if (visibleImageTypes.has(type) && file.size <= MAX_IMAGE_BYTES) {
+        return { ...details, note: 'the image follows.', mcpContent: [{ type: 'image', data: await base64From(file), mimeType: type }] };
+      }
+      if (call.args.include_base64 !== true) return { ...details, note: 'pass include_base64: true for its bytes.' };
+      if (file.size > MAX_BINARY_BYTES) throw new Refusal(`${node.name} is larger than ${MAX_BINARY_BYTES / 1024 / 1024} MB, too large to return.`);
+      return { ...details, content_base64: await base64From(file) };
+    }
     const { text } = await call.text(node);
     const offset = integer(call.args, 'offset', 0);
     const limit = Math.max(1, integer(call.args, 'limit', READ_LIMIT, MAX_READ_LIMIT));
@@ -357,9 +396,18 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const kind = string(call.args, 'kind', false) ?? 'file';
     if (kind !== 'file' && kind !== 'folder') throw new Refusal('kind must be file or folder.');
     const content = string(call.args, 'content', false);
-    if (content !== undefined && kind === 'folder') throw new Refusal('a folder has no content.');
-    await call.approve('create', `create ${kind} “${name}” in ${parent ? call.workspace.label(parent) : 'home'}`);
-    const type = assetTypes.find((item) => item.id === (kind === 'folder' ? 'folder' : 'text'))!;
+    const encoded = string(call.args, 'content_base64', false);
+    if ((content !== undefined || encoded !== undefined) && kind === 'folder') throw new Refusal('a folder has no content.');
+    if (content !== undefined && encoded !== undefined) throw new Refusal('give content or content_base64, not both.');
+    if (encoded !== undefined && !mediaKind(name)) throw new Refusal('content_base64 is for media files: images, video, audio, and PDF. name the file with its extension, such as photo.png, or give text as content.');
+    if (encoded === undefined && kind === 'file' && mediaKind(name) && !/\.svg$/i.test(name)) {
+      throw new Refusal(`${name} is a media file. give its bytes as content_base64.`);
+    }
+    const bytes = encoded === undefined ? undefined : bytesFrom(encoded);
+    await call.approve('create', `create ${kind} “${name}” in ${parent ? call.workspace.label(parent) : 'home'}${bytes ? ` (${bytes.length} bytes)` : ''}`);
+    // Media are created with their bytes, so Notework recognizes them from the start.
+    const type = bytes ? { id: 'media', label: 'media file', kind: 'file' as const, initialContent: () => bytes }
+      : assetTypes.find((item) => item.id === (kind === 'folder' ? 'folder' : 'text'))!;
     const node = await createAsset(call.workspace, parent, name, type);
     if (!parent) {
       // What a profile creates at home stays usable by it; home items otherwise start off.
@@ -375,10 +423,19 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     call.action('edit');
     const id = call.resolve(string(call.args, 'uri'));
     call.need(id, 'write');
-    const content = string(call.args, 'content')!;
+    const encoded = string(call.args, 'content_base64', false);
     const node = await call.node(id);
     if (node.kind !== 'file') throw new Refusal(`${node.name} is a folder.`);
     call.notEditing(id);
+    if (isBinaryFile(node)) {
+      if (encoded === undefined) throw new Refusal(`${node.name} is a media file. give its new bytes as content_base64.`);
+      const bytes = bytesFrom(encoded);
+      await call.approve('edit', `replace all of ${call.workspace.label(node)} (${bytes.length} bytes)`, { id });
+      await call.write(node, bytes);
+      return { written: call.describe(node), bytes: bytes.length };
+    }
+    if (encoded !== undefined) throw new Refusal(`${node.name} is a text file. give its new text as content.`);
+    const content = string(call.args, 'content')!;
     const { text } = await call.text(node);
     await call.approve('edit', `replace all of ${call.workspace.label(node)} (${content.length} characters)`, { id, node, text });
     await call.write(node, content);
@@ -514,7 +571,8 @@ export async function agentInstructions(workspace: Workspace, profile: AgentProf
     '- use retrieve for compact ranked knowledge, search to find resources, and read for a whole document.',
     '- prefer edit for small changes: write replaces a whole document. text always uses \\n line endings.',
     '- use the metadata tool for tags, aliases, summaries, and retrieval inclusion instead of editing those lines.',
-    '- only text documents are visible. images, other binary files, and .git folders are hidden.',
+    '- text documents and media files (images, video, audio, PDF) are visible. read returns PNG, JPEG, GIF, and WebP images as images, and other media as details, with base64 bytes on request.',
+    '- to add or replace a media file, give its bytes as content_base64 (up to 25 MB) and name it with its extension. other binary files and .git folders are hidden.',
     '- a document open in Notework\'s editor cannot be changed until the person closes it. some actions wait for the person to approve them.',
     '- when a call is refused, report its message. the person controls access in Notework\'s agent settings; do not look for a way around it.',
     '',
@@ -584,7 +642,9 @@ export async function runAgentTool(host: AgentHost, request: AgentRequest): Prom
       result = await next;
     } else result = await run();
     log('done');
-    return { text: JSON.stringify(result, null, 2), isError: false };
+    const content = result.mcpContent as AgentResponse['content'];
+    delete result.mcpContent;
+    return { text: JSON.stringify(result, null, 2), isError: false, ...(content ? { content } : {}) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     log(error instanceof Refusal ? error.outcome : 'failed', message);

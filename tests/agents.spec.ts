@@ -15,7 +15,8 @@ test.beforeEach(async ({ page }) => {
   page.on('pageerror', (error) => errors.push(error.message));
   (page as Page & { errors?: string[] }).errors = errors;
   await page.addInitScript(() => {
-    type Item = { kind: 'file' | 'directory'; content?: string };
+    // Bytes that are not UTF-8 are kept raw so binary media round-trip.
+    type Item = { kind: 'file' | 'directory'; content?: string; raw?: number[] };
     const load = (): Record<string, Item> => JSON.parse(localStorage.getItem('native-fs') ?? 'null') ?? {};
     const save = (fs: Record<string, Item>) => localStorage.setItem('native-fs', JSON.stringify(fs));
     const name = (path: string) => path.split('/').at(-1)!;
@@ -44,9 +45,15 @@ test.beforeEach(async ({ page }) => {
           case 'fs_granted': return path.startsWith(documents);
           case 'fs_grant': return null;
           case 'fs_list': need(path); return children(fs, path);
-          case 'fs_stat': need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return { kind: fs[path].kind, size: (fs[path].content ?? '').length, modified: 1 };
-          case 'fs_read': state.nativeReads++; need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return new TextEncoder().encode(fs[path].content).buffer;
-          case 'fs_write': need(path); fs[path] = { kind: 'file', content: new TextDecoder().decode(args as Uint8Array) }; save(fs); return null;
+          case 'fs_stat': need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return { kind: fs[path].kind, size: fs[path].raw?.length ?? (fs[path].content ?? '').length, modified: 1 };
+          case 'fs_read': state.nativeReads++; need(path); if (!fs[path]) fail('NotFoundError', 'missing'); return (fs[path].raw ? new Uint8Array(fs[path].raw) : new TextEncoder().encode(fs[path].content)).buffer;
+          case 'fs_write': {
+            need(path);
+            const bytes = args as Uint8Array;
+            try { fs[path] = { kind: 'file', content: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }; }
+            catch { fs[path] = { kind: 'file', raw: Array.from(bytes) }; }
+            save(fs); return null;
+          }
           case 'fs_create': need(path); fs[path] = { kind: 'file', content: '' }; save(fs); return null;
           case 'fs_mkdir': need(path); fs[path] = { kind: 'directory' }; save(fs); return null;
           case 'fs_remove': need(path); for (const item of Object.keys(fs)) if (item === path || item.startsWith(path + '/')) delete fs[item]; save(fs); return null;
@@ -68,7 +75,7 @@ async function agent(page: Page, profile: string, tool: string, args: Record<str
   const id = nextId++;
   await page.evaluate((detail) => document.dispatchEvent(new CustomEvent('notework-agent-request', { detail })), { id, profile, tool, arguments: args });
   await expect.poll(() => page.evaluate((id) => !!(window as unknown as { agentReplies: Record<number, unknown> }).agentReplies[id], id), { timeout: 15_000 }).toBe(true);
-  const reply = await page.evaluate((id) => (window as unknown as { agentReplies: Record<number, { text: string; isError: boolean }> }).agentReplies[id], id);
+  const reply = await page.evaluate((id) => (window as unknown as { agentReplies: Record<number, { text: string; isError: boolean; content?: unknown[] }> }).agentReplies[id], id);
   return { ...reply, json: reply.isError || tool === 'instructions' ? undefined : JSON.parse(reply.text) };
 }
 
@@ -212,6 +219,58 @@ test('agents are told the live document syntax, their profile, and the person’
   await button(page, 'stop using instructions document').click();
   await expect(page.getByLabel('agent instructions', { exact: true })).not.toContainText('always cite sources.');
   expect((await agent(page, profile, 'instructions')).text).not.toContain('the person\'s instructions');
+});
+
+// A 1×1 PNG and a few bytes that are not text, standing in for a video.
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const video = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0xff, 0xfe, 0x80, 0x81]).toString('base64');
+
+test('agents add, read, and replace media files, which the person views read-only', async ({ page }) => {
+  await openAgents(page);
+  await button(page, 'agent gateway: off').click();
+  const profile = await createProfile(page, 'media agent');
+  for (const action of ['read files and folders', 'create files and folders', 'edit file contents']) await choose(page, action, 'allow');
+  await button(page, 'create and link at home: off').click();
+
+  // Media need their bytes; text stays text.
+  expect((await agent(page, profile, 'create', { name: 'photo.png', content: 'not an image' })).text).toContain('give its bytes as content_base64');
+  expect((await agent(page, profile, 'create', { name: 'notes.txt', content_base64: png })).text).toContain('content_base64 is for media files');
+  expect((await agent(page, profile, 'create', { name: 'bad.png', content_base64: '***' })).text).toContain('must be standard base64');
+
+  const image = await agent(page, profile, 'create', { name: 'photo.png', content_base64: png });
+  expect(image.isError).toBe(false);
+  expect(image.json.created).toMatchObject({ name: 'photo.png', media: 'image' });
+  const clip = await agent(page, profile, 'create', { name: 'clip.mp4', content_base64: video });
+  expect(clip.json.created).toMatchObject({ name: 'clip.mp4', kind: 'file', media: 'video' });
+  expect((await agent(page, profile, 'list')).json.items.map((item: { name: string }) => item.name).sort()).toEqual(['clip.mp4', 'photo.png']);
+
+  // Images come back as images the agent can see; other media as details, with bytes on request.
+  const seen = await agent(page, profile, 'read', { uri: image.json.created.uri });
+  expect(seen.content).toEqual([{ type: 'image', data: png, mimeType: 'image/png' }]);
+  expect(seen.json).toMatchObject({ media: 'image', type: 'image/png', bytes: 70 });
+  const details = await agent(page, profile, 'read', { uri: clip.json.created.uri });
+  expect(details.json).toMatchObject({ media: 'video', type: 'video/mp4', bytes: 12, note: 'pass include_base64: true for its bytes.' });
+  expect(details.content).toBeUndefined();
+  expect((await agent(page, profile, 'read', { uri: clip.json.created.uri, include_base64: true })).json.content_base64).toBe(video);
+
+  // Media are replaced whole, never edited as text.
+  expect((await agent(page, profile, 'edit', { uri: clip.json.created.uri, old_text: 'a', new_text: 'b' })).text).toContain('not a text file');
+  expect((await agent(page, profile, 'write', { uri: clip.json.created.uri, content: 'text' })).text).toContain('give its new bytes as content_base64');
+  const shorter = Buffer.from([0x00, 0x00, 0x00, 0x18, 0xff]).toString('base64');
+  expect((await agent(page, profile, 'write', { uri: clip.json.created.uri, content_base64: shorter })).json).toMatchObject({ bytes: 5 });
+  expect((await agent(page, profile, 'read', { uri: clip.json.created.uri, include_base64: true })).json.content_base64).toBe(shorter);
+
+  // The person sees the video as a file and opens it read-only.
+  await button(page, 'back to agent profiles').click();
+  await button(page, 'close app settings').click();
+  await button(page, 'child: clip.mp4').click();
+  await expect(page.locator('.file-preview video')).toHaveCount(1);
+  await button(page, 'open').first().click();
+  const viewer = page.getByRole('group', { name: 'viewer toolbar' });
+  await expect(viewer).toContainText('clip.mp4 · read-only');
+  await expect(page.getByLabel('video clip.mp4')).toHaveAttribute('controls', '');
+  await viewer.getByRole('button', { name: 'exit' }).click();
+  await expect(viewer).toHaveCount(0);
 });
 
 test('resource access is inherited, can be set differently inside a folder, and follows renames', async ({ page }) => {

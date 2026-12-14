@@ -6,6 +6,7 @@ import { decodedChunks, HiddenResource, inspectText, type TextFormat } from './t
 import { metadataMatches, parseMetadataSearch, readDocumentMetadata } from './document-metadata';
 import { GitHubFile, GitHubDirectory, type GitHubRepository } from './github/repository';
 import type { GitHubConnection } from './github/api';
+import { mediaKind, type MediaKind } from './media';
 
 export const ROOT = 'root';
 /**
@@ -52,6 +53,8 @@ export interface StateNode {
   name: string;
   kind: 'file' | 'directory';
   drawing?: boolean;
+  /** Binary media, shown in a read-only viewer. */
+  media?: MediaKind;
   modified?: number;
   storage: Storage;
   uri: string;
@@ -68,6 +71,7 @@ export class Workspace {
   readonly known = new Map<string, StateNode>();
   private handles = new Map<string, LocalHandle>();
   private drawings = new Set<string>();
+  private media = new Set<string>();
   /** Size and time of SVG files last recognized as drawings, where reading one costs its whole contents. */
   private drawingStats = new Map<string, string>();
   private formats = new Map<string, TextFormat>();
@@ -105,6 +109,7 @@ export class Workspace {
     const node: StateNode = {
       id: nodeId(sourceId, path), sourceId, path, name: handle.name, kind: handle.kind,
       drawing: this.drawings.has(nodeId(sourceId, path)),
+      ...(this.media.has(nodeId(sourceId, path)) ? { media: mediaKind(handle.name) } : {}),
       storage: source.storage ?? 'local',
       uri: source.uri! + (path.length ? '/' + path.map(encodeURIComponent).join('/') : '')
     };
@@ -200,8 +205,10 @@ export class Workspace {
       }
       this.drawings.delete(id);
       const format = await inspectText(handle, this.formats.get(id) ?? this.data.formats?.[id]);
-      if (!format) { this.known.delete(id); this.handles.delete(id); throw new HiddenResource('not a decodable text resource.'); }
-      this.setFormat(id, format);
+      // Text is decided by content: a PDF's text source stays text. Binary media are shown read-only.
+      if (format) { this.media.delete(id); this.setFormat(id, format); return; }
+      if (mediaKind(handle.name)) { this.media.add(id); return; }
+      this.known.delete(id); this.handles.delete(id); throw new HiddenResource('not a decodable text resource.');
     } else {
       const iterator = handle.values();
       try { await iterator.next(); } finally { await iterator.return?.(); }
@@ -474,7 +481,9 @@ export class Workspace {
       if (selected.has(id)) continue;
       selected.add(id);
       const resource = resources.get(id);
-      if (resource?.handle.kind === 'file' && !imageFormat(resource.handle.name)) {
+      // Images, video and audio have no text to search; a PDF may be text source.
+      const kind = resource && mediaKind(resource.handle.name);
+      if (resource?.handle.kind === 'file' && !imageFormat(resource.handle.name) && (!kind || kind === 'pdf')) {
         const { source, path, handle } = resource;
         // Unvalidated metadata stays out of the shared, validated node cache.
         files.push({ node: { id, sourceId: source.id, path, name: handle.name, kind: 'file',
