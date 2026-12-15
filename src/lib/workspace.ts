@@ -379,9 +379,9 @@ export class Workspace {
       const missing = this.missingNode(missingId);
       if (missing && parentId(missing) === id && !children.some((item) => item.id === missing.id)) children.push(missing);
     }
-    return children.sort((a, b) =>
-      Number(b.kind === 'directory') - Number(a.kind === 'directory') ||
-      a.name.localeCompare(b.name, undefined, { numeric: true }));
+    // A page folder's .main and .visual documents come first, then folders, then other files.
+    const rank = (node: StateNode) => node.kind === 'file' && /\.(main|visual)$/i.test(node.name) ? 0 : node.kind === 'directory' ? 1 : 2;
+    return children.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
   }
 
   /** `direct` lists the folder's own children, hidden ones included; `directError` is why it could not. */
