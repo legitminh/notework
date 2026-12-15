@@ -1,6 +1,6 @@
 # Notework
 
-A local-first network of text documents and folders, built with SvelteKit 3, Svelte 5, TypeScript, Vite, CodeMirror, and the [Keyflow](https://github.com/legitminh/keyflow) library. You can also connect a GitHub repository as a folder.
+A local-first network of text documents and folders, built with SvelteKit 3, Svelte 5, TypeScript, Vite, CodeMirror, and the [Keyflow](https://github.com/legitminh/keyflow) library. You can also connect a GitHub repository, a Google Drive, or a OneDrive as a folder.
 
 ## Run
 
@@ -124,6 +124,15 @@ Notework checks connected GitHub branches every four seconds by default. Change 
 The repository appears under Home. Notework checks for upstream changes on startup and when opening a repository folder or file. Autosave, **Cmd/Ctrl+S**, and Vim `:w` keep a draft in the browser. **Exit** publishes the finished edit as one `edit: filename` commit. Exit first saves an immutable sync job in IndexedDB and returns to navigation. The bottom progress bar reports publishing while navigation and editing remain available. Closing the tab leaves the job queued; startup, reconnecting, and periodic retries resume it. Newer autosaves are preserved while an older snapshot publishes. If GitHub has changed the same file since it was opened, the bottom bar offers **Review GitHub conflict** without interrupting the current editor. Open it when convenient, edit either version in the side-by-side dialog, and choose which to keep. Cancel or a failed push leaves the draft and sync job available for retry. Pending publication protects the same file from deletion or rename until sync finishes. Empty folders use a hidden `.gitkeep` file so they persist in Git.
 
 An editor reopened from a pending draft remembers the exact content it started from. When that earlier draft finishes publishing, further edits continue from it without a false conflict. Delayed branch reads cannot replace a snapshot published while they were in flight. Divergent upstream edits still require conflict review.
+
+## Google Drive and OneDrive folders
+
+Open **App settings → link resource → Google Drive** (or **OneDrive**) and log in. Then browse to a folder and **link** it, or choose **link whole Google Drive** at the top. The linked folder appears under Home and behaves like any other folder: text and media open as usual, edits save straight to the drive, and new files and folders are created there. Google Docs, Sheets, shortcuts, and OneNote notebooks have no file contents, so they are hidden. Deleting moves items to the drive's trash or recycle bin. Unlinking removes only Notework's cached copy.
+
+Notework keeps the listing and every file it has read in this app's IndexedDB, so linked folders open from cache and stay readable offline. On startup, and at most every 30 seconds while the app is visible, it asks the provider's change feed (Drive `changes`, Graph `delta`) what changed and applies only that, including moves into and out of the linked folder. A save is refused when the file changed on the drive since Notework last read it. OneDrive checks this atomically with `If-Match`; Google Drive has no conditional upload, so Notework compares the head revision just before writing. The editor keeps your edits open either way. File contents travel only between this app and Google or Microsoft.
+
+Login uses OAuth authorization codes with PKCE. In the web app, the browser goes to Google or Microsoft and returns to Notework, and the one-time code is exchanged through the same login relay as GitHub, which adds the client secret. The native app opens the consent page in your browser and receives the code on a one-time loopback address (`native/src-tauri/src/cloud.rs`). Google requests go through the relay, and Microsoft requests go straight to Microsoft as a public client. Setting up the app registrations is described in [`docs/cloud-drives.md`](docs/cloud-drives.md).
+
 
 Missing resources are checked on startup, navigation/refresh, window focus, and every five seconds while the app is visible. Confirmed missing files/folders, descendants, incoming/outgoing edges, root shortcuts, and caches are pruned and the cleaned graph is saved. If the active resource disappears, navigation returns home. A denied permission or quota error does not count as deletion. OS changes between checks can only be discovered at the next check.
 

@@ -1,6 +1,9 @@
 import { emptyWorkspace, Workspace, type Source, type WorkspaceData } from './workspace';
 import { clearRepository } from './github/storage';
 import { GitHubDirectory, GitHubRepository } from './github/repository';
+import { CloudDirectory, CloudDrive } from './cloud/drive';
+import { clearDrive } from './cloud/storage';
+import { isCloudStorage } from './cloud/providers';
 import { isNativeApp, nativeDocuments, reviveNative } from './native-fs';
 import type { LocalDirectory, LocalHandle } from './filesystem';
 
@@ -73,6 +76,10 @@ async function restoreSource(source: StoredSource): Promise<Source> {
   if (source.storage === 'github') {
     if (!source.github) throw new Error('missing GitHub connection.');
     return { ...source, handle: (await GitHubRepository.restore(source.id, source.github)).root };
+  }
+  if (isCloudStorage(source.storage)) {
+    if (!source.cloud) throw new Error('missing cloud drive connection.');
+    return { ...source, handle: (await CloudDrive.restore(source.id, source.cloud)).root };
   }
   const kind = source.kind ?? source.handle?.kind;
   if (source.storage === 'native') {
@@ -157,6 +164,9 @@ export async function loadWorkspace(): Promise<WorkspaceData> {
   for (const source of removed) if (source.handle instanceof GitHubDirectory) {
     await source.handle.repository.disconnect();
     await clearRepository(source.id);
+  } else if (source.handle instanceof CloudDirectory) {
+    source.handle.drive.disconnect();
+    await clearDrive(source.id);
   }
   await saveWorkspace(workspace.data);
   if (migrated.length) {

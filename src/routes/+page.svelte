@@ -24,6 +24,11 @@
   import Action from '../lib/components/Action.svelte';
   import CreateAsset from '../lib/components/CreateAsset.svelte';
   import GitHubSettings from '../lib/components/GitHubSettings.svelte';
+  import CloudSettings from '../lib/components/CloudSettings.svelte';
+  import { CloudDirectory, CloudDrive } from '../lib/cloud/drive';
+  import { clearDrive } from '../lib/cloud/storage';
+  import { claimCloudRedirect } from '../lib/cloud/auth';
+  import { cloudUri, isCloudStorage, providerStorage, type CloudConnection, type CloudProvider } from '../lib/cloud/providers';
   import GitHubConflictDialog from '../lib/components/GitHubConflictDialog.svelte';
   import GitHubReconnectDialog from '../lib/components/GitHubReconnectDialog.svelte';
   import StorageNotice from '../lib/components/StorageNotice.svelte';
@@ -93,7 +98,9 @@
   let mainFiles = $state.raw(new Map<string, StateNode>());
   let rootIds = $state.raw<string[]>([]);
   let permissions = $state<Record<string, PermissionState>>({});
-  let panel = $state<'settings' | 'configure' | 'selection' | 'github' | null>(null);
+  let panel = $state<'settings' | 'configure' | 'selection' | 'github' | 'cloud' | null>(null);
+  let cloudProvider = $state<CloudProvider>('google');
+  let cloudError = $state.raw<unknown>();
   let loading = $state(true);
   let busy = $state(false);
   let picking = $state(false);
@@ -127,6 +134,7 @@
   let checkingGitHub = false;
   let githubPausedUntil = 0;
   const githubPollFailures = new Map<string, { count: number; next: number }>();
+  const cloudPolled = new Map<string, number>();
   $effect(() => {
     const timer = setInterval(() => { void checkGitHubUpdates(); }, Math.min(2_147_483_647, githubPollSeconds * 1000));
     return () => clearInterval(timer);
@@ -150,6 +158,22 @@
           githubPollFailures.set(source.id, { count, next: Math.max(required, Date.now() + Math.min(900_000, 60_000 * 2 ** Math.min(4, count - 1))) });
           recordGitHubError(error);
           if (required) { githubPausedUntil = required; break; }
+        }
+      }
+      for (const source of workspace.data.sources) {
+        const drive = workspace.cloud(source.id);
+        // Drive and Graph quotas are per person: check at most every 30 seconds.
+        if (!drive || Date.now() < Math.max(githubPollFailures.get(source.id)?.next ?? 0, (cloudPolled.get(source.id) ?? 0) + Math.max(30_000, githubPollSeconds * 1000))) continue;
+        cloudPolled.set(source.id, Date.now());
+        try {
+          changed = await drive.sync() || changed;
+          githubPollFailures.delete(source.id);
+          if (cloudError) cloudError = undefined;
+        } catch (error) {
+          if (workspace.cloud(source.id) !== drive) continue;
+          const count = (githubPollFailures.get(source.id)?.count ?? 0) + 1;
+          githubPollFailures.set(source.id, { count, next: Date.now() + Math.min(900_000, 60_000 * 2 ** Math.min(4, count - 1)) });
+          cloudError = error;
         }
       }
       if (changed) { githubPullRevision++; await refresh(); }
@@ -230,13 +254,13 @@
   let panelElement = $state<HTMLDivElement>();
   type SettingsSection = 'sources' | 'extensions' | 'appearance' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export' | 'models' | 'agents';
   const settingsSections: { id: SettingsSection; label: string; description: string }[] = [
-    { id: 'sources', label: 'link resource', description: 'link a folder or file from this computer or a GitHub repository, choose what home shows, and manage linked resources.' },
+    { id: 'sources', label: 'link resource', description: 'link a folder or file from this computer, a GitHub repository, Google Drive, or OneDrive, choose what home shows, and manage linked resources.' },
     { id: 'extensions', label: 'extensions', description: 'install and manage verified local support for additional file types.' },
     { id: 'appearance', label: 'appearance', description: 'color theme, type size, and fonts.' },
     { id: 'keyboard', label: 'keyboard', description: 'key labels, shortcut keys, and the virtual keyboard.' },
     { id: 'text-editor', label: 'text editor', description: 'font, line display, Vim mode, wrapping, and pretty display.' },
     { id: 'image-editor', label: 'image editor', description: 'drawing input and brush slots.' },
-    { id: 'saving', label: 'saving and sync', description: 'autosave timing and GitHub update checks.' },
+    { id: 'saving', label: 'saving and sync', description: 'autosave timing and GitHub and cloud drive update checks.' },
     { id: 'export', label: 'export', description: 'PDF export margins.' },
     { id: 'models', label: 'model connections', description: 'connect Ollama and OpenAI-compatible models for the built-in assistant.' },
     { id: 'agents', label: 'agent access', description: 'let agents such as Claude Code read and change your resources through a local MCP gateway, with what each may do and use set per profile.' },
@@ -326,11 +350,13 @@
       if (mode.endsWith('-tags')) tagSearch = true; else contentSearch = true;
     } else globalSearch = true;
   }
-  const canCreateHere = $derived(current?.storage === 'github' || (current?.storage === 'local' ? supported : appStorage));
+  const canCreateHere = $derived(current?.storage === 'github' || isCloudStorage(current?.storage) || (current?.storage === 'local' ? supported : appStorage));
   const source = $derived(workspace.data.sources.find((item) => item.id === current?.sourceId));
   const connectedSources = $derived.by(() => { graphRevision; return [...workspace.data.sources]; });
   const githubSources = $derived(connectedSources.filter((item) => item.storage === 'github'));
   const githubRoot = $derived(current?.storage === 'github' && !current.path.length);
+  const cloudSources = $derived(connectedSources.filter((item) => item.storage === providerStorage(cloudProvider)));
+  const cloudRoot = $derived(isCloudStorage(current?.storage) && !current.path.length);
   const needsPermission = $derived(source?.storage === 'local' && permissions[source.id] !== 'granted');
   const canDeleteCurrent = $derived(!!current && (current.missing || canDeleteResource(workspace, current)));
   const directChildIds = $derived(new Set(current ? children.map((child) => child.id) : rootIds));
@@ -398,7 +424,11 @@
       // Returning from GitHub's login page: start finishing the login before the address loses its code.
       // GitHub's app install page also returns here (setup URL) after repositories are allowed.
       const githubInstalled = new URLSearchParams(location.search).has('setup_action');
-      const githubReturn = isNativeApp() ? Promise.resolve({ account: undefined }) : finishRedirectLogin()
+      // A Google Drive or OneDrive login returns the same way. It claims only a login this tab started.
+      const cloudReturnProvider = sessionProvider();
+      const cloudClaim = isNativeApp() ? undefined : claimCloudRedirect();
+      const cloudReturn = cloudClaim?.then(() => ({ error: undefined as unknown }), (error: unknown) => ({ error }));
+      const githubReturn = isNativeApp() || cloudClaim ? Promise.resolve({ account: undefined }) : finishRedirectLogin()
         .then((account) => ({ account, error: undefined as unknown }), (error: unknown) => ({ account: undefined, error }));
       try { workspace = new Workspace(await loadWorkspace()); }
       catch { storageMessage = 'browser storage is unavailable. connections and settings will last only for this tab.'; }
@@ -406,6 +436,8 @@
       const failed = synced.find((result) => result.status === 'rejected' && result.reason instanceof GitHubApiError && result.reason.canReconnect)
         ?? synced.find((result) => result.status === 'rejected');
       if (failed?.status === 'rejected') recordGitHubError(failed.reason);
+      // Cloud drives open from their saved listing; a first listing or new changes arrive in the background.
+      void syncCloudDrives();
       await workspace.pruneMissing();
       // Every app starts with the introduction at home, once; app settings can restore it.
       if (appStorage && !introductionAdded()) {
@@ -423,6 +455,11 @@
       const returned = await githubReturn;
       if ('error' in returned && returned.error) githubError = returned.error;
       if (returned.account || githubInstalled || ('error' in returned && returned.error)) await showGitHubSettings();
+      if (cloudReturn) {
+        const { error } = await cloudReturn;
+        cloudError = error;
+        await showCloudSettings(cloudReturnProvider ?? 'google');
+      }
       await sync.restore();
     })();
     // A slow refresh must finish before the next poll: each refresh cancels the one before it.
@@ -963,7 +1000,7 @@
 
   /** Show the top settings screen, or one category's screen. `from` refocuses the category being left. */
   async function showSettings(section: SettingsSection | null, from?: SettingsSection | null) {
-    const entering = panel !== 'settings' && panel !== 'github';
+    const entering = panel !== 'settings' && panel !== 'github' && panel !== 'cloud';
     settingsSection = section; panel = 'settings';
     if (entering) await refresh();
     await enterSettingsScreen(from ? settingsSections.find((item) => item.id === from)?.label : undefined);
@@ -972,6 +1009,16 @@
   async function showGitHubSettings() {
     panel = 'github';
     await enterSettingsScreen();
+  }
+
+  async function showCloudSettings(provider: CloudProvider) {
+    cloudProvider = provider; panel = 'cloud';
+    await enterSettingsScreen();
+  }
+
+  /** The provider of a cloud login this tab is returning from, read before the login is claimed. */
+  function sessionProvider(): CloudProvider | undefined {
+    try { return JSON.parse(sessionStorage.getItem('notework:cloud-login') ?? 'null')?.provider; } catch { return undefined; }
   }
 
   async function closeSettings() {
@@ -1384,6 +1431,7 @@
       githubPollFailures.delete(source.id);
       clearGitHubError(source.id);
       if (source.storage === 'github') await clearRepository(source.id);
+      if (source.handle instanceof CloudDirectory) { source.handle.drive.disconnect(); await clearDrive(source.id); }
     }
     await persist();
   }
@@ -1465,6 +1513,51 @@
     finally { busy = false; }
   }
 
+  async function syncCloudDrives() {
+    const synced = await Promise.allSettled(workspace.data.sources.map((item) => workspace.cloud(item.id)?.sync()));
+    const failed = synced.find((result) => result.status === 'rejected');
+    if (failed?.status === 'rejected') cloudError = failed.reason;
+    if (synced.some((result) => result.status === 'fulfilled' && result.value)) await refresh();
+  }
+
+  async function linkCloud(connection: CloudConnection) {
+    if (busy) return false;
+    busy = true; cloudError = undefined;
+    const id = crypto.randomUUID();
+    try {
+      if (workspace.data.sources.some((item) => item.uri === cloudUri(connection))) throw new Error(`${connection.name} is already linked.`);
+      const drive = await CloudDrive.connect(id, connection);
+      const node = workspace.connectCloud(drive);
+      try { await saveWorkspace(workspace.data); }
+      catch (error) { workspace.forget(node); throw error; }
+      panel = null;
+      return true;
+    } catch (error) {
+      await clearDrive(id).catch(() => {});
+      cloudError = error;
+      return false;
+    } finally {
+      busy = false;
+      await refresh();
+    }
+  }
+
+  async function disconnectCloud(id: string) {
+    const drive = workspace.cloud(id);
+    if (busy || !drive || !confirm(`unlink this folder? Notework will remove its cached files from this app. files on ${drive.label} will stay as they are.`)) return;
+    busy = true; cloudError = undefined;
+    try {
+      drive.disconnect();
+      await clearDrive(id);
+      workspace.forget(nodeId(id));
+      forgetVisits((visited) => isWithin(visited, nodeId(id)));
+      githubPollFailures.delete(id);
+      await saveWorkspace(workspace.data);
+      await refresh();
+    } catch (error) { cloudError = error; }
+    finally { busy = false; }
+  }
+
   async function refreshFolder() {
     if (busy) return;
     message = '';
@@ -1533,9 +1626,9 @@
               onVisualEditor={rawTextId === id ? () => { rawTextId = undefined; } : undefined} />
           {/if}
         {/key}
-      {:else if !current && (panel === 'settings' || panel === 'github')}
+      {:else if !current && (panel === 'settings' || panel === 'github' || panel === 'cloud')}
         <div class="settings-page" bind:this={settingsElement}>
-          {#if panel === 'settings'}{@render settingsContents()}{:else}{@render githubContents()}{/if}
+          {#if panel === 'settings'}{@render settingsContents()}{:else if panel === 'cloud'}{@render cloudContents()}{:else}{@render githubContents()}{/if}
           {#if message}<StorageNotice error={message} />{/if}
         </div>
       {:else}
@@ -1563,6 +1656,8 @@
             {/if}
             {#if githubRoot}
               <Action label="GitHub repositories" onSelect={() => togglePanel('github')} disabled={busy || loading} />
+            {:else if cloudRoot}
+              <Action label={`${storageLabel(current.storage)} settings`} onSelect={() => { cloudProvider = current!.storage === 'gdrive' ? 'google' : 'microsoft'; void togglePanel('cloud'); }} disabled={busy || loading} />
             {:else}
               <Action label="rename" onSelect={askRename} disabled={busy || loading || current.missing} />
               <Action label={`relocate this ${resourceType}`} onSelect={startRelocate} disabled={busy || !!relocateTarget || current.missing} />
@@ -1571,7 +1666,7 @@
             {#if current.kind === 'directory'}
               <Action label="start multiselect" onSelect={startMultiselect} disabled={busy || loading || choosing} />
             {/if}
-            {#if !githubRoot && !canDeleteCurrent && !current.missing}
+            {#if !githubRoot && !cloudRoot && !canDeleteCurrent && !current.missing}
               <p class="muted">reconnect this {resourceType} through its containing folder to delete it from Notework.</p>
             {/if}
           </section>
@@ -1595,6 +1690,8 @@
           </section>
         {:else if panel === 'github'}
           {@render githubContents()}
+        {:else if panel === 'cloud'}
+          {@render cloudContents()}
         {/if}
       </div>
       {/snippet}
@@ -1866,6 +1963,8 @@
           <Action label="local filesystem" onSelect={() => { panel = null; picking = true; }} disabled={!supported || loading || busy} />
         {/if}
         <Action label="GitHub" onSelect={() => { void showGitHubSettings(); }} disabled={loading || busy} />
+        <Action label="Google Drive" onSelect={() => { void showCloudSettings('google'); }} disabled={loading || busy} />
+        <Action label="OneDrive" onSelect={() => { void showCloudSettings('microsoft'); }} disabled={loading || busy} />
         {#if isNativeApp()}
           <p class="muted">native storage · new items at home are saved in Notework’s own folder on this device.</p>
         {:else if capacity}
@@ -1987,6 +2086,7 @@
           <input type="number" min="1" step="any" value={githubPollSeconds} oninput={(event) => updateGitHubInterval(event.currentTarget)} />
         </label>
         <p class="muted">default: 4 seconds. checks pause while offline or the app is hidden. unchanged repositories use conditional requests; rate limits pause checks automatically. open drafts are preserved.</p>
+        <p class="muted">Google Drive and OneDrive folders check for changes at most every 30 seconds, or at this interval when it is longer.</p>
       {:else if settingsSection === 'agents'}
         <AgentSettings {workspace} {graphRevision} />
       {:else if settingsSection === 'models'}
@@ -2033,6 +2133,12 @@
         <Control class="small-button" onclick={() => { void deleteFont(font); }} aria-label={`delete ${font.name}`}>delete</Control></div>
     {/each}
   {/if}
+{/snippet}
+{#snippet cloudContents()}
+  <Action label={current ? `back to configure ${resourceType}` : 'back to link resource'} keys={current || relocateTarget ? undefined : 'esc'} onSelect={() => { if (current) void togglePanel('configure'); else void showSettings('sources'); }} disabled={busy || loading} />
+  {#key cloudProvider}
+    <CloudSettings provider={cloudProvider} sources={cloudSources} {busy} error={cloudError} onLink={linkCloud} onDisconnect={disconnectCloud} />
+  {/key}
 {/snippet}
 {#snippet githubContents()}
   <Action label={current ? `back to configure ${resourceType}` : 'back to link resource'} keys={current || relocateTarget ? undefined : 'esc'} onSelect={() => { if (current) void togglePanel('configure'); else void showSettings('sources'); }} disabled={busy || loading} />

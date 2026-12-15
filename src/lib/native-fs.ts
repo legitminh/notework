@@ -174,6 +174,10 @@ export function reviveNative<T>(value: T): T {
 export const githubLogin = (step: 'code' | 'token' | 'refresh', params: Record<string, string>) => call<string>('github_login', { step, params });
 /** Open a GitHub login page in the system browser. The app accepts only https://github.com/login/ pages. */
 export const openGitHubLogin = (url: string) => call<void>('github_open', { url });
+/** Log in to a cloud drive in the system browser. The app adds a loopback redirect_uri and returns the provider's reply as JSON. */
+export const cloudLogin = (provider: 'google' | 'microsoft', params: Record<string, string>) => call<string>('cloud_login', { provider, params });
+/** Exchange or renew a cloud drive login. Google goes through the login relay, which holds its client secret. Returns the provider's JSON. */
+export const cloudToken = (provider: 'google' | 'microsoft', params: Record<string, string>) => call<string>('cloud_token', { provider, params });
 /** Bring the Notework window to the front, such as after GitHub approves a login. */
 export const focusApp = () => call<void>('app_focus');
 

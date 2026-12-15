@@ -1,4 +1,4 @@
-// Login relay for the Notework web app (a Cloudflare Worker).
+// Login relay for Notework (a Cloudflare Worker).
 //
 // GitHub's login endpoints do not send CORS headers, so a web page cannot call them.
 // This Worker forwards only GitHub's login requests. The web app logs in with GitHub's
@@ -7,11 +7,54 @@
 // requires the PKCE verifier only the page that started the login holds. The Worker
 // stores nothing and never sees file contents. The native app does not use it.
 //
+// It does the same for Google Drive and OneDrive logins (/google/token, /microsoft/token):
+// it adds the OAuth client secret to a code exchange or a renewal and forwards it to the
+// provider. File contents never pass through here; the app talks to the drives directly.
+// The native app sends Google requests here too (its Desktop client also has a secret);
+// native OneDrive logins are public clients and go straight to Microsoft.
+//
 // Deploy: create a Worker, paste this file, and set:
 //   ALLOWED_ORIGINS  variable: comma-separated web app origins, e.g. https://legitminh.github.io
 //   CLIENT_ID        variable: the Notework GitHub App's client ID
 //   CLIENT_SECRET    secret (encrypted): a client secret generated on the GitHub App's page
+// For Google Drive and OneDrive (docs/cloud-drives.md), also set:
+//   GOOGLE_WEB_CLIENT_ID, GOOGLE_DESKTOP_CLIENT_ID, MICROSOFT_CLIENT_ID   variables
+//   GOOGLE_WEB_CLIENT_SECRET, GOOGLE_DESKTOP_CLIENT_SECRET, MICROSOFT_CLIENT_SECRET   secrets
 // Then put the Worker's URL in GITHUB_APP.relay (src/lib/github/app.ts).
+
+const cloud = {
+  '/google/token': { url: 'https://oauth2.googleapis.com/token', clients: (env) => [
+    { id: env.GOOGLE_WEB_CLIENT_ID, secret: env.GOOGLE_WEB_CLIENT_SECRET, browser: true },
+    { id: env.GOOGLE_DESKTOP_CLIENT_ID, secret: env.GOOGLE_DESKTOP_CLIENT_SECRET, browser: false }
+  ] },
+  '/microsoft/token': { url: 'https://login.microsoftonline.com/common/oauth2/v2.0/token', clients: (env) => [
+    { id: env.MICROSOFT_CLIENT_ID, secret: env.MICROSOFT_CLIENT_SECRET, browser: true }
+  ] }
+};
+const cloudFields = ['client_id', 'grant_type', 'code', 'code_verifier', 'redirect_uri', 'refresh_token'];
+
+async function cloudToken(route, input, origin, env, cors) {
+  const headers = cors ?? {};
+  const client = route.clients(env).find((client) => client.id && client.id === input.get('client_id'));
+  // Browsers always send an Origin; the native app never does. Each client is used from one of them.
+  if (!client || client.browser !== !!origin || !client.secret) return new Response('unknown client', { status: 403, headers });
+  const grant = input.get('grant_type');
+  if (grant === 'authorization_code' ? !input.get('code') || !input.get('code_verifier') || !input.get('redirect_uri')
+    : grant !== 'refresh_token' || !input.get('refresh_token')) return new Response('invalid request', { status: 400, headers });
+  const body = new URLSearchParams();
+  for (const field of cloudFields) if (input.has(field)) body.set(field, input.get(field));
+  body.set('client_secret', client.secret);
+  const reply = await fetch(route.url, {
+    method: 'POST', redirect: 'manual',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Notework login relay' },
+    // No Origin: Microsoft refuses cross-origin redemption for confidential (Web) clients.
+    body
+  });
+  return new Response(await reply.text(), {
+    status: reply.status,
+    headers: { ...headers, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+  });
+}
 
 const routes = {
   '/login/device/code': ['client_id'],
@@ -34,6 +77,7 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors ?? {} });
 
     const path = new URL(request.url).pathname;
+    if (request.method === 'POST' && cloud[path]) return cloudToken(cloud[path], new URLSearchParams(await request.text()), origin, env, cors);
     const fields = routes[path];
     if (request.method !== 'POST' || !fields) return new Response('not found', { status: 404, headers: cors ?? {} });
 

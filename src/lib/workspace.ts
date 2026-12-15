@@ -6,6 +6,8 @@ import { decodedChunks, HiddenResource, inspectText, type TextFormat } from './t
 import { metadataMatches, parseMetadataSearch, readDocumentMetadata } from './document-metadata';
 import { GitHubFile, GitHubDirectory, type GitHubRepository } from './github/repository';
 import type { GitHubConnection } from './github/api';
+import { CloudDirectory, CloudFile, type CloudDrive } from './cloud/drive';
+import { cloudUri, type CloudConnection } from './cloud/providers';
 import { mediaKind, type MediaKind } from './media';
 
 export const ROOT = 'root';
@@ -14,16 +16,18 @@ export const ROOT = 'root';
  * `browser` is native storage in the PWA: app-owned OPFS. Both are app-owned and hold
  * what the person creates at home; `local` is a machine folder the person selected.
  */
-export type Storage = 'local' | 'browser' | 'native' | 'github';
+export type Storage = 'local' | 'browser' | 'native' | 'github' | 'gdrive' | 'onedrive';
 /** Storage kinds whose resources live in Notework's own app storage. */
 export const appOwned = (storage: Storage | undefined) => storage === 'browser' || storage === 'native';
-export const storageLabel = (storage: Storage) => storage === 'github' ? 'GitHub' : appOwned(storage) ? 'native storage' : 'computer storage';
+export const storageLabel = (storage: Storage) => storage === 'github' ? 'GitHub' : storage === 'gdrive' ? 'Google Drive'
+  : storage === 'onedrive' ? 'OneDrive' : appOwned(storage) ? 'native storage' : 'computer storage';
 export type AppLocation = { id: string; uri: string; storage: 'browser' | 'native' };
 export interface Source {
   id: string;
   handle: LocalHandle;
   storage?: Storage;
   github?: GitHubConnection;
+  cloud?: CloudConnection;
   uri?: string;
   /** Physical parent retained for a machine resource connected directly at home. */
   physicalParent?: LocalDirectory;
@@ -322,6 +326,20 @@ export class Workspace {
     return id;
   }
 
+  cloud(sourceId: string): CloudDrive | undefined {
+    const handle = this.data.sources.find((source) => source.id === sourceId)?.handle;
+    return handle instanceof CloudDirectory ? handle.drive : undefined;
+  }
+
+  connectCloud(drive: CloudDrive) {
+    const id = nodeId(drive.id);
+    this.data.sources.push({ id: drive.id, storage: drive.connection.provider === 'google' ? 'gdrive' : 'onedrive',
+      cloud: drive.connection, uri: cloudUri(drive.connection), handle: drive.root });
+    this.link(ROOT, id);
+    this.revision++;
+    return id;
+  }
+
   deletionParent(node: StateNode) {
     if (node.path.length) {
       const handle = this.handles.get(parentId(node));
@@ -562,7 +580,7 @@ export class Workspace {
       if (matches) {
         const node = filtersTags ? this.known.get(id) ?? this.remember(source.id, path, handle) : this.remember(source.id, path, handle);
         if (readEditDates && handle.kind === 'file') node.modified = handle instanceof GitHubFile
-          ? await handle.repository.editedAt(handle.path) : (await handle.getFile()).lastModified;
+          ? await handle.repository.editedAt(handle.path) : handle instanceof CloudFile ? (await handle.stat()).modified : (await handle.getFile()).lastModified;
         results.push(node);
       }
       for (const target of links) if (!enqueue(target)) break;
@@ -653,7 +671,7 @@ export class Workspace {
     if (!oldPath.length) {
       const source = this.data.sources.find((item) => item.id === oldSourceId);
       if (!source) throw new Error('the original source record is unavailable.');
-      source.handle = handle; source.storage = 'local'; source.github = undefined;
+      source.handle = handle; source.storage = 'local'; source.github = undefined; source.cloud = undefined;
       source.uri = `notework-local://${source.id}/${encodeURIComponent(handle.name)}`;
       source.physicalParent = physicalParent;
     } else {

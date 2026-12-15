@@ -12,6 +12,7 @@
 mod agents;
 mod assistant;
 mod cli;
+mod cloud;
 mod extensions;
 mod fonts;
 mod fs;
@@ -417,6 +418,8 @@ pub fn run() {
             github::github_login,
             github::github_open,
             github::app_focus,
+            cloud::cloud_login,
+            cloud::cloud_token,
             fonts::system_fonts,
             updater::update_status,
             updater::update_restart,
