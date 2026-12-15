@@ -33,6 +33,12 @@ test.describe('a fresh app', () => {
     for (let tries = 0; tries < 20 && !await sizes.count(); tries++) await page.mouse.wheel(0, 400);
     await expect(sizes).toHaveCount(1);
     await expect(commands).toContainText('\\inline[\\visual[…]]');
+    const functions = commands.locator('.cm-line', { hasText: '\\func[name param1 param2 …][body]' });
+    for (let tries = 0; tries < 20 && !await functions.count(); tries++) await page.mouse.wheel(0, 400);
+    await expect(functions).toHaveCount(1);
+    const example = commands.locator('.cm-line', { hasText: 'shows as hi, minh read3 , read3' });
+    for (let tries = 0; tries < 20 && !await example.count(); tries++) await page.mouse.wheel(0, 400);
+    await expect(example).toHaveCount(1);
     await action(page, '..').click();
     await action(page, 'notework.tutorial/').click();
     await action(page, 'notework.tutorial.navigation.ntw').click();

@@ -65,6 +65,7 @@
   import { svgPages, type SvgPage } from '../svg-pages';
   import type { PreviewLocation } from '../preview-location';
   import { DRAWING_PAGE_HEIGHT, DRAWING_WIDTH, svgPageNames, type Point, type Drawing } from '../drawing';
+  import { functionDisplay } from '../function-display';
   import { visualNames } from '../visual-embeds';
   import { onlineImageBlob, onlineImageSize, onlineUrl } from '../online-resources';
   import { canCreateSiblingDrawing, hasDrawingDraft, loadDrawingReference, prepareSvgPages, saveDrawing, saveSiblingDrawing, type DrawingResource } from '../drawing-files';
@@ -863,7 +864,7 @@
             })))),
             vimMode ? vim() : [],
             vimMode && vimNavigatePhysical ? vimPhysicalNavigation() : [],
-            indentFolding, wikiDisplay(leaveEditor), symbolDisplay(), pageWidgets.field, prettyDisplay(prettyFontSize, prettyMargin), typstColors,
+            indentFolding, wikiDisplay(leaveEditor), symbolDisplay(), functionDisplay(), pageWidgets.field, prettyDisplay(prettyFontSize, prettyMargin), typstColors,
             isMarkdownName(node.name) ? markdownDisplay() : [],
             pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, catalog, ancestors: [node.id], context: pageContext,
               onOpen: (id, location) => { void followPage(id, location); } }), textLock.of([]),

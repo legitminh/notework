@@ -85,7 +85,8 @@ const visualCommands: readonly EditorCommand[] = [
     targets: (workspace, source, query, files) => drawingTargets(workspace, source, query, files, false).filter((option) => visualFile(option.label)) },
   { name: 'width', detail: 'set a visual’s width', placement: 'brackets', inline: true },
   { name: 'height', detail: 'set a visual’s height', placement: 'brackets', inline: true },
-  { name: 'inline', detail: 'place a visual in the line like a large character', placement: 'brackets', inline: true }
+  { name: 'inline', detail: 'place a visual in the line like a large character', placement: 'brackets', inline: true },
+  { name: 'func', detail: 'define a function: \\func[name params][body]', placement: 'brackets', inline: true }
 ];
 /** Sizes, offered only as the second part of \width[…, size] or \height[…, size]. */
 const sizeCommands: readonly EditorCommand[] = [
