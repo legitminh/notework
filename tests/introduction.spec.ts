@@ -20,20 +20,20 @@ test.describe('a fresh app', () => {
   test('starts with notework.introduction at home, and it can be restored after deleting it', async ({ page }) => {
     await page.goto('/');
     await action(page, 'notework.introduction/').click();
-    await expect(action(page, 'notework.work.with.agent')).toBeVisible();
-    await action(page, 'notework.work.with.agent').click();
-    await expect(page.getByRole('document', { name: 'preview of notework.work.with.agent' })).toContainText('claude mcp add --transport http notework');
+    await expect(action(page, 'notework.work.with.agent.ntw')).toBeVisible();
+    await action(page, 'notework.work.with.agent.ntw').click();
+    await expect(page.getByRole('document', { name: 'preview of notework.work.with.agent.ntw' })).toContainText('claude mcp add --transport http notework');
     await action(page, '..').click();
     await action(page, 'notework.tutorial/').click();
-    await action(page, 'notework.tutorial.navigation').click();
+    await action(page, 'notework.tutorial.navigation.ntw').click();
     await action(page, 'open').first().click();
-    const editor = page.getByRole('textbox', { name: 'edit notework.tutorial.navigation', exact: true });
+    const editor = page.getByRole('textbox', { name: 'edit notework.tutorial.navigation.ntw', exact: true });
     await expect(editor).toContainText('every button shows a key path');
     await editor.click();
     await page.keyboard.press('ControlOrMeta+End');
     // The next link opens the file types page.
-    await page.locator('.cm-wiki-link', { hasText: 'notework.tutorial.filetypes' }).click();
-    await expect(page.getByRole('textbox', { name: 'edit notework.tutorial.filetypes', exact: true })).toContainText('markdown files (.md)');
+    await page.locator('.cm-wiki-link', { hasText: 'notework.tutorial.filetypes.ntw' }).click();
+    await expect(page.getByRole('textbox', { name: 'edit notework.tutorial.filetypes.ntw', exact: true })).toContainText('markdown files (.md)');
     await textTools(page).getByRole('button', { name: 'exit', exact: true }).click();
 
     // Added once: a reload does not add it again, and deleting it keeps it gone.

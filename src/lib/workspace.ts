@@ -380,7 +380,7 @@ export class Workspace {
       if (missing && parentId(missing) === id && !children.some((item) => item.id === missing.id)) children.push(missing);
     }
     // A page folder's .main and .visual documents come first, then folders, then other files.
-    const rank = (node: StateNode) => node.kind === 'file' && /\.(main|visual)$/i.test(node.name) ? 0 : node.kind === 'directory' ? 1 : 2;
+    const rank = (node: StateNode) => node.kind === 'file' && /\.(main|visual)(\.ntw)?$/i.test(node.name) ? 0 : node.kind === 'directory' ? 1 : 2;
     return children.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
   }
 

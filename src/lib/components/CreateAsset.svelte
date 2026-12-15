@@ -43,7 +43,7 @@
         onSelect={() => { if (type.canvas) rasterType = type; else onCreate(name, type); }} />
       <p class="path" aria-label={`path for ${type.label}`}>{path}/{assetName(name, type) || '…'}{type.kind === 'directory' ? '/' : ''}</p>
       {#if type.initialFileName}
-        <p class="path" aria-label="path for page text file">{path}/{name.trim() || '…'}/{name.trim() ? type.initialFileName(name.trim()) : '….main'}</p>
+        <p class="path" aria-label="path for page text file">{path}/{name.trim() || '…'}/{name.trim() ? type.initialFileName(name.trim()) : type.initialFileName('…')}</p>
       {/if}
     </div>
   {/each}

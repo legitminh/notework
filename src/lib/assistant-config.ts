@@ -1,4 +1,5 @@
 import { assetTypes } from './asset-types';
+import { findTextFile } from './notework-files';
 import { createAsset } from './create-asset';
 import { decodedChunks, encodedChunks, inspectText, inspectTextFile } from './text-resource';
 import { writeResourceContent } from './resource-content';
@@ -104,7 +105,7 @@ async function child(workspace: Workspace, folder: StateNode, name: string) {
 export async function loadAssistantConfig(workspace: Workspace) {
   const folder = await assistantFolder(workspace);
   if (!folder) return { config: { connections: [] } as AssistantConfig };
-  const node = await child(workspace, folder, ASSISTANT_CONFIG);
+  const node = await findTextFile(workspace, folder, ASSISTANT_CONFIG);
   if (!node || node.kind !== 'file') return { config: { connections: [] } as AssistantConfig, folder };
   const file = await (await workspace.handle(node.id) as LocalFile).getFile();
   const format = await inspectTextFile(file, workspace.format(node.id));
@@ -116,7 +117,7 @@ export async function loadAssistantConfig(workspace: Workspace) {
 
 export async function saveAssistantConfig(workspace: Workspace, config: AssistantConfig) {
   const folder = (await assistantFolder(workspace, true))!;
-  let node = await child(workspace, folder, ASSISTANT_CONFIG);
+  let node = await findTextFile(workspace, folder, ASSISTANT_CONFIG);
   if (!node) node = await createAsset(workspace, folder, ASSISTANT_CONFIG, assetTypes.find(({ id }) => id === 'text')!);
   if (node.kind !== 'file') throw new Error(`${ASSISTANT_CONFIG} is not a text file.`);
   const handle = await workspace.handle(node.id) as LocalFile;
@@ -131,7 +132,7 @@ export async function saveAssistantChat(workspace: Workspace, name: string, text
   let chats = await child(workspace, folder, 'chats');
   if (!chats) chats = await createAsset(workspace, folder, 'chats', assetTypes.find(({ id }) => id === 'folder')!);
   if (chats.kind !== 'directory') throw new Error('app.assistant/chats is not a folder.');
-  let node = await child(workspace, chats, name);
+  let node = await findTextFile(workspace, chats, name);
   if (!node) node = await createAsset(workspace, chats, name, assetTypes.find(({ id }) => id === 'text')!);
   if (node.kind !== 'file') throw new Error('the chat transcript is not a text file.');
   const handle = await workspace.handle(node.id) as LocalFile, format = await inspectText(handle);

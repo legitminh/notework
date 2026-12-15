@@ -8,6 +8,7 @@
   import { retrieveKnowledge, type KnowledgeResult } from '../knowledge-retrieval';
   import { writeDiaryEntry, writeLearnedEntry } from '../assistant-memory';
   import { wikiCatalog } from '../wiki';
+  import { withoutNtw } from '../notework-files';
   import { ROOT, type StateNode, type Workspace } from '../workspace';
 
   let { workspace, active = true, scope = $bindable(null), biography = $bindable(null), onPickScope, onPickBiography, onOpen, onSettings, onClose }: {
@@ -28,7 +29,7 @@
   const history = $derived([{ id: 'new', label: 'new conversation' }, ...chats.map((node) => ({ id: node.id, label: node.name }))]);
   const referenceIndex = $derived.by(() => {
     const candidates = new Map<string, StateNode | null>();
-    for (const node of files) for (const token of new Set([node.uri, workspace.label(node), node.name])) {
+    for (const node of files) for (const token of new Set([node.uri, workspace.label(node), node.name, withoutNtw(workspace.label(node)), withoutNtw(node.name)])) {
       if (!token) continue;
       const existing = candidates.get(token); candidates.set(token, existing && existing.id !== node.id ? null : node);
     }

@@ -268,12 +268,12 @@ test('exit is a keyboard-routed toolbar button like the other tools', async ({ p
   await expect(page.getByRole('img', { name: 'drawing canvas for routes.visual' })).toHaveCount(0);
 });
 
-test('a page folder lists its .main document first, before folders and other files', async ({ page }) => {
+test('a page folder lists its .main.ntw document first, before folders and other files', async ({ page }) => {
   await page.goto('/'); await button(page, 'create new file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('zeta');
   await button(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'zeta/', exact: true })).toBeVisible();
-  // Names that would otherwise sort before zeta.main: a folder and earlier file names.
+  // Names that sort near .main.ntw: a folder, a file named before it, and a dotfile.
   await page.evaluate(async () => {
     const documents = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('notework')).getDirectoryHandle('documents');
     for await (const bucket of documents.values()) {
@@ -281,14 +281,14 @@ test('a page folder lists its .main document first, before folders and other fil
       try {
         const folder = await (bucket as FileSystemDirectoryHandle).getDirectoryHandle('zeta');
         await folder.getDirectoryHandle('appendix', { create: true });
-        for (const name of ['alpha.txt', 'beta.md']) await (await folder.getFileHandle(name, { create: true })).createWritable().then((writer) => writer.close());
+        for (const name of ['alpha.txt', 'beta.md', '.a.ntw']) await (await folder.getFileHandle(name, { create: true })).createWritable().then((writer) => writer.close());
         return;
       } catch { /* Isolated test buckets only. */ }
     }
   });
   await expect(button(page, 'beta.md')).toBeVisible({ timeout: 15_000 });
   const children = await page.locator('nav [data-action^="child: "]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')));
-  expect(children).toEqual(['child: zeta.main', 'child: appendix/', 'child: alpha.txt', 'child: beta.md']);
+  expect(children).toEqual(['child: .main.ntw', 'child: appendix/', 'child: .a.ntw', 'child: alpha.txt', 'child: beta.md']);
 });
 
 test('document folders have an open action in the nav that opens their main file', async ({ page }) => {
@@ -304,7 +304,7 @@ test('document folders have an open action in the nav that opens their main file
   await expect(row('plain')).toHaveCount(0);
   await expect(button(page, 'plain/')).toBeVisible();
   await row('notes').locator('[data-action="open"] button').click();
-  await expect(page.getByRole('textbox', { name: 'edit notes.main', exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'edit .main.ntw', exact: true })).toBeVisible();
   await page.goto('/');
   await row('poster').locator('[data-action="open"] button').click();
   await expect(page.getByRole('img', { name: 'drawing canvas for poster.visual' }).locator('canvas.visual-canvas')).toBeVisible();

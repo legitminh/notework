@@ -38,6 +38,8 @@
   import { isVisualName } from '../lib/visual-documents';
   import { lockEditorViewport } from '../lib/editor-viewport';
   import { renameResource } from '../lib/rename-resource';
+  import { findMainFile } from '../lib/notework-files';
+  import NtwConversion from '../lib/components/NtwConversion.svelte';
   import { stripFilenameEditingArtifacts } from '../lib/filenames';
   import { relocateResource } from '../lib/relocate-resource';
   import LocalPicker from '../lib/components/LocalPicker.svelte';
@@ -679,17 +681,13 @@
     finally { busy = false; }
   }
 
-  // A document folder is treated as a file: its main file is named after it.
+  // A document folder is treated as a file: its main file is `.main.ntw` or a `.visual` named after it.
   async function findMainFiles(nodes: StateNode[], version: number) {
     const found = new Map<string, StateNode>();
     await Promise.all(nodes.filter((node) => node.kind === 'directory').map(async (folder) => {
-      // Look up only the two candidate names: listing the folder would read every file in it.
-      for (const extension of ['.visual', '.main']) {
-        try {
-          const main = await workspace.node(nodeId(folder.sourceId, [...folder.path, folder.name + extension]));
-          if (main.kind === 'file') { found.set(folder.id, main); break; }
-        } catch { /* Missing or unreadable: try the next name. */ }
-      }
+      // Look up only the candidate names: listing the folder would read every file in it.
+      const main = await findMainFile(workspace, folder);
+      if (main) found.set(folder.id, main);
     }));
     if (version === refreshVersion) mainFiles = found;
   }
@@ -1901,6 +1899,8 @@
           <p class="muted">{INTRODUCTION} explains navigation, file types, and connecting agents. restore it at home if you deleted it.</p>
           <Action label="restore introduction" onSelect={() => { void restoreIntroduction(); }} disabled={busy || loading} />
         {/if}
+        <NtwConversion {workspace} editing={editing && current ? current.id : undefined} disabled={busy || loading}
+          onRenamed={async (remap) => { followMove(remap); await refresh(); }} />
       {:else if settingsSection === 'extensions'}
         <ExtensionSettings />
       {:else if settingsSection === 'appearance'}

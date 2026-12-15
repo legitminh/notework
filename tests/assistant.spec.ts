@@ -29,7 +29,7 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
   await page.getByLabel('name', { exact: true }).fill('guide');
   await button(page, 'create text file').click();
   await button(page, 'open').click();
-  await page.getByRole('textbox', { name: 'edit guide', exact: true }).fill('\\tag[help]\nreturn home from anywhere with the home action.');
+  await page.getByRole('textbox', { name: 'edit guide.ntw', exact: true }).fill('\\tag[help]\nreturn home from anywhere with the home action.');
   await page.getByRole('group', { name: 'editor toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
   await button(page, 'home').click();
   await expect(button(page, 'app settings')).toBeEnabled();
@@ -96,7 +96,7 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
       if (bucket.kind !== 'directory') continue;
       for await (const entry of bucket.values()) {
         if (entry.kind !== 'directory' || entry.name !== 'app.assistant') continue;
-        found.config = await (await (await entry.getFileHandle('connections')).getFile()).text();
+        found.config = await (await (await entry.getFileHandle('connections.ntw')).getFile()).text();
         const chats = await entry.getDirectoryHandle('chats');
         for await (const chat of chats.values()) if (chat.kind === 'file') found.chat = await (await chat.getFile()).text();
       }
@@ -106,7 +106,7 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
   expect(files.config).toContain('provider="ollama"');
   expect(files.chat).toContain('\\message[user]\nhow do I return home?');
   expect(files.chat).toContain('\\details[message=1]');
-  expect(files.chat).toContain('"label":"guide"');
+  expect(files.chat).toContain('"label":"guide.ntw"');
   await button(page, 'return to nav').click();
   await expect(button(page, 'open assistant')).toBeVisible();
 });
@@ -188,7 +188,7 @@ test('diary runs separately, learns monthly notation, and records only user acti
   await page.getByLabel('name', { exact: true }).fill(previousMonth);
   await button(page, 'create text file').click();
   await button(page, 'open').click();
-  await page.getByRole('textbox', { name: `edit ${previousMonth}`, exact: true }).fill('d1[h08.00; existing diary notation]');
+  await page.getByRole('textbox', { name: `edit ${previousMonth}.ntw`, exact: true }).fill('d1[h08.00; existing diary notation]');
   await page.getByRole('group', { name: 'editor toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
   await button(page, 'home').click();
 
@@ -226,7 +226,7 @@ test('diary runs separately, learns monthly notation, and records only user acti
       if (bucket.kind !== 'directory') continue;
       const biography = await bucket.getDirectoryHandle('biography').catch(() => undefined); if (!biography) continue;
       const yearFolder = await biography.getDirectoryHandle(year).catch(() => undefined); if (!yearFolder) continue;
-      const file = await yearFolder.getFileHandle(month).catch(() => undefined); if (file) return (await file.getFile()).text();
+      const file = await yearFolder.getFileHandle(`${month}.ntw`).catch(() => undefined); if (file) return (await file.getFile()).text();
     }
     return '';
   }, { year, month })).toContain(`d${now.getDate()}[h`);
@@ -234,7 +234,7 @@ test('diary runs separately, learns monthly notation, and records only user acti
     const root = await navigator.storage.getDirectory(), documents = await (await root.getDirectoryHandle('notework')).getDirectoryHandle('documents');
     for await (const bucket of documents.values()) if (bucket.kind === 'directory') {
       const folder = await bucket.getDirectoryHandle('app.assistant').catch(() => undefined); if (!folder) continue;
-      const config = await folder.getFileHandle('connections').catch(() => undefined); if (config) return (await config.getFile()).text();
+      const config = await folder.getFileHandle('connections.ntw').catch(() => undefined); if (config) return (await config.getFile()).text();
     }
     return '';
   })).toContain('\\assistant_diary_day_prefix[d]');

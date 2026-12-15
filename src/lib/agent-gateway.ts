@@ -27,6 +27,7 @@ import { metadataMatches, parseMetadataSearch, readDocumentMetadata, writeDocume
 import { retrieveKnowledge } from './knowledge-retrieval';
 import { imageFormat } from './images';
 import { mediaKind, mediaType } from './media';
+import { findMainFile } from './notework-files';
 import { directiveReference } from './command-completion';
 import { symbolShorthands } from './symbol-shorthand';
 
@@ -296,13 +297,9 @@ class Call {
     if (id === ROOT) throw new Refusal('home has no document metadata. choose a file or document folder.');
     const node = await this.node(id);
     if (node.kind === 'file') return node;
-    for (const extension of ['.visual', '.main']) {
-      try {
-        const main = await this.node(nodeId(node.sourceId, [...node.path, node.name + extension]));
-        if (main.kind === 'file') return main;
-      } catch { /* An ordinary folder has no metadata file. */ }
-    }
-    throw new Refusal(`${node.name} is an ordinary folder. add a .main document before assigning metadata to it.`);
+    const main = await findMainFile(this.workspace, node);
+    if (main) return main;
+    throw new Refusal(`${node.name} is an ordinary folder. add a .main.ntw document before assigning metadata to it.`);
   }
 }
 

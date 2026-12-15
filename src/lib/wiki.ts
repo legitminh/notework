@@ -3,6 +3,7 @@ import { ROOT, appOwned, type StateNode, type Workspace } from './workspace';
 import { nativeParent } from './native-fs';
 import { pageReferencePattern } from './page-pattern';
 import { onlineUrl } from './online-resources';
+import { NTW } from './notework-files';
 
 export const wikiPattern = /\[\[([^\[\]\r\n]+)\]\]/g;
 const fold = (value: string) => value.toLowerCase();
@@ -41,7 +42,13 @@ export function wikiToken(workspace: Workspace, source: StateNode, target: State
     (fold(workspace.label(other)) === fold(path) || fold(other.name) === fold(path))) ? target.uri : path;
 }
 
-export function findWikiTarget(workspace: Workspace, source: StateNode, token: string, catalog: StateNode[]) {
+export function findWikiTarget(workspace: Workspace, source: StateNode, token: string, catalog: StateNode[]): StateNode | undefined {
+  // Links written before .ntw (or without it) still reach a renamed `name.ntw`.
+  return findTarget(workspace, source, token, catalog) ??
+    (token.toLowerCase().endsWith(NTW) ? undefined : findTarget(workspace, source, token + NTW, catalog));
+}
+
+function findTarget(workspace: Workspace, source: StateNode, token: string, catalog: StateNode[]) {
   const key = fold(token);
   const exact = catalog.find((node) => node.uri === token);
   if (exact) return exact;

@@ -2267,21 +2267,21 @@ for (const storage of ['browser', 'local'] as const) {
     await expect(page.locator('.creation-option').first().locator('[data-action]')).toHaveAttribute('data-action', 'create page folder');
     const name = page.getByLabel('name', { exact: true });
     await expect(button(page, 'create page folder')).toBeDisabled();
-    await name.fill('x'.repeat(251));
-    await expect(button(page, 'create page folder')).toBeDisabled();
-    await expect(button(page, 'create folder')).toBeEnabled();
+    // The main file is always .main.ntw, so only the folder name's own limit applies.
+    await name.fill('x'.repeat(255));
+    await expect(button(page, 'create page folder')).toBeEnabled();
     await name.fill(' math.2999\b ');
     await expect(name).toHaveValue(' math.2999 ');
     const parent = storage === 'local' ? 'Documents' : 'home';
     await expect(page.locator('.creation-option').filter({ has: button(page, 'create page folder') })
-      .getByLabel('path for page text file', { exact: true })).toHaveText(`${parent}/math.2999/math.2999.main`);
+      .getByLabel('path for page text file', { exact: true })).toHaveText(`${parent}/math.2999/.main.ntw`);
     await button(page, 'create page folder').click();
     await expect(page.getByRole('heading', { name: 'math.2999/', exact: true })).toBeVisible();
-    const main = page.locator('.file-navigation-row').filter({ has: button(page, 'math.2999.main') });
+    const main = page.locator('.file-navigation-row').filter({ has: button(page, '.main.ntw') });
     await expect(main).toBeVisible();
-    await expect(page.getByRole('textbox', { name: 'edit math.2999.main' })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: 'edit .main.ntw' })).toHaveCount(0);
     await main.locator('[data-action="open"] button').click();
-    const editor = page.getByRole('textbox', { name: 'edit math.2999.main', exact: true });
+    const editor = page.getByRole('textbox', { name: 'edit .main.ntw', exact: true });
     await expect(editor).toBeFocused();
     await expect(editor).toHaveText('');
     await editor.fill('Page folder content'); await forceSave(page);
@@ -2290,13 +2290,13 @@ for (const storage of ['browser', 'local'] as const) {
     // Nested page folders inherit the same storage source.
     await startCreate(page); await name.fill('child'); await button(page, 'create page folder').click();
     await expect(page.getByRole('heading', { name: 'child/', exact: true })).toBeVisible();
-    await expect(button(page, 'child.main')).toBeVisible();
+    await expect(button(page, '.main.ntw')).toBeVisible();
     const graph = await storedGraph(page);
     expect(graph.sources.every((source) => source.storage === storage)).toBe(true);
     await page.reload();
     await button(page, storage === 'local' ? 'Documents/' : 'math.2999/').click();
     if (storage === 'local') await button(page, 'math.2999/').click();
-    await button(page, 'math.2999.main').click(); await openEditor(page);
+    await button(page, '.main.ntw').click(); await openEditor(page);
     await expect(editor).toHaveText('Page folder content');
   });
 }
@@ -2309,14 +2309,16 @@ test('page folder creation does not overwrite duplicates and removes incomplete 
   await expect(page.getByRole('alert')).toContainText('already exists');
   expect(await page.evaluate(async () => {
     const folder = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('Documents')).getDirectoryHandle('Adobe');
-    return folder.getFileHandle('Adobe.main').then(() => true, () => false);
+    return folder.getFileHandle('.main.ntw').then(() => true, () => false);
   })).toBe(false);
   await page.evaluate(() => {
     const createWritable = FileSystemFileHandle.prototype.createWritable;
     FileSystemFileHandle.prototype.createWritable = function(options) {
-      if (this.name === 'broken.main') return Promise.reject(new Error('Main file write failed'));
+      // Every page folder's main file has the same name; fail only while creating `broken`.
+      if (this.name === '.main.ntw' && (window as unknown as { failMain?: boolean }).failMain) return Promise.reject(new Error('Main file write failed'));
       return createWritable.call(this, options);
     };
+    (window as unknown as { failMain?: boolean }).failMain = true;
   });
   await name.fill('broken'); await button(page, 'create page folder').click();
   await expect(page.getByRole('alert')).toContainText('Main file write failed');
@@ -2324,9 +2326,10 @@ test('page folder creation does not overwrite duplicates and removes incomplete 
     const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('Documents');
     return folder.getDirectoryHandle('broken').then(() => true, () => false);
   })).toBe(false);
+  await page.evaluate(() => { (window as unknown as { failMain?: boolean }).failMain = false; });
   await name.fill('working'); await button(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'working/', exact: true })).toBeVisible();
-  await expect(button(page, 'working.main')).toBeVisible();
+  await expect(button(page, '.main.ntw')).toBeVisible();
 });
 
 test('folder creation previews paths and opens new folders, text files, and SVG states', async ({ page }) => {

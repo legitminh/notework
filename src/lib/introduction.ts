@@ -80,13 +80,14 @@ navigation
     Cmd/Ctrl+Shift+T opens another window.
     in a terminal, notework [path] opens a file or folder in the app.
 
-next: [[notework.tutorial.filetypes]]
+next: [[notework.tutorial.filetypes.ntw]]
 `;
 
 const filetypes = `\\pretty
 file types
   text files
-    files with no extension, like this one, and any other text file (.txt, code, and more).
+    Notework text files end in .ntw, like this one. any other text file (.txt, code, and more) opens too.
+    a new text file gets .ntw unless its name already has a type, such as notes.md.
     \\pretty on its own line turns indented lines into an outline: a line becomes a heading when the next line is more indented. \\unpretty turns it off.
     \\alpha and other shorthands show as symbols, and [[links]] connect files.
 
@@ -102,7 +103,7 @@ file types
 
   visual documents and page folders
     a visual document is a folder with a .visual file: a canvas with pages and layers.
-    a page folder is a folder with a .main file, opened as one document.
+    a page folder is a folder with a .main.ntw file, opened as one document. .main.ntw has the same name in every page folder: the folder gives it its meaning.
 
   media
     GIF, WebP, AVIF, and other images, video, audio, and PDF files open read-only: you can view or play them, but not edit them.
@@ -119,8 +120,8 @@ knowledge and retrieval
     \\index[exclude] keeps a document out of assistant retrieval. remove it, or use \\index[include], to include the document again.
 
   document folders
-    a page folder keeps its metadata in its .main file. a visual document keeps it in its .visual file.
-    an ordinary folder has no metadata document until it contains a matching .main file.
+    a page folder keeps its metadata in its .main.ntw file. a visual document keeps it in its .visual file.
+    an ordinary folder has no metadata document until it contains a .main.ntw file.
 
   search by tag
     open text search and write tag:CS. combine tags with spaces for AND, such as tag:CS tag:math.
@@ -155,11 +156,11 @@ the built-in assistant
 
 /** The introduction folder's files: names below the folder, then their text. */
 const contents: [string[], string][] = [
-  [['notework.work.with.agent'], agents],
-  [['notework.tutorial', 'notework.tutorial.navigation'], navigation],
-  [['notework.tutorial', 'notework.tutorial.filetypes'], filetypes],
-  [['notework.tutorial', 'notework.tutorial.knowledge'], knowledge],
-  [['notework.tutorial', 'notework.tutorial.assistant'], assistant]
+  [['notework.work.with.agent.ntw'], agents],
+  [['notework.tutorial', 'notework.tutorial.navigation.ntw'], navigation],
+  [['notework.tutorial', 'notework.tutorial.filetypes.ntw'], filetypes],
+  [['notework.tutorial', 'notework.tutorial.knowledge.ntw'], knowledge],
+  [['notework.tutorial', 'notework.tutorial.assistant.ntw'], assistant]
 ];
 
 /** Whether the introduction was already added once (then it is only restored on request). */

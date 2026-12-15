@@ -780,6 +780,23 @@ test('keeping an unreadable GitHub version hides the file without removing its g
   await expect(action(page, 'linked.txt')).toBeVisible();
 });
 
+test('converting a GitHub folder to .ntw renames each file in its own commit and leaves other files alone', async ({ page }) => {
+  const repo = await github(page, { 'course/course.main': '[[course/cs.01.intro]]\n', 'course/cs.01.intro': 'lecture\n', 'notes.md': '# kept\n' });
+  await connect(page);
+  await action(page, 'home').click();
+  await action(page, 'app settings').click();
+  await action(page, 'link resource').click();
+  await action(page, 'find files to convert to .ntw').click();
+  await expect(page.getByRole('list', { name: 'files to convert' }).getByRole('listitem')).toHaveCount(2);
+  await action(page, 'convert 2 files to .ntw').click();
+  await expect(page.getByText('renamed 2 of 2 files.')).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => repo.content('course/.main.ntw')).toBeDefined();
+  expect(repo.content('course/cs.01.intro.ntw')).toBe('lecture\n');
+  expect(repo.content('course/course.main')).toBeUndefined();
+  expect(repo.content('notes.md')).toBe('# kept\n');
+  expect(repo.messages.filter((message) => message.startsWith('rename: '))).toHaveLength(2);
+});
+
 test('page folder creation publishes its main text file to GitHub in one commit', async ({ page }) => {
   const repo = await github(page, { 'note.txt': 'Existing note' });
   await connect(page);
@@ -787,12 +804,12 @@ test('page folder creation publishes its main text file to GitHub in one commit'
   await page.getByLabel('name', { exact: true }).fill('math.2999');
   await action(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'math.2999/', exact: true })).toBeVisible();
-  await expect(action(page, 'math.2999.main')).toBeVisible();
-  await expect.poll(() => repo.content('math.2999/math.2999.main')).toBe('');
+  await expect(action(page, '.main.ntw')).toBeVisible();
+  await expect.poll(() => repo.content('math.2999/.main.ntw')).toBe('');
   expect(repo.messages).toEqual(['create: math.2999']);
   await action(page, 'open').click();
-  await expect(editor(page, 'math.2999.main')).toBeFocused();
-  await expect(editor(page, 'math.2999.main')).toHaveText('');
+  await expect(editor(page, '.main.ntw')).toBeFocused();
+  await expect(editor(page, '.main.ntw')).toHaveText('');
 });
 
 test('a lagging branch read after creating a folder does not remove it from the graph', async ({ page }) => {
@@ -805,7 +822,7 @@ test('a lagging branch read after creating a folder does not remove it from the 
   await action(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'lagging/', exact: true })).toBeVisible();
   await expect(page.getByText('missing resource removed from the graph.')).toHaveCount(0);
-  await expect(action(page, 'lagging.main')).toBeVisible();
+  await expect(action(page, '.main.ntw')).toBeVisible();
   await action(page, '..').click();
   await expect(action(page, 'lagging/')).toBeVisible();
   await expect(action(page, 'note.txt')).toBeVisible();

@@ -1,5 +1,6 @@
 import { assetTypes } from './asset-types';
 import { createAsset } from './create-asset';
+import { findTextFile } from './notework-files';
 import { decodedChunks, encodedChunks, inspectText, inspectTextFile } from './text-resource';
 import { writeResourceContent } from './resource-content';
 import { nodeId, type StateNode, type Workspace } from './workspace';
@@ -43,7 +44,7 @@ async function append(workspace: Workspace, node: StateNode, entry: string, sepa
 async function learnedDayPrefix(workspace: Workspace, biography: StateNode) {
   const years = (await workspace.children(biography.id)).filter((node) => node.kind === 'directory').sort((a, b) => b.name.localeCompare(a.name));
   for (const year of years) {
-    const months = (await workspace.children(year.id)).filter((node) => node.kind === 'file' && /^(?:0[1-9]|1[0-2])$/.test(node.name))
+    const months = (await workspace.children(year.id)).filter((node) => node.kind === 'file' && /^(?:0[1-9]|1[0-2])(?:\.ntw)?$/.test(node.name))
       .sort((a, b) => b.name.localeCompare(a.name));
     for (const month of months) {
       const match = /^(d?)\d{1,2}\[h\d{1,2}\.\d{2};/m.exec((await readText(workspace, month)).text);
@@ -55,7 +56,7 @@ async function learnedDayPrefix(workspace: Workspace, biography: StateNode) {
 export async function writeDiaryEntry(workspace: Workspace, biography: StateNode, summary: string, at = new Date(), preferredPrefix?: 'd') {
   const year = await folder(workspace, biography, String(at.getFullYear()));
   const monthName = String(at.getMonth() + 1).padStart(2, '0');
-  let month = await child(workspace, year, monthName);
+  let month = await findTextFile(workspace, year, monthName);
   if (!month) month = await createAsset(workspace, year, monthName, textType);
   if (month.kind !== 'file') throw new Error(`${workspace.label(month)} must be a text file.`);
   const learned = preferredPrefix ?? await learnedDayPrefix(workspace, biography);
