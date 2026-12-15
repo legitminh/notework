@@ -352,6 +352,26 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
       ...(call.args.include_links === true ? { links: await call.outgoingLinks(node, text) } : {}) };
   } },
 
+  export_svelte: { mutates: false, target: (args) => String(args.uri), async run(call) {
+    call.action('read');
+    const id = call.resolve(string(call.args, 'uri'));
+    if (id === ROOT) throw new Refusal('home is not a document. export a .ntw file or a page folder.');
+    call.need(id, 'read');
+    const node = await call.node(id);
+    await call.approve('read', `export ${call.workspace.label(node)} as Svelte`);
+    const { exportSvelte } = await import('./svelte-export');
+    // Embedded pages and images this profile may not read are left out, with a note in their place.
+    const result = await exportSvelte(call.workspace, node, await call.catalog(), { canRead: (target) => call.access(target.id) !== 'off' });
+    let total = 0;
+    const files = await Promise.all(result.files.map(async (file) => {
+      if (typeof file.content === 'string') { total += file.content.length; return { path: file.path, text: file.content }; }
+      total += file.content.length;
+      return { path: file.path, content_base64: await base64From(new Blob([file.content as Uint8Array<ArrayBuffer>])) };
+    }));
+    if (total > MAX_BINARY_BYTES) throw new Refusal(`the export is ${Math.ceil(total / 1024 / 1024)} MB, more than ${MAX_BINARY_BYTES / 1024 / 1024} MB. export a smaller page or fewer images.`);
+    return { folder: result.name, main: result.main, note: `write these files into a folder named ${result.name}. README.md shows how to use it with Keyflow.`, files };
+  } },
+
   search: { mutates: false, target: (args) => `${String(args.query)} in ${String(args.uri ?? 'home')}`, async run(call) {
     call.action('search');
     const query = string(call.args, 'query')!.trim();
@@ -629,6 +649,7 @@ export async function agentInstructions(workspace: Workspace, profile: AgentProf
     '- use retrieve for compact ranked knowledge, search to find resources, and read for a whole document.',
     '- prefer edit for small changes: write replaces a whole document. text always uses \\n line endings.',
     '- use the metadata tool for tags, aliases, summaries, and retrieval inclusion instead of editing those lines.',
+    '- export_svelte turns a .ntw file or page folder into Keyflow Svelte components (LineText, Indent, Heading, Image, Link), one per embedded page, with its images, ready for a website.',
     '- text documents and media files (images, video, audio, PDF) are visible. read returns PNG, JPEG, GIF, and WebP images as images, and other media as details, with base64 bytes on request.',
     '- to add or replace a media file, give its bytes as content_base64 (up to 25 MB) and name it with its extension. other binary files and .git folders are hidden.',
     '- a document open in Notework\'s editor cannot be changed until the person closes it. some actions wait for the person to approve them.',

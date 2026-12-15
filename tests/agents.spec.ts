@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { serializeDrawing } from '../src/lib/drawing';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 
 // The agent gateway's MCP server runs in the native app's Rust shell and hands each
 // tool call to the page. This fixture stands in for the shell with an in-memory
@@ -301,6 +303,56 @@ test('links and embeds an agent writes are recorded, reported when missing, reso
   expect(text).toContain('[[intro.md]]');
   expect(text).toContain('\\page[intro.md]');
   expect(text).toContain('[[nowhere]]');
+});
+
+test('export_svelte returns a page folder as Keyflow components with its embedded pages and images', async ({ page }) => {
+  await openAgents(page);
+  await button(page, 'agent gateway: off').click();
+  const profile = await createProfile(page, 'publisher');
+  for (const action of ['read files and folders', 'create files and folders']) await choose(page, action, 'allow');
+  await button(page, 'create and link at home: off').click();
+  const course = (await agent(page, profile, 'create', { name: 'cs2112', kind: 'folder' })).json.created.uri as string;
+  await agent(page, profile, 'create', { parent: course, name: 'figure.png', content_base64: png });
+  await agent(page, profile, 'create', { parent: course, name: 'cs2112.01.intro.ntw', content: '\\pretty\nintroduction\n  objects have {state} & <identity>\n\\pngpage[figure.png]\n' });
+  await agent(page, profile, 'create', { parent: course, name: '.main.ntw',
+    content: '\\pretty\n\\tag[java, oop]\ncs 2112\n  start with [[cs2112.01.intro]] \\alpha\n  \\page[cs2112.01.intro]\n' });
+
+  const exported = await agent(page, profile, 'export_svelte', { uri: course });
+  expect(exported.isError).toBe(false);
+  const { folder, main, files } = exported.json as { folder: string; main: string; files: { path: string; text?: string; content_base64?: string }[] };
+  expect(folder).toBe('Cs2112');
+  expect(main).toBe('Cs2112.svelte');
+  expect(files.map((file) => file.path).sort()).toEqual(['Cs2112.svelte', 'Cs211201Intro.svelte', 'README.md', 'assets/figure.png']);
+  const text = (path: string) => files.find((file) => file.path === path)!.text!;
+  const book = text('Cs2112.svelte');
+  expect(book).toContain("import { Heading, Indent, LineText, Link } from '@legitminh/keyflow';");
+  expect(book).toContain('import Cs211201Intro from "./Cs211201Intro.svelte";');
+  expect(book).toContain('export const metadata = {"tags":["java","oop"]');
+  expect(book).toContain('<LineText><Heading level={depth + 1}>cs 2112</Heading></LineText>');
+  expect(book).toContain('<Indent>');
+  expect(book).toContain('<Link href={links["cs2112/cs2112.01.intro"]}>cs2112.01.intro</Link>');
+  expect(book).toContain(' α</LineText>');
+  expect(book).toContain('<Cs211201Intro depth={depth + 1} {links} />');
+  expect(book).not.toContain('\\tag');
+  const chapter = text('Cs211201Intro.svelte');
+  expect(chapter).toContain('import asset0 from "./assets/figure.png";');
+  expect(chapter).toContain('<Image href={asset0} alt={"figure.png"}');
+  expect(chapter).toContain('objects have &#123;state&#125; &amp; &lt;identity&gt;');
+  expect(files.find((file) => file.path === 'assets/figure.png')!.content_base64).toBe(png);
+  // Keep the folder with the test output, to open in a Keyflow site.
+  for (const file of files) {
+    const path = test.info().outputPath(folder, file.path);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, file.text ?? Buffer.from(file.content_base64!, 'base64'));
+  }
+  // Every component is valid Svelte 5.
+  const { compile } = await import('svelte/compiler');
+  for (const file of files.filter((item) => item.path.endsWith('.svelte'))) {
+    expect(() => compile(file.text!, { filename: file.path, generate: 'client' }), file.path).not.toThrow();
+  }
+  // A plain folder has no main document to export.
+  const plain = (await agent(page, profile, 'create', { name: 'plain', kind: 'folder' })).json.created.uri as string;
+  expect((await agent(page, profile, 'export_svelte', { uri: plain })).text).toContain('add a .main.ntw document to export it');
 });
 
 test('resource access is inherited, can be set differently inside a folder, and follows renames', async ({ page }) => {

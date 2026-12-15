@@ -18,7 +18,7 @@ export type PdfSource = {
 } & ({ kind: 'text'; display: DisplaySource } |
   { kind: 'drawing'; strokes: Drawing } | { kind: 'image'; image: RasterDrawing; /** A layered OpenRaster file, when the source has layers. */ ora?: () => Promise<Blob>; /** A zip of the document's page folder (main file and layer files). */ zip?: () => Promise<Blob> });
 
-export type ExportFormat = 'pdf' | 'png' | 'jpeg' | 'ora' | 'zip' | 'txt';
+export type ExportFormat = 'pdf' | 'png' | 'jpeg' | 'ora' | 'zip' | 'txt' | 'svelte';
 
 const yieldTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -301,7 +301,18 @@ async function createText(source: PdfSource, signal: AbortSignal, options: Expor
   return new File([result], `${name}.txt`, { type: 'text/plain;charset=utf-8' });
 }
 
+/** A zip of the document as Keyflow Svelte components, with embedded pages and images. */
+async function createSvelte(source: PdfSource, signal: AbortSignal): Promise<File> {
+  if (source.kind !== 'text') throw new Error('only text documents export as Svelte.');
+  const [{ exportSvelte }, { zipSync, strToU8 }] = await Promise.all([import('./svelte-export'), import('fflate')]);
+  const { workspace, node, text, catalog } = source.display;
+  const result = await exportSvelte(workspace, node, await catalog(), { text, signal });
+  const entries = Object.fromEntries(result.files.map((file) => [`${result.name}/${file.path}`, typeof file.content === 'string' ? strToU8(file.content) : file.content]));
+  return new File([zipSync(entries)], `${result.name}.zip`, { type: 'application/zip' });
+}
+
 export function createExport(source: PdfSource, format: ExportFormat, signal: AbortSignal, options: ExportOptions = defaultExportOptions()) {
   return format === 'pdf' ? createPdf(source, signal, options) : format === 'txt' ? createText(source, signal, options)
+    : format === 'svelte' ? createSvelte(source, signal)
     : format === 'ora' ? createOra(source, signal) : format === 'zip' ? createZip(source, signal) : createRaster(source, format, signal);
 }

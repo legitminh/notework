@@ -344,6 +344,13 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true }
         },
         {
+            "name": "export_svelte",
+            "title": "export as Svelte",
+            "description": "Export a .ntw file or a page folder as a folder of Svelte 5 components built from Keyflow (LineText, Indent, Heading, Image, Link): a main component, one component per embedded page, and every image in assets/. Returns each file's path with its text or base64 bytes, ready to write into a Svelte project that uses @legitminh/keyflow.",
+            "inputSchema": { "type": "object", "properties": { "uri": uri }, "required": ["uri"], "additionalProperties": false },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
             "name": "search",
             "title": "search",
             "description": "Search file names (in: names) or text contents (in: contents) below a folder, or everywhere this profile may read.",
@@ -560,7 +567,7 @@ mod tests {
         let (_, body) = post(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), "secret");
         let names: Vec<String> = serde_json::from_str::<Value>(&body).unwrap()["result"]["tools"]
             .as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["list", "read", "search", "retrieve", "metadata", "create", "write", "edit", "rename", "move", "link", "unlink", "delete"]);
+        assert_eq!(names, ["list", "read", "export_svelte", "search", "retrieve", "metadata", "create", "write", "edit", "rename", "move", "link", "unlink", "delete"]);
         let (_, body) = post(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "read", "arguments": { "uri": "native://x" } } }), "secret");
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["result"], json!({ "content": [{ "type": "text", "text": "read native://x" }, { "type": "image", "data": "AA==", "mimeType": "image/png" }], "isError": false }));

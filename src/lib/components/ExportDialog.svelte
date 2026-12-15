@@ -24,7 +24,7 @@
   let preparing = $state(true), sharing = $state(false), error = $state(''), status = $state('');
   let canShare = $state(false);
   let preparation: AbortController | undefined;
-  const label = () => format === 'pdf' ? 'PDF' : format === 'png' ? 'PNG' : format === 'ora' ? 'ORA' : format === 'zip' ? 'ZIP' : format === 'txt' ? 'TXT' : 'JPEG';
+  const label = () => format === 'pdf' ? 'PDF' : format === 'png' ? 'PNG' : format === 'ora' ? 'ORA' : format === 'zip' ? 'ZIP' : format === 'txt' ? 'TXT' : format === 'svelte' ? 'Svelte' : 'JPEG';
 
   async function prepare(next: ExportFormat) {
     preparation?.abort();
@@ -97,6 +97,7 @@
   const pagesLabel = (pages: ExportOptions['pages']) => pages === 'single' ? 'one long page' : pages === 'a4' ? 'A4 pages' : 'Letter pages';
   const describe = () => format === 'zip' ? 'the document folder as it is saved: the .visual file and every layer file, which recreate the image exactly.'
     : format === 'ora' ? 'layers and folders keep their names, order, opacity, visibility and blend modes; live effects are applied to the pixels.'
+    : format === 'svelte' ? 'Svelte 5 components built from Keyflow: one for the page and each embedded page, with its images in assets/.'
     : format === 'txt' ? (options.expandEmbeds ? 'the text, with each embedded page’s text in its place.' : 'the text as written.')
     : format === 'pdf' && isText ? `what you see, on ${pagesLabel(options.pages)}, with selectable text.` : 'one page.';
 </script>
@@ -104,7 +105,7 @@
 <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={dialog} aria-labelledby="export-heading"
   oncancel={(event) => { event.preventDefault(); if (!sharing) close(); }}>
   <h2 id="export-heading">export</h2>
-  <ChoiceMenu label="export format" value={format} choices={[{ id: 'pdf', label: 'PDF' }, { id: 'png', label: 'PNG' }, { id: 'jpeg', label: 'JPEG' }, ...(isText ? [{ id: 'txt', label: 'plain text' }] : []), ...(layered ? [{ id: 'ora', label: 'ORA (keeps layers)' }] : []), ...(zipped ? [{ id: 'zip', label: 'ZIP (document folder)' }] : [])]}
+  <ChoiceMenu label="export format" value={format} choices={[{ id: 'pdf', label: 'PDF' }, { id: 'png', label: 'PNG' }, { id: 'jpeg', label: 'JPEG' }, ...(isText ? [{ id: 'txt', label: 'plain text' }, { id: 'svelte', label: 'Keyflow Svelte (zip)' }] : []), ...(layered ? [{ id: 'ora', label: 'ORA (keeps layers)' }] : []), ...(zipped ? [{ id: 'zip', label: 'ZIP (document folder)' }] : [])]}
     onchange={selectFormat} disabled={sharing} />
   {#if isText && format === 'pdf'}
     <ChoiceMenu label="pages" value={options.pages} choices={(['single', 'a4', 'letter'] as const).map((id) => ({ id, label: pagesLabel(id) }))}
@@ -121,7 +122,7 @@
     <Control onclick={() => { void selectScope(!only); }} aria-pressed={only} disabled={sharing}>export only folder: {scope.name}</Control>
   {/if}
   <p class="muted">{describe()} exports the current draft{scope ? (only ? ` of folder “${scope.name}”` : ', whole project') : ''}.</p>
-  {#if format !== 'txt'}
+  {#if format !== 'txt' && format !== 'svelte'}
   <p class="muted">margins (min-box): left {source.style.margins.left}, right {source.style.margins.right}, top {source.style.margins.top}, bottom {source.style.margins.bottom}.</p>
   {/if}
   {#if preparing}<p class="muted" role="status">preparing {label()}…</p>{/if}

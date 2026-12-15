@@ -73,6 +73,10 @@ An `http(s)` URL works in place of a file: `\page[https://…]` shows an online 
 
 In a browser, **Download** uses the browser’s regular download destination/settings. In an installed PWA, **Share** opens the OS file-sharing sheet for the selected format when supported; a download fallback is always available. The file is prepared before the final share tap, preserving the user gesture required by iOS. Cancelling sharing does not start a download. Export runs entirely on-device and works offline with the cached app shell; no note contents are uploaded.
 
+### Keyflow Svelte export
+
+**Export → Keyflow Svelte (zip)**, and the agent tool `export_svelte`, turn a `.ntw` file or a page folder (through its `.main.ntw`) into a folder of Svelte 5 components built from Keyflow. Every line becomes a `<LineText>`, pretty outline levels become nested `<Indent>`, and pretty headings become `<Heading level={depth + n}>`. Image and drawing pages become `<Image>` with the image copied into `assets/`; HEIC, OpenRaster and visual documents are flattened to PNG. Each `\page[…]` embed becomes its own component, imported where it is embedded. `[[links]]` render as Keyflow `<Link>` when the host passes `links={{ 'path/of page': '/url' }}`, keyed by the linked page's Notework path without `.ntw`, and as text otherwise. Symbol shorthands render as symbols, and `\tag`/`\alias`/`\summary`/`\index` become an exported `metadata` object instead of text. The folder's README shows how to place it in a `<Keyflow><Document>`. `export_svelte` returns each file's path with its text or base64 bytes, and leaves out embedded pages and images the profile cannot read.
+
 ## Wiki links and rename
 
 Type `[[` in the editor to see matching files. Use the arrow keys and Enter to pick a file or **create: filename**. You can also type the link directly. Autosave creates any new targets beside the source file and makes the links available as outgoing navigation buttons. Removing a link removes its transition on the next autosave.
