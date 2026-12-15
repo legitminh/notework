@@ -86,11 +86,16 @@ for (const kind of ['file', 'folder']) {
       if (!await button(page, `close configure ${kind}`).count()) { await config.focus(); await config.press('Enter'); }
       await expect(button(page, `close configure ${kind}`)).toBeFocused({ timeout: 1000 });
     }).toPass();
+    // Each tool follows the ? that explains it.
     await page.keyboard.press('ArrowDown');
     if (kind === 'folder') {
+      await expect(page.getByRole('button', { name: 'what refresh folder does' })).toBeFocused();
+      await page.keyboard.press('ArrowDown');
       await expect(button(page, 'refresh folder')).toBeFocused();
       await page.keyboard.press('ArrowDown');
     }
+    await expect(page.getByRole('button', { name: 'what rename does' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
     await expect(button(page, 'rename')).toBeFocused();
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog');

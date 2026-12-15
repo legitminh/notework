@@ -65,6 +65,10 @@
   import AssistantDialog from '../lib/components/AssistantDialog.svelte';
   import { startAgentGateway, type AgentApproval } from '../lib/agent-gateway';
   import { forgetAgentAccess } from '../lib/agent-settings';
+  import ToolHelp from '../lib/components/ToolHelp.svelte';
+  import GuideBanner from '../lib/components/GuideBanner.svelte';
+  import { toolHelp } from '../lib/tool-help';
+  import { guideSteps, type GuidePlace } from '../lib/guide';
 
   let workspace = $state.raw(new Workspace());
   let current = $state.raw<StateNode | null>(null);
@@ -408,10 +412,17 @@
       if (failed?.status === 'rejected') recordGitHubError(failed.reason);
       await workspace.pruneMissing();
       // Every app starts with the introduction at home, once; app settings can restore it.
-      if (appStorage && !introductionAdded()) {
+      const newApp = appStorage && !introductionAdded();
+      if (newApp) {
         try { await addIntroduction(workspace); await saveWorkspace(workspace.data); }
         catch { /* Home stays as it is; the introduction can be restored from app settings. */ }
       }
+      // A new app starts with the guide; an unfinished guide resumes where it was.
+      try {
+        const saved = localStorage.getItem(GUIDE_KEY);
+        if (saved === null && newApp) goToGuideStep(0);
+        else if (saved && /^\d+$/.test(saved) && Number(saved) < guideSteps.length) guideIndex = Number(saved);
+      } catch { /* Start guide at home still runs it. */ }
       await Promise.all(workspace.data.sources.map(async (source) => {
         permissions[source.id] = source.storage !== 'local' ? 'granted' : await source.handle.queryPermission({ mode: 'read' }).catch(() => 'prompt' as const);
       }));
@@ -1027,6 +1038,89 @@
     void updateStorage();
   }
 
+  // The new-user guide (lib/guide.ts): the current step, kept on this device so it resumes after a reload.
+  const GUIDE_KEY = 'notework:guide';
+  let guideIndex = $state<number | null>(null);
+  /** Whether the current step's file was opened in the editor (an edit step is done once the editor exits). */
+  let guideEdited = $state(false);
+  const guideStep = $derived(guideIndex === null ? undefined : guideSteps[guideIndex]);
+  /** The introduction's source while notework.introduction is at home. */
+  const introductionSource = $derived.by(() => {
+    const ids = rootIds;
+    return workspace.data.sources.find((item) => item.handle.name.toLowerCase() === INTRODUCTION && ids.includes(nodeId(item.id)))?.id;
+  });
+  const guidePlaceId = (place: GuidePlace) => place.kind === 'introduction' && introductionSource ? nodeId(introductionSource, place.path) : undefined;
+  const guideUnavailable = $derived(guideStep?.place.kind === 'introduction' && !introductionSource);
+  const guideArrived = $derived.by(() => {
+    const place = guideStep?.place;
+    if (!place || creating || assistantOpen) return false;
+    if (place.kind === 'home') return !current && panel !== 'settings' && panel !== 'github';
+    if (place.kind === 'settings') return !current && panel === 'settings' && settingsSection === place.section;
+    return !editing && !!current && current.id === guidePlaceId(place) && (!place.edit || guideEdited);
+  });
+  $effect(() => {
+    const place = guideStep?.place;
+    if (place?.kind === 'introduction' && place.edit && editing && current?.id === guidePlaceId(place)) guideEdited = true;
+  });
+  /** The action to press next, highlighted until the step's place is reached. */
+  const guideTarget = $derived.by((): string | undefined => {
+    const place = guideStep?.place;
+    if (!place || guideArrived || editing || assistantOpen) return undefined;
+    if (creating) return 'cancel creation';
+    if (place.kind === 'home') return current ? 'home' : 'close app settings';
+    if (place.kind === 'settings') {
+      if (current) return 'home';
+      if (panel !== 'settings') return panel === 'github' ? 'back to link resource' : 'app settings';
+      if (settingsSection !== null) return 'back to app settings';
+      return settingsSections.find((section) => section.id === place.section)?.label;
+    }
+    const target = guidePlaceId(place);
+    if (!target) return undefined;
+    if (panel === 'settings' || panel === 'github') return 'close app settings';
+    if (current?.id === target) return 'open';
+    if (!current) return INTRODUCTION + '/';
+    if (current.sourceId !== introductionSource) return 'home';
+    if (!isWithin(target, current.id)) return '..';
+    const name = place.path[current.path.length];
+    return name + (current.path.length < place.path.length - 1 || !name.endsWith('.ntw') ? '/' : '');
+  });
+  $effect(() => {
+    const label = guideTarget;
+    void edges; void panel; void settingsSection; void current; void loading;
+    if (!label) return;
+    let marked: Element[] = [];
+    void tick().then(() => {
+      const names = [label, 'child: ' + label].map((name) => JSON.stringify(name));
+      const scope = label === 'open' ? '.state-display' : 'main';
+      marked = [...document.querySelectorAll(names.map((name) => `${scope} [data-action=${name}]`).join(', '))];
+      for (const element of marked) element.setAttribute('data-guide-target', '');
+    });
+    return () => { for (const element of marked) element.removeAttribute('data-guide-target'); };
+  });
+
+  function goToGuideStep(index: number | null) {
+    guideIndex = index; guideEdited = false;
+    try { localStorage.setItem(GUIDE_KEY, index === null ? 'done' : String(index)); } catch { /* The guide still works in this session. */ }
+  }
+
+  /** Show me: take the app to the step's place. */
+  async function showGuidePlace() {
+    const place = guideStep?.place;
+    if (!place || busy || loading) return;
+    creating = false; assistantOpen = false;
+    if (place.kind === 'introduction') {
+      const id = guidePlaceId(place);
+      if (!id) return;
+      if (panel === 'settings' || panel === 'github') { panel = null; settingsSection = null; }
+      await navigate(id);
+      if (place.edit && current?.id === id) await openFile();
+      return;
+    }
+    if (current) await navigate(ROOT);
+    if (place.kind === 'settings') await showSettings(place.section as SettingsSection | null);
+    else if (panel === 'settings' || panel === 'github') await closeSettings();
+  }
+
   async function unavailableCurrent(id: string, reason: 'missing' | 'unreadable') {
     if (current?.id !== id) return;
     if (reason === 'missing') current = workspace.markMissing(id);
@@ -1508,6 +1602,11 @@
           <Control class="cancel-relocate" onclick={endMultiselect} disabled={busy || loading} keys="esc">end multiselect</Control>
         </aside>
       {/if}
+      {#if guideStep && guideIndex !== null && !editing && !choosing && !selection}
+        <GuideBanner step={guideStep} index={guideIndex} total={guideSteps.length} arrived={guideArrived} unavailable={guideUnavailable} disabled={busy || loading}
+          onShow={() => { void showGuidePlace(); }} onRestore={() => { void restoreIntroduction(); }}
+          onBack={() => goToGuideStep(guideIndex! - 1)} onNext={() => goToGuideStep(guideIndex! + 1)} onEnd={() => goToGuideStep(null)} />
+      {/if}
       {#if assistantMounted}
         <div hidden={!assistantOpen} class="assistant-screen"><AssistantDialog {workspace} active={assistantOpen} bind:scope={assistantScope} bind:biography={assistantBiography}
           onPickScope={() => pickAssistantFolder('scope')} onPickBiography={() => pickAssistantFolder('biography')}
@@ -1556,20 +1655,20 @@
               <Action label={`reconnect ${current.name}`} onSelect={() => { void reconnectGitHub(current!.sourceId); }} disabled={busy || loading} />
             {/if}
             {#if current.kind === 'directory' && !current.missing}
-              <Action label="refresh folder" onSelect={refreshFolder} disabled={busy || loading} />
+              <ToolHelp label="refresh folder" text={toolHelp.refresh}><Action label="refresh folder" onSelect={refreshFolder} disabled={busy || loading} /></ToolHelp>
             {/if}
             {#if needsPermission}
-              <Action label={`reconnect ${source!.handle.name}`} onSelect={() => reconnect(source!.id)} disabled={busy || loading} />
+              <ToolHelp label={`reconnect ${source!.handle.name}`} text={toolHelp.reconnect}><Action label={`reconnect ${source!.handle.name}`} onSelect={() => reconnect(source!.id)} disabled={busy || loading} /></ToolHelp>
             {/if}
             {#if githubRoot}
-              <Action label="GitHub repositories" onSelect={() => togglePanel('github')} disabled={busy || loading} />
+              <ToolHelp label="GitHub repositories" text={toolHelp.github}><Action label="GitHub repositories" onSelect={() => togglePanel('github')} disabled={busy || loading} /></ToolHelp>
             {:else}
-              <Action label="rename" onSelect={askRename} disabled={busy || loading || current.missing} />
-              <Action label={`relocate this ${resourceType}`} onSelect={startRelocate} disabled={busy || !!relocateTarget || current.missing} />
-              <Action label={`delete this ${resourceType}`} onSelect={confirmDelete} disabled={busy || !canDeleteCurrent} />
+              <ToolHelp label="rename" text={toolHelp.rename(resourceType)}><Action label="rename" onSelect={askRename} disabled={busy || loading || current.missing} /></ToolHelp>
+              <ToolHelp label={`relocate this ${resourceType}`} text={toolHelp.relocate(resourceType)}><Action label={`relocate this ${resourceType}`} onSelect={startRelocate} disabled={busy || !!relocateTarget || current.missing} /></ToolHelp>
+              <ToolHelp label={`delete this ${resourceType}`} text={toolHelp.delete(resourceType)}><Action label={`delete this ${resourceType}`} onSelect={confirmDelete} disabled={busy || !canDeleteCurrent} /></ToolHelp>
             {/if}
             {#if current.kind === 'directory'}
-              <Action label="start multiselect" onSelect={startMultiselect} disabled={busy || loading || choosing} />
+              <ToolHelp label="start multiselect" text={toolHelp.multiselect}><Action label="start multiselect" onSelect={startMultiselect} disabled={busy || loading || choosing} /></ToolHelp>
             {/if}
             {#if !githubRoot && !canDeleteCurrent && !current.missing}
               <p class="muted">reconnect this {resourceType} through its containing folder to delete it from Notework.</p>
@@ -1585,10 +1684,10 @@
             {:else}
               <p class="muted">choose select beside files and folders to add them.</p>
             {/if}
-            <Action label={`relocate ${itemCount(selection.length)}`} onSelect={relocateSelection} disabled={busy || choosing || !canRelocateSelection} />
-            <Action label={`delete ${itemCount(selection.length)}`} onSelect={confirmDeleteSelection} disabled={busy || !canDeleteSelection} />
-            <Action label="clear selection" onSelect={() => { selection = []; }} disabled={busy || !selection.length} />
-            <Action label="end multiselect" onSelect={endMultiselect} disabled={busy} />
+            <ToolHelp label={`relocate ${itemCount(selection.length)}`} text={toolHelp.relocateSelection}><Action label={`relocate ${itemCount(selection.length)}`} onSelect={relocateSelection} disabled={busy || choosing || !canRelocateSelection} /></ToolHelp>
+            <ToolHelp label={`delete ${itemCount(selection.length)}`} text={toolHelp.deleteSelection}><Action label={`delete ${itemCount(selection.length)}`} onSelect={confirmDeleteSelection} disabled={busy || !canDeleteSelection} /></ToolHelp>
+            <ToolHelp label="clear selection" text={toolHelp.clearSelection}><Action label="clear selection" onSelect={() => { selection = []; }} disabled={busy || !selection.length} /></ToolHelp>
+            <ToolHelp label="end multiselect" text={toolHelp.endMultiselect}><Action label="end multiselect" onSelect={endMultiselect} disabled={busy} /></ToolHelp>
             {#if selection.length && !canDeleteSelection}
               <p class="muted">some selected items must be reconnected through their containing folder before they can be deleted.</p>
             {/if}
@@ -1599,24 +1698,31 @@
       </div>
       {/snippet}
       <nav aria-label="state navigation">
-        <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
+        <ToolHelp label="search" text={toolHelp.search}><Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} /></ToolHelp>
         {#if selection}
-          <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
-            onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
-            {#snippet children()}{@render panelContents()}{/snippet}
-          </Menu>
+          <ToolHelp label={`config ${itemCount(selection.length)}`} text={toolHelp.selection}>
+            <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
+              onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
+              {#snippet children()}{@render panelContents()}{/snippet}
+            </Menu>
+          </ToolHelp>
         {:else if current}
-          <Menu label={`configure ${resourceType}`} open={panel !== null} disabled={(busy || loading) && panel === null}
-            onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
-            {#snippet children()}{@render panelContents()}{/snippet}
-          </Menu>
+          <ToolHelp label={`configure ${resourceType}`} text={toolHelp.configure(resourceType)}>
+            <Menu label={`configure ${resourceType}`} open={panel !== null} disabled={(busy || loading) && panel === null}
+              onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
+              {#snippet children()}{@render panelContents()}{/snippet}
+            </Menu>
+          </ToolHelp>
           {#if current.kind === 'directory'}
-            <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+            <ToolHelp label="create new file/folder" text={toolHelp.create}><Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} /></ToolHelp>
           {/if}
         {:else}
-          <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
-          <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
-          <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+          <ToolHelp label="open assistant" text={toolHelp.assistant}><Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} /></ToolHelp>
+          <ToolHelp label="app settings" text={toolHelp.settings}><Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} /></ToolHelp>
+          <ToolHelp label="create new file/folder" text={toolHelp.create}><Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} /></ToolHelp>
+          {#if guideIndex === null}
+            <ToolHelp label="start guide" text={toolHelp.guide}><Action label="start guide" onSelect={() => goToGuideStep(0)} disabled={busy || loading} /></ToolHelp>
+          {/if}
         {/if}
         <hr />
         {#if current}
