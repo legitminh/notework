@@ -120,7 +120,8 @@ test('PDF and raster exports draw the rendered symbols', async ({ page }) => {
     const dialog = page.getByRole('dialog', { name: 'export', exact: true });
     await chooseMenu(dialog, 'export format', format);
     await expect(dialog.getByRole('button', { name: `download ${format.toUpperCase()}`, exact: true })).toBeEnabled();
-    await expect.poll(() => page.evaluate(() => sessionStorage.getItem('drawn-symbols'))).toContain('σ Σ λ Λ π Π ℵ ∫ √');
+    // Each rendered symbol is drawn where it appears; spaces between them draw nothing.
+    await expect.poll(() => page.evaluate(() => (sessionStorage.getItem('drawn-symbols') ?? '').replace(/\s/g, ''))).toContain('σΣλΛπΠℵ∫√');
     await dialog.getByRole('button', { name: 'cancel', exact: true }).click();
   }
 });

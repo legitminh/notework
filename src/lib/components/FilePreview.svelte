@@ -5,8 +5,6 @@
 <script lang="ts">
   import { getAllContexts, onMount } from 'svelte';
   import { countColumn, EditorState } from '@codemirror/state';
-  import { EditorView, lineNumbers } from '@codemirror/view';
-  import { indentUnit } from '@codemirror/language';
   import { Interactable } from '@legitminh/keyflow';
   import { shortcutScope } from '../shortcut-scope.svelte';
   import StorageNotice from './StorageNotice.svelte';
@@ -18,12 +16,10 @@
   import { DRAWING_WIDTH, serializeDrawing, type Point } from '../drawing';
   import type { PreviewLocation } from '../preview-location';
   import { svgPages } from '../svg-pages';
-  import { wikiDisplay } from '../wiki-display';
-  import { symbolDisplay } from '../symbol-display';
-  import { isMarkdownName, markdownDisplay } from '../markdown-display';
-  import { prettyDisplay, type PrettyContext } from '../pretty-display';
+  import type { PrettyContext } from '../pretty-display';
+  import { EditorView } from '@codemirror/view';
+  import { displayExtensions } from '../display-extensions';
   import { wikiCatalog } from '../wiki';
-  import { pageReferences } from '../page-references';
 
   let { workspace, node, wrapLines, prettyFontSize, prettyMargin, showLineNumbers, onOpen, disabled, indent = '', inheritedPretty, ancestors, onOpenReference, catalog: suppliedCatalog }: {
     catalog?: () => Promise<StateNode[]>;
@@ -124,20 +120,8 @@
           const pages = svgPages(() => {}, () => false, true);
           view = new EditorView({ parent: host, state: EditorState.create({
             doc: text.replace(/\r\n?/g, '\n').split('\n').map((line) => indent + line).join('\n'),
-            extensions: [EditorState.readOnly.of(true), EditorView.editable.of(false),
-              EditorView.contentAttributes.of({ role: 'document', 'aria-label': `preview of ${node.name}`, tabindex: '-1' }),
-              indentUnit.of('  '), EditorState.tabSize.of(2),
-              prettyDisplay(prettyFontSize, prettyMargin, inheritedPretty),
-              isMarkdownName(node.name) ? markdownDisplay(true) : [],
-              pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, readOnly: true, catalog, ancestors: ancestors ?? [node.id], context, onOpen: (id, location) => onOpenReference?.(id, location) }),
-              wikiDisplay(() => {}, true), symbolDisplay(), pages.field,
-              showLineNumbers ? lineNumbers() : [], wrapLines ? EditorView.lineWrapping : [],
-              EditorView.theme({
-                '&': { color: 'var(--primary)', backgroundColor: 'var(--background)', fontSize: 'clamp(12px, calc(var(--min-box) * .4), 28px)' },
-                '.cm-content': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', fontFeatureSettings: 'var(--notework-editor-features)', padding: '10px 0' },
-                '.cm-scroller': { fontFamily: 'var(--notework-editor-font, var(--font-mono))', fontFeatureSettings: 'var(--notework-editor-features)', lineHeight: '1.6', overflow: 'hidden' },
-                '.cm-gutters': { backgroundColor: 'var(--background)', color: 'var(--tertiary)', borderColor: 'var(--tertiary)' }
-              })]
+            extensions: displayExtensions({ workspace, node, wrapLines, prettyFontSize, prettyMargin, showLineNumbers, inheritedPretty,
+              ancestors: ancestors ?? [node.id], context, catalog, onOpenReference, pages: pages.field })
           }) });
           for (const name of new Set(view.state.field(pages.field).pages.map((page) => page.name))) {
             view.dispatch({ effects: pages.setLoading.of({ name, loading: true }) });

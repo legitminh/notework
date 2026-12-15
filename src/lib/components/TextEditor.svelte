@@ -733,8 +733,8 @@
     const style = exportStyle(content, width, wrapLines, pdfMargins);
     style.background = getComputedStyle(view.dom).backgroundColor;
     exportSource = {
-      kind: 'text', name: node.name, lines: () => snapshot.iterLines(), style,
-      drawing: async (name) => {
+      kind: 'text', name: node.name, style,
+      display: { workspace, node, text: snapshot.toString(), wrapLines, prettyFontSize, prettyMargin, context: pageContext, catalog, drawing: async (name) => {
         if (override?.name === name) return override.strokes;
         const url = onlineUrl(name);
         if (url) return onlineImageBlob(url);
@@ -743,7 +743,7 @@
         if (resource) return resource.strokes;
         if (newDrawings.has(name) || !savedPages.has(name)) return [];
         throw new Error(`drawing “${name}” is unavailable. restore it before exporting.`);
-      }
+      } }
     };
   }
 

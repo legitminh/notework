@@ -1,120 +1,50 @@
 import {
-  PDFDocument, PDFName, PDFNumber, rgb, pushGraphicsState, popGraphicsState,
-  setStrokingColor, setLineWidth, setLineCap, setLineJoin, LineCapStyle, LineJoinStyle,
-  moveTo, lineTo, stroke
+  PDFDocument, PDFName, PDFNumber, rgb
 } from 'pdf-lib';
 import { INK, outlinePath } from 'visual.editor';
-import { DRAWING_WIDTH, DRAWING_PAGE_HEIGHT, drawingBottom, svgPagePattern, type Drawing } from './drawing';
-import { wikiPattern } from './wiki';
-import { renderSymbolShorthands } from './symbol-shorthand';
+import { DRAWING_WIDTH, DRAWING_PAGE_HEIGHT, drawingBottom, type Drawing } from './drawing';
+import { captureDisplay, mountDisplay, type Capture, type DisplaySource, type RasterImage } from './display-export';
 
 import type { ExportStyle } from './export-style';
 
-export interface RasterDrawing { blob: Blob; width: number; height: number }
+export type RasterDrawing = RasterImage;
 export type PdfSource = {
   name: string;
   style: ExportStyle;
-} & ({ kind: 'text'; lines: () => Iterable<string>; drawing: (name: string) => Promise<Drawing | RasterDrawing> } |
+} & ({ kind: 'text'; display: DisplaySource } |
   { kind: 'drawing'; strokes: Drawing } | { kind: 'image'; image: RasterDrawing; /** A layered OpenRaster file, when the source has layers. */ ora?: () => Promise<Blob>; /** A zip of the document's page folder (main file and layer files). */ zip?: () => Promise<Blob> });
 
 export type ExportFormat = 'pdf' | 'png' | 'jpeg' | 'ora' | 'zip';
 
-interface Fragment { text: string; x: number; top: number; baseline: number; width: number; height: number; color: string }
-interface DrawingBlock { top: number; width: number; strokes: Drawing; image?: RasterDrawing }
 const yieldTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-/** Full-document browser layout, independent of CodeMirror's virtualized DOM. */
-async function layout(source: PdfSource, signal: AbortSignal) {
-  const { style } = source;
-  const fragments: Fragment[] = [], drawings: DrawingBlock[] = [];
-  let width = style.width, height = 0;
-  if (source.kind === 'image') return { fragments, drawings: [{ top: 0, width, strokes: [], image: source.image }], width, height: source.image.height / source.image.width * width };
-  if (source.kind === 'drawing') {
-    return { fragments, drawings: [{ top: 0, width, strokes: source.strokes }], width,
-      height: (drawingBottom(source.strokes) || DRAWING_PAGE_HEIGHT) * width / DRAWING_WIDTH };
-  }
-  const host = document.createElement('div');
-  Object.assign(host.style, {
-    position: 'fixed', left: '-100000px', top: '0', width: `${width}px`, visibility: 'hidden',
-    pointerEvents: 'none', font: style.font, lineHeight: `${style.lineHeight}px`, tabSize: '2',
-    whiteSpace: style.wrap ? 'pre-wrap' : 'pre', overflowWrap: 'anywhere'
-  });
-  host.setAttribute('aria-hidden', 'true');
-  document.body.append(host);
-  const measure = document.createElement('canvas').getContext('2d')!;
-  measure.font = style.font;
-  const metrics = measure.measureText('Hg');
-  const ascent = metrics.fontBoundingBoxAscent ?? style.fontSize * .8;
-  const range = document.createRange();
-  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  let count = 0;
-  try {
-    await document.fonts.ready;
-    for (const line of source.lines()) {
-      signal.throwIfAborted();
-      const page = svgPagePattern.exec(line);
-      if (page) {
-        const resource = await source.drawing(page[1]);
-        const image = 'blob' in resource ? resource : undefined;
-        const strokes = image ? [] : resource as Drawing;
-        drawings.push({ top: height, width: style.width, strokes, image });
-        height += image ? image.height / image.width * style.width : (drawingBottom(strokes) || DRAWING_PAGE_HEIGHT) * style.width / DRAWING_WIDTH;
-        continue;
-      }
-      const paragraph = document.createElement('div');
-      paragraph.style.minHeight = `${style.lineHeight}px`;
-      if (!style.wrap) paragraph.style.width = 'max-content';
-      const runs: { node: Text; color: string }[] = [];
-      function append(text: string, color: string) {
-        for (const part of text.split(/(\t)/)) {
-          if (!part) continue;
-          const span = document.createElement('span');
-          span.textContent = renderSymbolShorthands(part);
-          paragraph.append(span);
-          if (part !== '\t') runs.push({ node: span.firstChild as Text, color });
-        }
-      }
-      let position = 0;
-      for (const match of line.matchAll(new RegExp(wikiPattern))) {
-        append(line.slice(position, match.index), style.foreground);
-        append(match[0], style.link);
-        position = match.index! + match[0].length;
-      }
-      append(line.slice(position), style.foreground);
-      host.replaceChildren(paragraph);
-      const origin = host.getBoundingClientRect();
-      const paragraphHeight = paragraph.getBoundingClientRect().height;
-      for (const { node, color } of runs) {
-        const boundaries = Array.from(segmenter.segment(node.data), (part) => part.index);
-        boundaries.push(node.length);
-        let start = 0;
-        while (start < boundaries.length - 1) {
-          range.setStart(node, boundaries[start]);
-          range.setEnd(node, boundaries[start + 1]);
-          const top = range.getBoundingClientRect().top;
-          let low = start + 1, high = boundaries.length - 1;
-          // Find each soft-wrapped row without measuring every character.
-          while (low < high) {
-            const middle = Math.ceil((low + high) / 2);
-            range.setEnd(node, boundaries[middle]);
-            const fits = Array.from(range.getClientRects()).every((rect) => Math.abs(rect.top - top) < 1);
-            if (fits) low = middle; else high = middle - 1;
-          }
-          range.setEnd(node, boundaries[low]);
-          const rect = range.getBoundingClientRect();
-          const x = rect.left - origin.left, y = height + rect.top - origin.top;
-          fragments.push({ text: node.data.slice(boundaries[start], boundaries[low]), x, top: y,
-            baseline: y + ascent, width: rect.width, height: rect.height, color });
-          width = Math.max(width, x + rect.width);
-          start = low;
-        }
-      }
-      height += Math.max(style.lineHeight, paragraphHeight);
-      if (++count % 128 === 0) await yieldTask();
-    }
-    return { width, height: Math.max(1, height), fragments, drawings };
-  } finally { range.detach(); host.remove(); }
+/** A drawing's strokes as vector paths at `width`; Notework's ink follows the theme. */
+function strokePaths(strokes: Drawing, width: number, style: ExportStyle, top = 0) {
+  return strokes.filter((item) => item.points.length).map((item) => ({ d: outlinePath(item), x: 0, y: top, scale: width / DRAWING_WIDTH,
+    color: item.color === INK ? style.foreground : item.color, opacity: item.opacity }));
 }
+
+/**
+ * The page's content. Text documents export their read-only display, exactly as the reader
+ * sees it, rendered whole; drawings and images export as themselves.
+ */
+async function layout(source: PdfSource, signal: AbortSignal): Promise<Capture> {
+  const { style } = source, width = style.width;
+  if (source.kind === 'image') {
+    const height = source.image.height / source.image.width * width;
+    return { width, height, runs: [], paths: [], boxes: [], images: [{ x: 0, y: 0, width, height, image: source.image }] };
+  }
+  if (source.kind === 'drawing') {
+    return { width, height: (drawingBottom(source.strokes) || DRAWING_PAGE_HEIGHT) * width / DRAWING_WIDTH,
+      runs: [], images: [], boxes: [], paths: strokePaths(source.strokes, width, style) };
+  }
+  await document.fonts.ready;
+  const { host, cleanup } = await mountDisplay(source.display, width, signal);
+  try { return await captureDisplay(host, style.background, signal); }
+  finally { cleanup(); }
+}
+
+const alphaOf = (color: string) => { const match = /rgba?\([^)]*,\s*([\d.]+)\)$/.exec(color); return match ? Number(match[1]) : 1; };
 
 export async function createPdf(source: PdfSource, signal: AbortSignal): Promise<File> {
   const content = await layout(source, signal);
@@ -140,15 +70,31 @@ export async function createPdf(source: PdfSource, signal: AbortSignal): Promise
     return rgb(r / 255, g / 255, b / 255);
   }
   page.drawRectangle({ x: 0, y: 0, width: page.getWidth(), height: page.getHeight(), color: color(source.style.background) });
-  // Small transparent tiles retain system fonts/Unicode without iOS canvas-size limits.
-  // SVGs are drawn separately as native PDF paths, never flattened into these images.
-  content.fragments.sort((a, b) => a.top - b.top);
+  const pageTop = (y: number, height = 0) => page.getHeight() - (top + y + height) * scale;
+  for (const box of content.boxes) {
+    page.drawRectangle({ x: (left + box.x) * scale, y: pageTop(box.y, box.height), width: box.width * scale, height: box.height * scale,
+      color: color(box.color), opacity: alphaOf(box.color) });
+  }
+  for (const placed of content.images) {
+    signal.throwIfAborted();
+    const image = await pdf.embedPng(await placed.image.blob.arrayBuffer());
+    page.drawImage(image, { x: (left + placed.x) * scale, y: pageTop(placed.y, placed.height), width: placed.width * scale, height: placed.height * scale });
+  }
+  // Drawing strokes stay vector outlines; pdf-lib flips SVG's downward y.
+  for (const path of content.paths) {
+    if (!path.d) continue;
+    page.drawSvgPath(path.d, { x: (left + path.x) * scale, y: pageTop(path.y), scale: path.scale * scale,
+      color: color(path.color), opacity: path.opacity, borderWidth: 0 });
+  }
+  // Small transparent tiles retain each run's font, system fonts and Unicode without iOS
+  // canvas-size limits. Drawings are drawn separately as native PDF paths above.
+  const runs = [...content.runs].sort((a, b) => a.top - b.top);
   let first = 0;
   for (let y = 0; y < content.height; y += 512) {
     signal.throwIfAborted();
-    while (first < content.fragments.length && content.fragments[first].top + content.fragments[first].height <= y) first++;
-    const rows: Fragment[] = [];
-    for (let i = first; i < content.fragments.length && content.fragments[i].top < y + 512; i++) rows.push(content.fragments[i]);
+    while (first < runs.length && runs[first].top + runs[first].height <= y) first++;
+    const rows: typeof runs = [];
+    for (let i = first; i < runs.length && runs[i].top < y + 512; i++) rows.push(runs[i]);
     if (!rows.length) continue;
     for (let x = 0; x < content.width; x += 1024) {
       const visible = rows.filter((item) => item.x + item.width > x && item.x < x + 1024);
@@ -158,8 +104,9 @@ export async function createPdf(source: PdfSource, signal: AbortSignal): Promise
       canvas.width = Math.ceil(w * 2); canvas.height = Math.ceil(h * 2);
       const context = canvas.getContext('2d');
       if (!context) throw new Error('the browser could not create the PDF drawing surface.');
-      context.scale(2, 2); context.font = source.style.font; context.textBaseline = 'alphabetic';
+      context.scale(2, 2); context.textBaseline = 'alphabetic';
       for (const item of visible) {
+        context.font = item.font;
         context.fillStyle = item.color;
         context.fillText(item.text, item.x - x, item.baseline - y);
       }
@@ -167,26 +114,10 @@ export async function createPdf(source: PdfSource, signal: AbortSignal): Promise
         blob ? resolve(blob) : reject(new Error('the PDF text could not be rendered.')), 'image/png'));
       const image = await pdf.embedPng(await blob.arrayBuffer());
       await image.embed();
-      page.drawImage(image, { x: (left + x) * scale, y: page.getHeight() - (top + y + h) * scale, width: w * scale, height: h * scale });
+      page.drawImage(image, { x: (left + x) * scale, y: pageTop(y, h), width: w * scale, height: h * scale });
       canvas.width = canvas.height = 0;
     }
     await yieldTask();
-  }
-  const ink = color(source.style.foreground);
-  for (const drawing of content.drawings) {
-    signal.throwIfAborted();
-    if (drawing.image) {
-      const image = await pdf.embedPng(await drawing.image.blob.arrayBuffer());
-      const height = drawing.image.height / drawing.image.width * drawing.width;
-      page.drawImage(image, { x: left * scale, y: page.getHeight() - (top + drawing.top + height) * scale, width: drawing.width * scale, height: height * scale });
-    }
-    const unit = drawing.width / DRAWING_WIDTH * scale;
-    for (const item of drawing.strokes) {
-      if (!item.points.length) continue;
-      // The stroke's filled outline, in drawing units; pdf-lib flips SVG's downward y.
-      page.drawSvgPath(outlinePath(item), { x: left * scale, y: page.getHeight() - (top + drawing.top) * scale, scale: unit,
-        color: item.color === INK ? ink : color(item.color), opacity: item.opacity, borderWidth: 0 });
-    }
   }
   signal.throwIfAborted();
   const data = await pdf.save();
@@ -216,30 +147,28 @@ export async function createRaster(source: PdfSource, format: 'png' | 'jpeg', si
   context.fillStyle = source.style.background;
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.scale(scale, scale);
-  context.font = source.style.font;
-  context.textBaseline = 'alphabetic';
-  for (const item of content.fragments) {
+  context.translate(left, top);
+  for (const box of content.boxes) { context.fillStyle = box.color; context.fillRect(box.x, box.y, box.width, box.height); }
+  for (const placed of content.images) {
     signal.throwIfAborted();
-    context.fillStyle = item.color;
-    context.fillText(item.text, left + item.x, top + item.baseline);
+    const bitmap = await createImageBitmap(placed.image.blob);
+    try { context.drawImage(bitmap, placed.x, placed.y, placed.width, placed.height); }
+    finally { bitmap.close(); }
   }
-  for (const drawing of content.drawings) {
+  for (const path of content.paths) {
+    if (!path.d) continue;
+    context.save();
+    context.fillStyle = path.color; context.globalAlpha = path.opacity;
+    context.translate(path.x, path.y); context.scale(path.scale, path.scale);
+    context.fill(new Path2D(path.d), 'nonzero');
+    context.restore();
+  }
+  context.textBaseline = 'alphabetic';
+  for (const item of content.runs) {
     signal.throwIfAborted();
-    if (drawing.image) {
-      const bitmap = await createImageBitmap(drawing.image.blob);
-      try { context.drawImage(bitmap, left, top + drawing.top, drawing.width, drawing.image.height / drawing.image.width * drawing.width); }
-      finally { bitmap.close(); }
-    }
-    const unit = drawing.width / DRAWING_WIDTH;
-    for (const item of drawing.strokes) {
-      if (!item.points.length) continue;
-      context.fillStyle = item.color === INK ? source.style.foreground : item.color;
-      context.globalAlpha = item.opacity;
-      context.save();
-      context.translate(left, top + drawing.top); context.scale(unit, unit);
-      context.fill(new Path2D(outlinePath(item)), 'nonzero');
-      context.restore();
-    }
+    context.font = item.font;
+    context.fillStyle = item.color;
+    context.fillText(item.text, item.x, item.baseline);
   }
   context.globalAlpha = 1;
   signal.throwIfAborted();
