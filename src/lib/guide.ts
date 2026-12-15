@@ -61,6 +61,10 @@ export const guideSteps: GuideStep[] = [
     about: 'how Claude Code, Codex, and other MCP clients can read and change your notes through the desktop app’s local gateway, with a profile for each agent.'
   },
   {
+    title: 'commands', todo: 'select notework.commands.ntw in notework.introduction/.', place: { kind: 'introduction', path: ['notework.commands.ntw'] },
+    about: 'every \\ command a document can use: directives such as \\page and \\pretty, \\visual with its sizes and \\inline, links, and symbols. agents receive the same list.'
+  },
+  {
     title: 'app settings', todo: 'go home and choose app settings.', place: { kind: 'settings', section: null },
     about: 'app settings hold everything that applies to the whole app. the next steps visit each group; back to app settings (Esc) returns here.'
   },

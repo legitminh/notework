@@ -19,6 +19,8 @@ import { requireWrite, prepareWikiSave, resolveFileReference, wikiCatalog, wikiT
 import { prepareSvgPages } from './drawing-files';
 import { svgPageNames, svgPagePattern } from './drawing';
 import { pageReferencePattern } from './page-pattern';
+import { lineVisuals, visualNames } from './visual-embeds';
+import { COMMANDS_FILE, commandReferenceLines } from './command-reference';
 import { onlineUrl } from './online-resources';
 import { withGitHubRepositories } from './github/repository';
 import { isNativeApp } from './native-fs';
@@ -28,8 +30,6 @@ import { retrieveKnowledge } from './knowledge-retrieval';
 import { imageFormat } from './images';
 import { mediaKind, mediaType } from './media';
 import { findMainFile } from './notework-files';
-import { directiveReference } from './command-completion';
-import { symbolShorthands } from './symbol-shorthand';
 
 export interface AgentApproval { profile: string; action: string; summary: string }
 export interface AgentHost {
@@ -247,13 +247,14 @@ class Call {
    */
   async saveLinks(node: StateNode, handle: LocalFile, text: string) {
     const lines = text.split('\n');
-    const tokens = wikiTokens(lines), pages = svgPageNames(lines);
-    if (!tokens.size && !pages.size && !Object.keys(this.workspace.data.wiki?.[node.id] ?? {}).length) return;
+    const tokens = wikiTokens(lines), pages = svgPageNames(lines), visuals = visualNames(lines, (name) => !!onlineUrl(name));
+    if (!tokens.size && !pages.size && !visuals.size && !Object.keys(this.workspace.data.wiki?.[node.id] ?? {}).length) return;
     const catalog = await this.catalog();
     const wiki = await prepareWikiSave(this.workspace, node, handle, tokens, catalog, () => false, false, true);
     const drawings = await prepareSvgPages(this.workspace, node, handle, pages, () => false, false, catalog, true);
-    const targets = { ...wiki.targets, ...drawings.targets };
-    for (const token of [...tokens, ...pages]) if (!targets[token]) this.unresolved.add(token);
+    const shown = await prepareSvgPages(this.workspace, node, handle, visuals, () => false, false, catalog, true);
+    const targets = { ...wiki.targets, ...shown.targets, ...drawings.targets };
+    for (const token of [...tokens, ...pages, ...visuals]) if (!targets[token]) this.unresolved.add(token);
     this.workspace.replaceWikiLinks(node.id, targets);
     await saveWorkspace(this.workspace.data);
   }
@@ -267,13 +268,14 @@ class Call {
   /** A document's outgoing links and embeds, resolved; targets this profile may not read stay unnamed. */
   async outgoingLinks(node: StateNode, text: string) {
     const catalog = await this.catalog();
-    const found: { text: string; type: 'link' | 'page' | 'image page' }[] = [];
+    const found: { text: string; type: 'link' | 'page' | 'image page' | 'visual' }[] = [];
     for (const line of text.split('\n')) {
       for (const match of line.matchAll(new RegExp(wikiPattern))) found.push({ text: match[1].trim(), type: 'link' });
       const page = pageReferencePattern.exec(line);
       if (page) found.push({ text: page[2].trim(), type: 'page' });
       const image = svgPagePattern.exec(line);
       if (image) found.push({ text: image[1], type: 'image page' });
+      else for (const visual of lineVisuals(line)) found.push({ text: visual.name, type: 'visual' });
     }
     const results = [];
     for (const link of found) {
@@ -281,7 +283,7 @@ class Call {
       if (url) { results.push({ ...link, online: url.href }); continue; }
       let target: StateNode | undefined;
       try { target = await resolveFileReference(this.workspace, node, link.text, catalog); } catch { target = undefined; }
-      if (!target && link.type === 'image page') {
+      if (!target && (link.type === 'image page' || link.type === 'visual')) {
         const id = this.workspace.data.wiki?.[node.id]?.[link.text];
         target = id ? await this.workspace.node(id).catch(() => undefined) : undefined;
       }
@@ -617,13 +619,6 @@ const INSTRUCTIONS_DOCUMENT_LIMIT = 20_000;
 const SHARED_LIMIT = 40;
 
 /** The symbol shorthands, listing a capitalized name only when it is not simply the capital letter. */
-function shorthands() {
-  const capital = ([name, symbol]: [string, string]) => name[0] !== name[0].toLowerCase() &&
-    symbolShorthands.get(name[0].toLowerCase() + name.slice(1))?.toUpperCase() === symbol;
-  const entries = [...symbolShorthands];
-  const listed = entries.filter((entry) => !capital(entry)).map(([name, symbol]) => `\\${name} ${symbol}`).join(', ');
-  return entries.some(capital) ? `${listed} (capitalize a Greek name for its capital: \\Gamma Γ)` : listed;
-}
 
 /**
  * What an agent is told when it connects, built from this profile's settings and the editor's
@@ -663,13 +658,9 @@ export async function agentInstructions(workspace: Workspace, profile: AgentProf
     ...(shared.length ? ['- shared resources:', ...shared] : ['- no resources are shared yet.']),
     '',
     'document syntax',
-    'these directives go on their own line in a text document:',
-    ...directiveReference.map(({ usage, detail, nextLine }) => `- ${usage}: ${detail}${nextLine ? ' (applies to the lines after it)' : ''}`),
-    '- a URL (https://…) in place of a file shows an online page, image, video, or audio. online resources are read-only: they cannot be edited, and they are not resources you can read with these tools.',
-    '- [[a file name]] anywhere in a line links to another document.',
-    '- links and embeds you write are recorded like an editor save, so they follow renames and moves. targets that match nothing are listed as unresolved_links and are not created: create them yourself. read with include_links: true to get a document\'s links resolved.',
-    `- symbol shorthands anywhere in a line show as symbols: ${shorthands()}. a doubled backslash keeps the text literal.`,
-    '- markdown (.md) documents use ordinary markdown.'
+    `these are all the commands a document can use. people read the same list in Notework as ${COMMANDS_FILE} in notework.introduction.`,
+    ...commandReferenceLines(),
+    '- links and embeds you write are recorded like an editor save, so they follow renames and moves. targets that match nothing are listed as unresolved_links and are not created: create them yourself. read with include_links: true to get a document\'s links resolved.'
   ];
   if (profile.instructions) {
     let section: string[];

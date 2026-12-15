@@ -65,6 +65,7 @@
   import { svgPages, type SvgPage } from '../svg-pages';
   import type { PreviewLocation } from '../preview-location';
   import { DRAWING_PAGE_HEIGHT, DRAWING_WIDTH, svgPageNames, type Point, type Drawing } from '../drawing';
+  import { visualNames } from '../visual-embeds';
   import { onlineImageBlob, onlineImageSize, onlineUrl } from '../online-resources';
   import { canCreateSiblingDrawing, hasDrawingDraft, loadDrawingReference, prepareSvgPages, saveDrawing, saveSiblingDrawing, type DrawingResource } from '../drawing-files';
   import { wikiDisplay } from '../wiki-display';
@@ -348,7 +349,7 @@
 
   function refreshDrawingPreviews() {
     if (!view || !active) return;
-    for (const { name } of view.state.field(pageWidgets.field).pages) {
+    for (const name of view.state.field(pageWidgets.field).names) {
       if (newDrawings.has(name) || previews.has(name) || onlineImages.has(name)) continue;
       const url = onlineUrl(name);
       if (url) {
@@ -521,6 +522,7 @@
       const tokens = wikiTokens(snapshot);
       const creatable = wikiTokens(snapshot, false);
       const pages = svgPageNames(snapshot);
+      const visuals = visualNames(snapshot, (name) => !!onlineUrl(name));
       if (node.storage === 'local') {
         // Start every permission request before the first await so an explicit
         // Exit/Ctrl+S gesture remains eligible to open the browser prompt.
@@ -532,20 +534,22 @@
         if (mayCreateSibling && cached?.kind === 'directory') permissions.push(requireWrite(cached, requestWrite));
         await Promise.all(permissions);
       }
-      if (tokens.size || pages.size || Object.keys(workspace.data.wiki?.[node.id] ?? {}).length) {
+      if (tokens.size || pages.size || visuals.size || Object.keys(workspace.data.wiki?.[node.id] ?? {}).length) {
         const prepared = await prepareWikiSave(workspace, node, handle, tokens, tokens.size ? await catalog() : [],
           (token) => creatable.has(token) && (!savedTokens.has(token) || requestedCreates.has(token)), requestWrite);
-        let svg: Awaited<ReturnType<typeof prepareSvgPages>> | undefined;
+        let svg: Awaited<ReturnType<typeof prepareSvgPages>> | undefined, shown: typeof svg;
         try {
           svg = await prepareSvgPages(workspace, node, handle, pages,
             (name) => !savedPages.has(name) || newDrawings.has(name), requestWrite, await catalog());
+          // Visuals follow renames like image pages, but never create a missing file.
+          shown = await prepareSvgPages(workspace, node, handle, visuals, () => false, requestWrite, await catalog(), true);
           await write(snapshot);
         } catch (cause) {
           await svg?.rollback(); await prepared.rollback(); throw cause;
         }
-        workspace.replaceWikiLinks(node.id, { ...prepared.targets, ...svg.targets });
+        workspace.replaceWikiLinks(node.id, { ...prepared.targets, ...shown?.targets, ...svg.targets });
         await saveWorkspace(workspace.data);
-        for (const name of pages) {
+        for (const name of [...pages, ...visuals]) {
           newDrawings.delete(name);
           previews.delete(name);
         }
@@ -732,6 +736,7 @@
     const width = parseFloat(view.dom.style.getPropertyValue('--drawing-page-width')) || content.clientWidth;
     const style = exportStyle(content, width, wrapLines, pdfMargins);
     style.background = getComputedStyle(view.dom).backgroundColor;
+    const imagePages = svgPageNames(snapshot);
     exportSource = {
       kind: 'text', name: node.name, style,
       display: { workspace, node, text: snapshot.toString(), wrapLines, prettyFontSize, prettyMargin, context: pageContext, catalog, drawing: async (name) => {
@@ -741,7 +746,7 @@
         const resource = await loadDrawingReference(workspace, node, handle, name, await catalog());
         if (resource?.image) return { blob: await canvasBlob(await composite(resource.image)), width: resource.image.width, height: resource.image.height };
         if (resource) return resource.strokes;
-        if (newDrawings.has(name) || !savedPages.has(name)) return [];
+        if (newDrawings.has(name) || (!savedPages.has(name) && imagePages.has(name))) return [];
         throw new Error(`drawing “${name}” is unavailable. restore it before exporting.`);
       } }
     };

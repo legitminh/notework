@@ -2,6 +2,7 @@ import { f } from '@legitminh/keyflow';
 import { countColumn, Facet, StateField, type EditorState, type Range, type Text } from '@codemirror/state';
 import { Decoration, EditorView } from '@codemirror/view';
 import { svgPagePattern } from './drawing';
+import { onlyVisuals } from './visual-embeds';
 
 const modeSwitch = /^[ \t]*\\(pretty|unpretty|prettify|unprettify)(?:\[\])?[ \t]*$/i;
 const blockStart = /^[ \t]*\\(pretty1|unpretty1)\[/i;
@@ -69,7 +70,7 @@ function layout(state: EditorState) {
   const headings: Range<Decoration>[] = [];
   const contexts = new Map<number, PrettyContext>();
   const inherited = state.facet(inheritedContext);
-  let previous: { from: number; indent: number; depth: number; textFrom: number; textTo: number } | undefined;
+  let previous: { from: number; indent: number; depth: number; textFrom: number; textTo: number; visual: boolean } | undefined;
   const ancestors: number[] = [];
   let pretty = inherited.pretty, from = 0;
 
@@ -102,7 +103,8 @@ function layout(state: EditorState) {
       const indentLength = /^[ \t]*/.exec(line)![0].length;
       const indent = countColumn(line, tabSize, indentLength);
       // A line has positive degree as soon as the next line is more indented.
-      if (previous && indent > previous.indent) {
+      // A line of only visuals belongs to the outline but is never styled as a heading.
+      if (previous && indent > previous.indent && !previous.visual) {
         const order = inherited.depth + previous.depth;
         const { size, margin } = headingStyles[Math.min(order, headingStyles.length - 1)];
         const bucket = f(256, 32, order);
@@ -117,7 +119,7 @@ function layout(state: EditorState) {
       while (ancestors.length && ancestors.at(-1)! >= indent) ancestors.pop();
       const depth = ancestors.length;
       ancestors.push(indent);
-      previous = { from, indent, depth, textFrom: contentFrom + indentLength, textTo: contentTo };
+      previous = { from, indent, depth, textFrom: contentFrom + indentLength, textTo: contentTo, visual: onlyVisuals(line) };
     } else {
       previous = undefined;
     }

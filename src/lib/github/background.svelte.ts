@@ -4,6 +4,8 @@ import { readSyncJobs, updateSyncJobs, type GitHubSyncJob } from './storage';
 import { saveWorkspace } from '../persistence';
 import { wikiCatalog, wikiTokens, prepareWikiSave } from '../wiki';
 import { svgPageNames } from '../drawing';
+import { visualNames } from '../visual-embeds';
+import { onlineUrl } from '../online-resources';
 import { prepareSvgPages } from '../drawing-files';
 import type { StateNode, Workspace } from '../workspace';
 
@@ -140,7 +142,7 @@ export class BackgroundSync {
       const chosen = await repository.reconcile(job.path, job.draft, review ? this.resolve : async () => { throw new ConflictPending(); });
       const checkpoint = repository.checkpoint();
       let wiki: Awaited<ReturnType<typeof prepareWikiSave>> | undefined;
-      let pages: Awaited<ReturnType<typeof prepareSvgPages>> | undefined;
+      let pages: Awaited<ReturnType<typeof prepareSvgPages>> | undefined, shown: typeof pages;
       try {
         if (!chosen.unchanged) repository.stage(job.path, chosen.content);
         if (chosen.content && job.text) {
@@ -158,6 +160,7 @@ export class BackgroundSync {
               (token) => !chosen.unchanged && job.createTokens.includes(token), false, chosen.unchanged);
             pages = await prepareSvgPages(workspace, node, file, svgPageNames(lines),
               (name) => !chosen.unchanged && job.createPages.includes(name), false, files, chosen.unchanged);
+            shown = await prepareSvgPages(workspace, node, file, visualNames(lines, (name) => !!onlineUrl(name)), () => false, false, files, true);
           }
         }
         await repository.commit(checkpoint, `edit: ${job.name}`, chosen.head);
@@ -169,7 +172,7 @@ export class BackgroundSync {
       // Acknowledgement is conditional: never erase a newer autosave.
       const rebase = chosen.content === job.draft.content;
       await repository.acknowledgeDraft(job.path, job.draft, rebase);
-      if (job.text && wiki) workspace.replaceWikiLinks(job.nodeId, { ...wiki?.targets, ...pages?.targets });
+      if (job.text && wiki) workspace.replaceWikiLinks(job.nodeId, { ...wiki?.targets, ...shown?.targets, ...pages?.targets });
       await saveWorkspace(workspace.data);
       return rebase;
     }

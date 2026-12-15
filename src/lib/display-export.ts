@@ -93,9 +93,14 @@ export async function mountDisplay(source: DisplaySource, width: number, signal:
   }) }) });
   const cleanup = () => { view.destroy(); host.remove(); for (const url of urls) URL.revokeObjectURL(url); };
   try {
-    for (const name of new Set(view.state.field(pages.field).pages.map((page) => page.name))) {
+    const { names, pages: imagePages } = view.state.field(pages.field);
+    for (const name of names) {
       signal.throwIfAborted();
-      const preview = previewOf(await source.drawing(name));
+      let resource: Drawing | RasterImage;
+      // An unavailable \visual keeps its source text, as it does on screen; a missing image page stops the export.
+      try { resource = await source.drawing(name); }
+      catch (error) { if (imagePages.some((page) => page.name === name)) throw error; continue; }
+      const preview = previewOf(resource);
       if (preview.image) urls.push(preview.image.src);
       view.dispatch({ effects: pages.setPreview.of({ name, ...preview }) });
     }

@@ -23,6 +23,16 @@ test.describe('a fresh app', () => {
     await expect(action(page, 'notework.work.with.agent.ntw')).toBeVisible();
     await action(page, 'notework.work.with.agent.ntw').click();
     await expect(page.getByRole('document', { name: 'preview of notework.work.with.agent.ntw' })).toContainText('claude mcp add --transport http notework');
+    // Every command is documented in a file people can read; agents receive the same list.
+    await action(page, '..').click();
+    await action(page, 'notework.commands.ntw').click();
+    const commands = page.getByRole('document', { name: 'preview of notework.commands.ntw' });
+    await expect(commands).toContainText('\\page[file or URL]: embed a read-only file');
+    // The preview draws lines as they scroll into view.
+    const sizes = commands.locator('.cm-line', { hasText: '\\minbox[n], \\px[n], \\em[n], \\cm[n], \\inch[n]' });
+    for (let tries = 0; tries < 20 && !await sizes.count(); tries++) await page.mouse.wheel(0, 400);
+    await expect(sizes).toHaveCount(1);
+    await expect(commands).toContainText('\\inline[\\visual[…]]');
     await action(page, '..').click();
     await action(page, 'notework.tutorial/').click();
     await action(page, 'notework.tutorial.navigation.ntw').click();
@@ -63,7 +73,7 @@ test.describe('a fresh app', () => {
   test('a new app starts the guide, which follows the person or shows them each place', async ({ page }) => {
     await page.goto('/');
     const guide = page.getByRole('complementary', { name: 'guide' });
-    await expect(guide).toContainText('1 of 21 · welcome');
+    await expect(guide).toContainText('1 of 22 · welcome');
     await expect(guide).toContainText('the ? beside each tool');
     await guide.getByRole('button', { name: 'next' }).click();
 
@@ -88,7 +98,7 @@ test.describe('a fresh app', () => {
     await expect(guide).toContainText('files save on their own while you type');
 
     // Settings steps open each settings screen.
-    for (let index = 0; index < 6; index++) await guide.getByRole('button', { name: 'next' }).click();
+    for (let index = 0; index < 7; index++) await guide.getByRole('button', { name: 'next' }).click();
     await expect(guide).toContainText('· link resource');
     await guide.getByRole('button', { name: 'show me' }).click();
     await expect(page.getByRole('heading', { name: 'link resource' })).toBeVisible();
@@ -100,7 +110,7 @@ test.describe('a fresh app', () => {
     await guide.getByRole('button', { name: 'end guide' }).click();
     await expect(guide).toHaveCount(0);
     await action(page, 'start guide').click();
-    await expect(guide).toContainText('1 of 21 · welcome');
+    await expect(guide).toContainText('1 of 22 · welcome');
   });
 });
 

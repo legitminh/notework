@@ -28,8 +28,13 @@ function drawingTargets(workspace: Workspace, source: StateNode, query: string, 
       return {
         label: file.name, detail: path, type: 'file',
         apply(editor, completion, from, to) {
-          const suffix = editor.state.sliceDoc(to, editor.state.doc.lineAt(to).to);
-          const existing = /^[^\[\]]*\]/.exec(suffix);
+          const line = editor.state.doc.lineAt(to);
+          const suffix = editor.state.sliceDoc(to, line.to);
+          // Replace the argument's own closing bracket, not one that closes an enclosing \width[…].
+          const depth = (text: string) => { let open = 0; for (const char of text) open = char === '[' ? open + 1 : char === ']' ? Math.max(0, open - 1) : open; return open; };
+          let closes = 0;
+          for (const char of suffix) { if (char === '[') break; if (char === ']') closes++; }
+          const existing = closes >= depth(editor.state.sliceDoc(line.from, from + 1)) ? /^[^\[\]]*\]/.exec(suffix) : null;
           const insert = `[${token}]`;
           editor.dispatch({
             changes: { from, to: to + (existing?.[0].length ?? 0), insert },
@@ -47,11 +52,16 @@ function targetsFor(format: string): typeof drawingTargets {
     ? option.label.toLowerCase().endsWith('.visual') : imageFormat(option.label) === format);
 }
 
+/** Files \visual can show: images, drawings, and visual documents. */
+const visualFile = (name: string) => !!imageFormat(name) || /\.(?:svg|visual|gif|webp|avif|bmp)$/i.test(name);
+
 interface EditorCommand {
   name: string;
   detail: string;
   targets?: typeof drawingTargets;
   placement?: 'next-line' | 'brackets';
+  /** Written anywhere in a line, not only at its start. */
+  inline?: boolean;
   /** How it is written, when the argument needs showing. */
   example?: string;
 }
@@ -70,7 +80,20 @@ const directives: readonly EditorCommand[] = [
   { name: 'summary', detail: 'summarize this document for retrieval', placement: 'brackets', example: '\\summary[a short description]' },
   { name: 'index', detail: 'include or exclude this document from retrieval', placement: 'brackets', example: '\\index[exclude]' }
 ];
-const commands: readonly EditorCommand[] = [...directives, ...Array.from(symbolShorthands, ([name, symbol]) => ({ name, detail: symbol }))];
+const visualCommands: readonly EditorCommand[] = [
+  { name: 'visual', detail: 'show an image, drawing, or visual document', inline: true,
+    targets: (workspace, source, query, files) => drawingTargets(workspace, source, query, files, false).filter((option) => visualFile(option.label)) },
+  { name: 'width', detail: 'set a visual’s width', placement: 'brackets', inline: true },
+  { name: 'height', detail: 'set a visual’s height', placement: 'brackets', inline: true },
+  { name: 'inline', detail: 'place a visual in the line like a large character', placement: 'brackets', inline: true }
+];
+/** Sizes, offered only as the second part of \width[…, size] or \height[…, size]. */
+const sizeCommands: readonly EditorCommand[] = [
+  { name: 'minbox', detail: 'min-boxes', placement: 'brackets' }, { name: 'px', detail: 'pixels', placement: 'brackets' },
+  { name: 'em', detail: 'text size', placement: 'brackets' }, { name: 'cm', detail: 'centimeters', placement: 'brackets' },
+  { name: 'inch', detail: 'inches', placement: 'brackets' }
+];
+const commands: readonly EditorCommand[] = [...directives, ...visualCommands, ...sizeCommands, ...Array.from(symbolShorthands, ([name, symbol]) => ({ name, detail: symbol }))];
 
 /** How each editor directive is written, for people and agents: `\tag[…]`, or `\pretty` before the lines it formats. */
 export const directiveReference = directives.map(({ name, detail, targets, placement, example }) => ({
@@ -97,14 +120,31 @@ const commandOptions = commands.map(({ name, detail, targets, placement }): Comp
     });
   }
 }));
-const inlineOptions = commandOptions.filter((_option, index) => !commands[index].placement);
+const isSize = (command: EditorCommand) => sizeCommands.includes(command);
+const lineStartOptions = commandOptions.filter((_option, index) => !isSize(commands[index]));
+const inlineOptions = commandOptions.filter((_option, index) => (!commands[index].placement || commands[index].inline) && !isSize(commands[index]));
+const sizeOptions = commandOptions.filter((_option, index) => isSize(commands[index]));
+
+/** Whether the text before the cursor ends in the second part of \width[…, or \height[…,. */
+function inSizeField(before: string) {
+  const open: { name: string; comma: boolean }[] = [];
+  for (let index = 0; index < before.length; index++) {
+    const char = before[index];
+    if (char === '[') open.push({ name: /\\([a-z0-9-]*)$/i.exec(before.slice(0, index))?.[1].toLowerCase() ?? '', comma: false });
+    else if (char === ']') open.pop();
+    else if (char === ',' && open.length) open[open.length - 1].comma = true;
+  }
+  const last = open.at(-1);
+  return !!last && last.comma && (last.name === 'width' || last.name === 'height');
+}
 
 export const opensCommandArguments = (option: Completion) =>
   commands.some(({ targets }, index) => !!targets && commandOptions[index] === option);
 
 function commandArgument(context: CompletionContext) {
   const line = context.state.doc.lineAt(context.pos);
-  const match = /^[ \t]*\\([a-z0-9-]+)\[([^\[\]]*)$/i.exec(line.text.slice(0, context.pos - line.from));
+  const before = line.text.slice(0, context.pos - line.from);
+  const match = /^[ \t]*\\([a-z0-9-]+)\[([^\[\]]*)$/i.exec(before) ?? /(?<!\\)\\(visual)\[([^\[\]]*)$/i.exec(before);
   if (!match) return;
   const [, name, query] = match;
   const targets = commands.find((command) => command.name === name.toLowerCase())?.targets;
@@ -129,7 +169,8 @@ export function commandCompletion(workspace: Workspace, source: StateNode, catal
     const match = context.matchBefore(/\\[a-z0-9-]*$/i);
     if (!match) return null;
     const line = context.state.doc.lineAt(match.from);
-    const options = line.text.slice(0, match.from - line.from).trim() ? inlineOptions : commandOptions;
+    const before = line.text.slice(0, match.from - line.from);
+    const options = inSizeField(before) ? sizeOptions : before.trim() ? inlineOptions : lineStartOptions;
     return { from: match.from, options, validFor: /\\[a-z0-9-]*/i };
   };
 }
