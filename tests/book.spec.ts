@@ -1,4 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
+import { readFile, writeFile } from 'node:fs/promises';
+import { PDFArray, PDFDocument, PDFRawStream, decodePDFRawStream } from 'pdf-lib';
+
+/** A PDF page's content operators, as text. */
+function operators(pdf: PDFDocument, index: number) {
+  const content = pdf.getPage(index).node.Contents();
+  const streams = content instanceof PDFArray ? content.asArray().map((ref) => pdf.context.lookup(ref)) : [content];
+  return streams.filter((stream): stream is PDFRawStream => stream instanceof PDFRawStream)
+    .map((stream) => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1')).join('\n');
+}
 
 // A "book": one main page that embeds many chapter pages, each with image pages, like
 // a course package. Long pages of embedded pages must scroll without remounting
@@ -112,23 +122,56 @@ test('a long page of embedded chapters scrolls without remounting them', async (
   expect(metrics.p95).toBeLessThan(50);
 });
 
-test('exporting the book prints the display: formatting, every chapter, and its images', async ({ page }) => {
+test('exporting the book prints the display, on printed pages split at chapters, and as plain text', async ({ page }) => {
   await makeBook(page, 3, 2);
   await action(page, 'book.main').click();
   await page.locator('[data-action="open"] button').first().click();
   await expect(page.getByRole('textbox', { name: 'edit book.main', exact: true })).toBeVisible();
-  await page.getByRole('group', { name: 'editor toolbar' }).getByRole('button', { name: 'export', exact: true }).click();
+  const tools = page.getByRole('group', { name: 'editor toolbar' });
+  await tools.getByRole('button', { name: 'export', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'export', exact: true });
-  for (const format of ['png', 'pdf'] as const) {
-    if (format === 'png') {
-      await dialog.locator('[data-choice="export format"] .subkeyframe-trigger').click();
-      await page.locator('[data-choice-option="png"]').click();
-    }
-    const button = dialog.getByRole('button', { name: `download ${format.toUpperCase()}`, exact: true });
+  const download = async (label: string) => {
+    const button = dialog.getByRole('button', { name: `download ${label}`, exact: true });
     await expect(button).toBeEnabled({ timeout: 60_000 });
     const downloaded = page.waitForEvent('download');
     await button.click();
-    await (await downloaded).saveAs(`test-results/book-export.${format}`);
-    if (format === 'png') { await page.getByRole('group', { name: 'editor toolbar' }).getByRole('button', { name: 'export', exact: true }).click(); await chooseFormat(dialog, 'pdf'); }
-  }
+    return readFile((await (await downloaded).path())!);
+  };
+
+  // One long page, with an invisible, selectable text layer over the drawn text.
+  let pdf = await PDFDocument.load(await download('PDF'));
+  expect(pdf.getPageCount()).toBe(1);
+  expect(operators(pdf, 0)).toMatch(/\b3 Tr\b/);
+
+  // A4 pages; with chapters on new pages, each chapter starts a page.
+  await tools.getByRole('button', { name: 'export', exact: true }).click();
+  await chooseFormat(dialog, 'pdf');
+  await dialog.locator('[data-choice="pages"] .subkeyframe-trigger').click();
+  await page.locator('[data-choice-option="a4"]').click();
+  await expect(dialog.getByRole('button', { name: 'new page for each embedded page: off' })).toBeVisible();
+  const flowing = await PDFDocument.load(await download('PDF'));
+  await tools.getByRole('button', { name: 'export', exact: true }).click();
+  await dialog.getByRole('button', { name: 'new page for each embedded page: off' }).click();
+  const split = await download('PDF');
+  await writeFile(test.info().outputPath('book-a4.pdf'), split);
+  pdf = await PDFDocument.load(split);
+  for (const each of pdf.getPages()) { expect(each.getWidth()).toBeCloseTo(595.28, 1); expect(each.getHeight()).toBeCloseTo(841.89, 1); }
+  expect(pdf.getPageCount()).toBeGreaterThan(3);
+  expect(pdf.getPageCount()).toBeGreaterThanOrEqual(flowing.getPageCount());
+  // The options are remembered for the next export.
+  await tools.getByRole('button', { name: 'export', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'new page for each embedded page: on' })).toBeVisible();
+
+  // Plain text, with each chapter's text in place of its \page line, or as written.
+  await chooseFormat(dialog, 'txt');
+  let text = (await download('TXT')).toString();
+  expect(text).toContain('chapter 3\n');
+  expect(text).toContain('    a paragraph of chapter 2');
+  expect(text).not.toContain('\\page[');
+  await tools.getByRole('button', { name: 'export', exact: true }).click();
+  await chooseFormat(dialog, 'txt');
+  await dialog.getByRole('button', { name: 'include embedded pages: on' }).click();
+  text = (await download('TXT')).toString();
+  expect(text).toContain('\\page[chapter.02]');
+  expect(text).not.toContain('chapter 2\n');
 });

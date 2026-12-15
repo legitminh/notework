@@ -29,7 +29,9 @@ export interface TextRun { text: string; x: number; top: number; baseline: numbe
 export interface PlacedImage { x: number; y: number; width: number; height: number; image: RasterImage }
 export interface PlacedPath { d: string; x: number; y: number; scale: number; color: string; opacity: number }
 export interface Box { x: number; y: number; width: number; height: number; color: string }
-export interface Capture { width: number; height: number; runs: TextRun[]; images: PlacedImage[]; paths: PlacedPath[]; boxes: Box[] }
+/** Where a new printed page may start: before an embedded page, or a top-level heading. */
+export interface Breaks { embeds: number[]; headings: number[] }
+export interface Capture { width: number; height: number; runs: TextRun[]; images: PlacedImage[]; paths: PlacedPath[]; boxes: Box[]; breaks: Breaks }
 
 const SETTLE_TIMEOUT = 60_000;
 const yieldTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -221,5 +223,10 @@ export async function captureDisplay(host: HTMLElement, background: string, sign
       }
     }
   } finally { range.detach(); }
-  return { width, height: Math.max(1, height), runs, images, paths, boxes };
+  // Embedded pages of the document itself (chapters of a book), and headings of the first order anywhere.
+  const top = (element: Element) => element.getBoundingClientRect().top - origin.top;
+  const embeds = [...host.querySelectorAll('.page-embed')].filter((element) => !element.parentElement?.closest('.page-embed')).map(top);
+  const headings = [...host.querySelectorAll<HTMLElement>('.cm-pretty-heading')]
+    .filter((element) => element.style.getPropertyValue('--pretty-order').trim() === '0').map(top);
+  return { width, height: Math.max(1, height), runs, images, paths, boxes, breaks: { embeds, headings } };
 }

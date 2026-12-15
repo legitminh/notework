@@ -133,7 +133,8 @@ test('text PNG and JPEG exports share the PDF page layout, margins, colors, and 
   for (const format of ['png', 'jpeg'] as const) {
     await tools(page).getByRole('button', { name: 'export', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'export', exact: true });
-    await expectChoiceCount(dialog, 'export format', 3);
+    // PDF, PNG, JPEG and plain text.
+    await expectChoiceCount(dialog, 'export format', 4);
     const download = await downloadRaster(page, format);
     expect(download.suggestedFilename()).toBe(`raster-note.${format}`);
     images.push(await inspectRaster(page, download, format === 'png' ? 'image/png' : 'image/jpeg'));
