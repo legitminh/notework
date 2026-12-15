@@ -183,6 +183,9 @@ export async function captureDisplay(host: HTMLElement, background: string, sign
   }
 
   const range = document.createRange();
+  // WebKit adds an empty rect at the previous line's end for a range that starts at a soft wrap;
+  // only rects with width hold text.
+  const rectsOf = () => { const all = Array.from(range.getClientRects()), inked = all.filter((rect) => rect.width > 0); return inked.length ? inked : all; };
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT, { acceptNode: (node) => {
     const parent = node.parentElement;
@@ -203,21 +206,22 @@ export async function captureDisplay(host: HTMLElement, background: string, sign
       while (start < boundaries.length - 1) {
         range.setStart(node, boundaries[start]);
         range.setEnd(node, boundaries[start + 1]);
-        const top = range.getBoundingClientRect().top;
+        const top = rectsOf()[0]?.top ?? range.getBoundingClientRect().top;
         let low = start + 1, high = boundaries.length - 1;
         // Find each soft-wrapped row without measuring every character.
         while (low < high) {
           const middle = Math.ceil((low + high) / 2);
           range.setEnd(node, boundaries[middle]);
-          const fits = Array.from(range.getClientRects()).every((rect) => Math.abs(rect.top - top) < 1);
+          const fits = rectsOf().every((rect) => Math.abs(rect.top - top) < 1);
           if (fits) low = middle; else high = middle - 1;
         }
         range.setEnd(node, boundaries[low]);
-        const rect = range.getBoundingClientRect();
+        const rects = rectsOf();
         const text = node.data.slice(boundaries[start], boundaries[low]);
-        if (text.trim() && rect.width) {
-          const { x, y } = at(rect);
-          runs.push({ text, x, top: y, baseline: y + ascent(font, size), width: rect.width, height: rect.height, color, font });
+        if (text.trim() && rects.length) {
+          const left = Math.min(...rects.map((rect) => rect.left)), right = Math.max(...rects.map((rect) => rect.right));
+          const bottom = Math.max(...rects.map((rect) => rect.bottom)), y = Math.min(...rects.map((rect) => rect.top)) - origin.top;
+          if (right > left) runs.push({ text, x: left - origin.left, top: y, baseline: y + ascent(font, size), width: right - left, height: bottom - y - origin.top, color, font });
         }
         start = low;
       }
