@@ -333,12 +333,13 @@ fn tools() -> Value {
         {
             "name": "read",
             "title": "read file",
-            "description": "Read a file. Text is returned in parts: pass offset (in characters) to continue. Images (PNG, JPEG, GIF, WebP) are returned as images; other media (video, audio, PDF, other images) return their details, and their bytes as base64 when include_base64 is true.",
+            "description": "Read a file. Text is returned in parts: pass offset (in characters) to continue. Images (PNG, JPEG, GIF, WebP) are returned as images; other media (video, audio, PDF, other images) return their details, and their bytes as base64 when include_base64 is true. With include_links, a text file's [[links]], \\page embeds and image pages are returned resolved to resources.",
             "inputSchema": { "type": "object", "properties": {
                 "uri": uri,
                 "offset": { "type": "integer", "minimum": 0 },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 200000 },
-                "include_base64": { "type": "boolean", "default": false }
+                "include_base64": { "type": "boolean", "default": false },
+                "include_links": { "type": "boolean", "default": false }
             }, "required": ["uri"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
         },

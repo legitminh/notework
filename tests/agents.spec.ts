@@ -273,6 +273,36 @@ test('agents add, read, and replace media files, which the person views read-onl
   await expect(viewer).toHaveCount(0);
 });
 
+test('links and embeds an agent writes are recorded, reported when missing, resolved on read, and follow renames', async ({ page }) => {
+  await openAgents(page);
+  await button(page, 'agent gateway: off').click();
+  const profile = await createProfile(page, 'linker');
+  for (const action of ['read files and folders', 'create files and folders', 'edit file contents', 'rename']) await choose(page, action, 'allow');
+  await button(page, 'create and link at home: off').click();
+  const folder = (await agent(page, profile, 'create', { name: 'notes', kind: 'folder' })).json.created.uri as string;
+  const chapter = (await agent(page, profile, 'create', { parent: folder, name: 'chapter.md', content: 'chapter text' })).json.created.uri as string;
+  const written = await agent(page, profile, 'create', { parent: folder, name: 'book.md', content: 'see [[chapter.md]] and [[nowhere]]\n\\page[chapter.md]\n\\page[https://example.test/x]' });
+  expect(written.json).toMatchObject({ unresolved_links: ['nowhere'] });
+  const book = written.json.created.uri as string;
+
+  const read = await agent(page, profile, 'read', { uri: book, include_links: true });
+  expect(read.json.links).toEqual([
+    expect.objectContaining({ text: 'chapter.md', type: 'link', uri: chapter, name: 'chapter.md' }),
+    { text: 'nowhere', type: 'link', missing: true },
+    expect.objectContaining({ text: 'chapter.md', type: 'page', uri: chapter }),
+    { text: 'https://example.test/x', type: 'page', online: 'https://example.test/x' }
+  ]);
+  expect((await agent(page, profile, 'read', { uri: book })).json.links).toBeUndefined();
+
+  // The recorded links follow a rename into the book's text.
+  const renamed = await agent(page, profile, 'rename', { uri: chapter, name: 'intro.md' });
+  expect(renamed.isError).toBe(false);
+  const text = (await agent(page, profile, 'read', { uri: book })).json.text as string;
+  expect(text).toContain('[[intro.md]]');
+  expect(text).toContain('\\page[intro.md]');
+  expect(text).toContain('[[nowhere]]');
+});
+
 test('resource access is inherited, can be set differently inside a folder, and follows renames', async ({ page }) => {
   await openAgents(page);
   const profile = await createProfile(page, 'research');

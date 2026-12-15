@@ -15,7 +15,11 @@ import { renameResource } from './rename-resource';
 import { relocateResource } from './relocate-resource';
 import { canDeleteResource, deleteResource } from './delete-resource';
 import { saveWorkspace } from './persistence';
-import { requireWrite } from './wiki';
+import { requireWrite, prepareWikiSave, resolveFileReference, wikiCatalog, wikiTokens, wikiPattern } from './wiki';
+import { prepareSvgPages } from './drawing-files';
+import { svgPageNames, svgPagePattern } from './drawing';
+import { pageReferencePattern } from './page-pattern';
+import { onlineUrl } from './online-resources';
 import { withGitHubRepositories } from './github/repository';
 import { isNativeApp } from './native-fs';
 import type { LocalFile } from './filesystem';
@@ -116,6 +120,8 @@ const actionLabel = (action: AgentAction) => AGENT_ACTIONS.find((item) => item.i
 
 class Call {
   private asked = false;
+  /** Links and embeds in text this call wrote that match no resource. */
+  unresolved = new Set<string>();
   constructor(private host: AgentHost, readonly profile: AgentProfile, readonly tool: string, readonly args: Record<string, unknown>) {}
   get workspace() { return this.host.workspace(); }
 
@@ -213,6 +219,7 @@ class Call {
       if (!format) throw new Refusal(`${node.name} is not a text file.`);
       content = () => encodedChunks([text.replace(/\r\n?/g, '\n')], format);
     } else content = () => [text];
+    const links = typeof text === 'string';
     const repository = this.workspace.github(node.sourceId);
     if (repository) {
       const path = node.path.join('/');
@@ -229,6 +236,59 @@ class Call {
     }
     if (node.storage === 'local') await requireWrite(handle);
     await writeResourceContent(handle, node.storage, content());
+    if (links) await this.saveLinks(node, handle, text as string);
+  }
+
+  /**
+   * Record the text's links and embeds as an editor save does, so they show as the file's
+   * outgoing links and follow renames and moves. Missing targets are reported, never created:
+   * creating a file is its own action.
+   */
+  async saveLinks(node: StateNode, handle: LocalFile, text: string) {
+    const lines = text.split('\n');
+    const tokens = wikiTokens(lines), pages = svgPageNames(lines);
+    if (!tokens.size && !pages.size && !Object.keys(this.workspace.data.wiki?.[node.id] ?? {}).length) return;
+    const catalog = await this.catalog();
+    const wiki = await prepareWikiSave(this.workspace, node, handle, tokens, catalog, () => false, false, true);
+    const drawings = await prepareSvgPages(this.workspace, node, handle, pages, () => false, false, catalog, true);
+    const targets = { ...wiki.targets, ...drawings.targets };
+    for (const token of [...tokens, ...pages]) if (!targets[token]) this.unresolved.add(token);
+    this.workspace.replaceWikiLinks(node.id, targets);
+    await saveWorkspace(this.workspace.data);
+  }
+
+  private catalogRequest?: Promise<StateNode[]>;
+  catalog() { return this.catalogRequest ??= wikiCatalog(this.workspace, new AbortController().signal); }
+
+  /** Unresolved links to report with a write's result. */
+  linkReport() { return this.unresolved.size ? { unresolved_links: [...this.unresolved], note: 'these links and embeds match no resource. create the targets, or correct the names.' } : {}; }
+
+  /** A document's outgoing links and embeds, resolved; targets this profile may not read stay unnamed. */
+  async outgoingLinks(node: StateNode, text: string) {
+    const catalog = await this.catalog();
+    const found: { text: string; type: 'link' | 'page' | 'image page' }[] = [];
+    for (const line of text.split('\n')) {
+      for (const match of line.matchAll(new RegExp(wikiPattern))) found.push({ text: match[1].trim(), type: 'link' });
+      const page = pageReferencePattern.exec(line);
+      if (page) found.push({ text: page[2].trim(), type: 'page' });
+      const image = svgPagePattern.exec(line);
+      if (image) found.push({ text: image[1], type: 'image page' });
+    }
+    const results = [];
+    for (const link of found) {
+      const url = onlineUrl(link.text);
+      if (url) { results.push({ ...link, online: url.href }); continue; }
+      let target: StateNode | undefined;
+      try { target = await resolveFileReference(this.workspace, node, link.text, catalog); } catch { target = undefined; }
+      if (!target && link.type === 'image page') {
+        const id = this.workspace.data.wiki?.[node.id]?.[link.text];
+        target = id ? await this.workspace.node(id).catch(() => undefined) : undefined;
+      }
+      if (!target) results.push({ ...link, missing: true });
+      else if (this.access(target.id) === 'off') results.push({ ...link, shared: false });
+      else results.push({ ...link, ...this.describe(target) });
+    }
+    return results;
   }
 
   /** A file, or the visible main text file that carries a document folder's metadata. */
@@ -291,7 +351,8 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const part = text.slice(offset, offset + limit);
     const end = offset + part.length;
     return { uri: node.uri, name: node.name, path: call.workspace.label(node), metadata: readDocumentMetadata(text), total_characters: text.length, offset,
-      ...(end < text.length ? { truncated: true, next_offset: end } : {}), text: part };
+      ...(end < text.length ? { truncated: true, next_offset: end } : {}), text: part,
+      ...(call.args.include_links === true ? { links: await call.outgoingLinks(node, text) } : {}) };
   } },
 
   search: { mutates: false, target: (args) => `${String(args.query)} in ${String(args.uri ?? 'home')}`, async run(call) {
@@ -416,7 +477,7 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
       if (profile) { profile.access[node.id] = 'write'; call.profile.access[node.id] = 'write'; await saveAgentSettings(settings); }
     }
     if (content) await call.write(node, content);
-    return { created: call.describe(node) };
+    return { created: call.describe(node), ...call.linkReport() };
   } },
 
   write: { mutates: true, target: (args) => String(args.uri), async run(call) {
@@ -439,7 +500,7 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     const { text } = await call.text(node);
     await call.approve('edit', `replace all of ${call.workspace.label(node)} (${content.length} characters)`, { id, node, text });
     await call.write(node, content);
-    return { written: call.describe(node), characters: content.length };
+    return { written: call.describe(node), characters: content.length, ...call.linkReport() };
   } },
 
   edit: { mutates: true, target: (args) => String(args.uri), async run(call) {
@@ -458,7 +519,7 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     if (count > 1 && !all) throw new Refusal(`old_text occurs ${count} times. include more surrounding text, or set replace_all.`);
     await call.approve('edit', `edit ${call.workspace.label(node)} (${count} replacement${count === 1 ? '' : 's'})`, { id, node, text });
     await call.write(node, all ? text.split(oldText).join(newText) : text.replace(oldText, () => newText));
-    return { edited: call.describe(node), replacements: all ? count : 1 };
+    return { edited: call.describe(node), replacements: all ? count : 1, ...call.linkReport() };
   } },
 
   rename: { mutates: true, target: (args) => String(args.uri), async run(call) {
@@ -588,6 +649,7 @@ export async function agentInstructions(workspace: Workspace, profile: AgentProf
     ...directiveReference.map(({ usage, detail, nextLine }) => `- ${usage}: ${detail}${nextLine ? ' (applies to the lines after it)' : ''}`),
     '- a URL (https://…) in place of a file shows an online page, image, video, or audio. online resources are read-only: they cannot be edited, and they are not resources you can read with these tools.',
     '- [[a file name]] anywhere in a line links to another document.',
+    '- links and embeds you write are recorded like an editor save, so they follow renames and moves. targets that match nothing are listed as unresolved_links and are not created: create them yourself. read with include_links: true to get a document\'s links resolved.',
     `- symbol shorthands anywhere in a line show as symbols: ${shorthands()}. a doubled backslash keeps the text literal.`,
     '- markdown (.md) documents use ordinary markdown.'
   ];
