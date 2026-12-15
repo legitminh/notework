@@ -644,7 +644,7 @@ export async function agentInstructions(workspace: Workspace, profile: AgentProf
     '- use retrieve for compact ranked knowledge, search to find resources, and read for a whole document.',
     '- prefer edit for small changes: write replaces a whole document. text always uses \\n line endings.',
     '- use the metadata tool for tags, aliases, summaries, and retrieval inclusion instead of editing those lines.',
-    '- export_svelte turns a .ntw file or page folder into Keyflow Svelte components (LineText, Indent, Heading, Image, Link), one per embedded page, with its images, ready for a website.',
+    '- export_svelte turns a .ntw file or page folder into Keyflow Svelte components (LineText, Indent, Heading, Image, Link), one per embedded page, with its images, ready for a website. it applies \\func first, like compiling, and turns \\visual into sized images of bundled files.',
     '- text documents and media files (images, video, audio, PDF) are visible. read returns PNG, JPEG, GIF, and WebP images as images, and other media as details, with base64 bytes on request.',
     '- to add or replace a media file, give its bytes as content_base64 (up to 25 MB) and name it with its extension. other binary files and .git folders are hidden.',
     '- a document open in Notework\'s editor cannot be changed until the person closes it. some actions wait for the person to approve them.',

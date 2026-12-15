@@ -162,3 +162,33 @@ export const functionReference = [
   { usage: '-name', detail: 'a dash right before a function or parameter name keeps that name literal, and the dash does not show. other dashes are ordinary text' },
   { usage: 'example', detail: 'after \\func[minh is cool][hi, -minh is cool is], the text minh read3, shows as hi, minh read3 , read3' }
 ] as const;
+
+/**
+ * The text with every function applied, as an exporter reads it: definitions (and lines of
+ * only definitions) removed, calls replaced by their expansions, escaping dashes dropped.
+ * Commands an expansion produces, such as \visual, are then read like any other text.
+ */
+export function compileFunctions(text: string) {
+  const { definitions, calls, escapes } = layoutFunctions(text);
+  if (!definitions.length) return text;
+  const cuts: { from: number; to: number; text: string }[] = [];
+  for (const definition of definitions) {
+    const lineFrom = text.lastIndexOf('\n', definition.from - 1) + 1;
+    const lineEnd = text.indexOf('\n', definition.to - 1);
+    const lineTo = lineEnd < 0 ? text.length : lineEnd;
+    let rest = text.slice(lineFrom, lineTo);
+    for (const other of definitions) if (other.from >= lineFrom && other.to <= lineTo) rest = rest.slice(0, other.from - lineFrom) + ' '.repeat(other.to - other.from) + rest.slice(other.to - lineFrom);
+    if (definition.to <= lineTo && !rest.trim()) {
+      if (!cuts.some((cut) => cut.from === lineFrom)) cuts.push({ from: lineFrom, to: Math.min(text.length, lineTo + 1), text: '' });
+    } else cuts.push({ from: definition.from, to: definition.to, text: '' });
+  }
+  cuts.push(...calls, ...escapes.map((at) => ({ from: at, to: at + 1, text: '' })));
+  cuts.sort((a, b) => a.from - b.from);
+  let out = '', at = 0;
+  for (const cut of cuts) {
+    if (cut.from < at) continue;
+    out += text.slice(at, cut.from) + cut.text;
+    at = cut.to;
+  }
+  return out + text.slice(at);
+}

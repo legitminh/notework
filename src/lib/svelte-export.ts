@@ -8,6 +8,8 @@ import { pageReferencePattern } from './page-pattern';
 import { svgPagePattern, serializeDrawing } from './drawing';
 import { wikiPattern, resolveFileReference } from './wiki';
 import { renderSymbolShorthands } from './symbol-shorthand';
+import { compileFunctions } from './functions';
+import { cssSize, lineVisuals, onlyVisuals, type VisualEmbed } from './visual-embeds';
 import { readDocumentMetadata } from './document-metadata';
 import { onlineUrl, onlineKindFromName } from './online-resources';
 import { loadDrawingReference } from './drawing-files';
@@ -38,6 +40,8 @@ const browserImages = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/\{/g, '&#123;').replace(/\}/g, '&#125;');
 const literal = (value: string) => JSON.stringify(value);
+/** Shown text: symbols drawn, and a doubled backslash (a command kept as text) shown as one. */
+const shownText = (text: string) => escape(renderSymbolShorthands(text).replace(/\\(?=\\[A-Za-z])/g, ''));
 const columns = (indent: string) => [...indent].reduce((total, char) => total + (char === '\t' ? 2 - total % 2 : 1), 0);
 
 /** A component name from a file name: `cs2112.01.intro.ntw` → `Cs211201Intro`. */
@@ -115,10 +119,31 @@ export async function exportSvelte(workspace: Workspace, target: StateNode, cata
     };
     const line = (markup: string) => out.push(`${'  '.repeat(open + 1)}${markup}`);
 
+    /** A line's text with its visuals as images. */
     async function inline(raw: string) {
       let result = '', position = 0;
+      for (const visual of lineVisuals(raw)) {
+        result += await links(raw.slice(position, visual.from)) + await visualMarkup(visual);
+        position = visual.to;
+      }
+      return result + await links(raw.slice(position));
+    }
+
+    /** A \\visual as a Keyflow Image, sized as written: on its own row, or inline in the text. */
+    async function visualMarkup(visual: VisualEmbed) {
+      const href = await image(visual.name);
+      if (!href) return `(${escape(visual.name)} is unavailable)`;
+      used.add('Image');
+      const { width, height, inline } = visual;
+      const size = width && height ? `width=${literal(cssSize(width))} height=${literal(cssSize(height))} fit="contain"`
+        : width ? `width=${literal(cssSize(width))}` : height ? `height=${literal(cssSize(height))}` : inline ? 'height="1lh"' : 'width="100%"';
+      return `<Image class=${literal(inline ? 'notework-visual-inline' : 'notework-visual')} href={${href}} alt={${literal(visual.name)}} ${size} maxWidth="100%" maxHeight="none" />`;
+    }
+
+    async function links(raw: string) {
+      let result = '', position = 0;
       for (const match of raw.matchAll(new RegExp(wikiPattern))) {
-        result += escape(renderSymbolShorthands(raw.slice(position, match.index)));
+        result += shownText(raw.slice(position, match.index));
         const token = match[1].trim();
         let linked: StateNode | undefined;
         try { linked = await resolveFileReference(workspace, node, token, catalog); } catch { linked = undefined; }
@@ -129,7 +154,7 @@ export async function exportSvelte(workspace: Workspace, target: StateNode, cata
         result += `{#if links[${keyName}]}<Link href={links[${keyName}]}>${shown}</Link>{:else}${shown}{/if}`;
         position = match.index! + match[0].length;
       }
-      return result + escape(renderSymbolShorthands(raw.slice(position)));
+      return result + shownText(raw.slice(position));
     }
 
     async function image(reference: string) {
@@ -155,6 +180,8 @@ export async function exportSvelte(workspace: Workspace, target: StateNode, cata
         const strokes = resource.strokes;
         path = await asset(`${node.id}\0${reference}`, fileName.endsWith('.svg') ? fileName : `${fileName}.svg`, async () => serializeDrawing(strokes));
       }
+      const existing = [...imports].find(([, from]) => from === `./${path}`)?.[0];
+      if (existing) return existing;
       const id = `asset${[...imports.keys()].filter((key) => key.startsWith('asset')).length}`;
       imports.set(id, `./${path}`);
       return id;
@@ -164,7 +191,8 @@ export async function exportSvelte(workspace: Workspace, target: StateNode, cata
     const restore: boolean[] = [];
     // Pretty headings: a line whose next line is more indented. Depth counts enclosing levels.
     const ancestry: number[] = [];
-    const lines = text.split('\n');
+    // Like compiling a Typst file: apply functions first, then read the result.
+    const lines = compileFunctions(text).split('\n');
     for (let index = 0; index < lines.length; index++) {
       const raw = lines[index];
       options.signal?.throwIfAborted();
@@ -218,6 +246,7 @@ export async function exportSvelte(workspace: Workspace, target: StateNode, cata
         continue;
       }
 
+      if (onlyVisuals(content)) { line(`<LineText>${await inline(content)}</LineText>`); if (pretty) ancestry.push(columns(leading)); continue; }
       const next = lines.slice(index + 1).find((candidate) => !modeSwitch.test(candidate) && !metadataLine.test(candidate));
       const heading = markdown ? /^(#{1,6})\s+(.*)$/.exec(content)
         : pretty && next !== undefined && next.trim() && columns(/^[ \t]*/.exec(next)![0]) > columns(leading) ? [content, '', content] : null;
@@ -250,7 +279,10 @@ export async function exportSvelte(workspace: Workspace, target: StateNode, cata
       ``
     ];
     return [...script, `<section class="notework-page" data-notework=${literal(withoutNtw(node.name))}>`, ...out, `</section>`, ``,
-      `<style>`, `  .notework-raw { white-space: pre-wrap; }`, `</style>`, ``].join('\n');
+      `<style>`, `  .notework-raw { white-space: pre-wrap; }`,
+      `  /* visuals: on their own row, or inline like a large character. */`,
+      `  :global(.notework-visual) { display: block; }`, `  :global(.notework-visual-inline) { display: inline-block; vertical-align: text-top; }`,
+      `</style>`, ``].join('\n');
   }
 
   // A page folder's main document is named after its folder, however it is exported.

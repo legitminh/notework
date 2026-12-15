@@ -313,7 +313,8 @@ test('export_svelte returns a page folder as Keyflow components with its embedde
   await button(page, 'create and link at home: off').click();
   const course = (await agent(page, profile, 'create', { name: 'cs2112', kind: 'folder' })).json.created.uri as string;
   await agent(page, profile, 'create', { parent: course, name: 'figure.png', content_base64: png });
-  await agent(page, profile, 'create', { parent: course, name: 'cs2112.01.intro.ntw', content: '\\pretty\nintroduction\n  objects have {state} & <identity>\n\\pngpage[figure.png]\n' });
+  await agent(page, profile, 'create', { parent: course, name: 'cs2112.01.intro.ntw', content: '\\pretty\nintroduction\n  objects have {state} & <identity>\n\\pngpage[figure.png]\n'
+      + '\\func[fig w][\\width[\\visual[figure.png], \\px[w]]]\nfig 80\nsee \\inline[\\height[\\visual[figure.png], \\em[2]]] here, \\\\func kept\n' });
   await agent(page, profile, 'create', { parent: course, name: '.main.ntw',
     content: '\\pretty\n\\tag[java, oop]\ncs 2112\n  start with [[cs2112.01.intro]] \\alpha\n  \\page[cs2112.01.intro]\n' });
 
@@ -338,6 +339,12 @@ test('export_svelte returns a page folder as Keyflow components with its embedde
   expect(chapter).toContain('import asset0 from "./assets/figure.png";');
   expect(chapter).toContain('<Image href={asset0} alt={"figure.png"}');
   expect(chapter).toContain('objects have &#123;state&#125; &amp; &lt;identity&gt;');
+  // Like a compiled Typst file: functions are applied, and visuals become sized images of the bundled asset.
+  expect(chapter).toContain('<LineText><Image class="notework-visual" href={asset0} alt={"figure.png"} width="80px" maxWidth="100%" maxHeight="none" /></LineText>');
+  expect(chapter).toContain('see <Image class="notework-visual-inline" href={asset0} alt={"figure.png"} height="2em" maxWidth="100%" maxHeight="none" /> here, \\func kept');
+  expect(chapter).not.toContain('\\func[');
+  expect(chapter).not.toContain('\\visual');
+  expect(chapter.match(/import asset\d/g)).toHaveLength(1);
   expect(files.find((file) => file.path === 'assets/figure.png')!.content_base64).toBe(png);
   // Keep the folder with the test output, to open in a Keyflow site.
   for (const file of files) {
