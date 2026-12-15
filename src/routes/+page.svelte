@@ -1698,31 +1698,24 @@
       </div>
       {/snippet}
       <nav aria-label="state navigation">
-        <ToolHelp label="search" text={toolHelp.search}><Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} /></ToolHelp>
+        <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
         {#if selection}
-          <ToolHelp label={`config ${itemCount(selection.length)}`} text={toolHelp.selection}>
-            <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
-              onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
-              {#snippet children()}{@render panelContents()}{/snippet}
-            </Menu>
-          </ToolHelp>
+          <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
+            onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
+            {#snippet children()}{@render panelContents()}{/snippet}
+          </Menu>
         {:else if current}
-          <ToolHelp label={`configure ${resourceType}`} text={toolHelp.configure(resourceType)}>
-            <Menu label={`configure ${resourceType}`} open={panel !== null} disabled={(busy || loading) && panel === null}
-              onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
-              {#snippet children()}{@render panelContents()}{/snippet}
-            </Menu>
-          </ToolHelp>
+          <Menu label={`configure ${resourceType}`} open={panel !== null} disabled={(busy || loading) && panel === null}
+            onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
+            {#snippet children()}{@render panelContents()}{/snippet}
+          </Menu>
           {#if current.kind === 'directory'}
-            <ToolHelp label="create new file/folder" text={toolHelp.create}><Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} /></ToolHelp>
+            <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
           {/if}
         {:else}
-          <ToolHelp label="open assistant" text={toolHelp.assistant}><Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} /></ToolHelp>
-          <ToolHelp label="app settings" text={toolHelp.settings}><Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} /></ToolHelp>
-          <ToolHelp label="create new file/folder" text={toolHelp.create}><Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} /></ToolHelp>
-          {#if guideIndex === null}
-            <ToolHelp label="start guide" text={toolHelp.guide}><Action label="start guide" onSelect={() => goToGuideStep(0)} disabled={busy || loading} /></ToolHelp>
-          {/if}
+          <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
+          <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
+          <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
         {/if}
         <hr />
         {#if current}
@@ -2114,6 +2107,9 @@
       {#each settingsSections as section (section.id)}
         <Action label={section.label} onSelect={() => { void showSettings(section.id); }} />
       {/each}
+      {#if guideIndex === null}
+        <Action label="start guide" onSelect={() => goToGuideStep(0)} disabled={busy || loading} />
+      {/if}
     </section>
   {/if}
 {/snippet}

@@ -25,7 +25,7 @@ const settings = (section: string, title: string, about: string): GuideStep => (
 export const guideSteps: GuideStep[] = [
   {
     title: 'welcome', todo: 'go home with the house button.', place: { kind: 'home' },
-    about: 'this guide visits the files Notework starts with and each part of app settings. each step says where to go: press the highlighted button, or choose show me. the ? beside each tool in the navigation explains what that tool does.'
+    about: 'this guide visits the files Notework starts with and each part of app settings. each step says where to go: press the highlighted button, or choose show me. in a folder or file’s config, the ? beside each option explains what it does.'
   },
   {
     title: 'notework.introduction', todo: 'open notework.introduction/ at home.', place: { kind: 'introduction', path: [] },
@@ -80,6 +80,6 @@ export const guideSteps: GuideStep[] = [
   settings('agents', 'agent access', 'turn on the local MCP gateway and make a profile for each agent, with what it may do and which resources it may use.'),
   {
     title: 'done', todo: 'close app settings and go home.', place: { kind: 'home' },
-    about: 'that is the tour. start guide at home runs it again whenever you like.'
+    about: 'that is the tour. app settings → start guide runs it again whenever you like.'
   }
 ];

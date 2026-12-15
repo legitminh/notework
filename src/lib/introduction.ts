@@ -56,7 +56,7 @@ navigation
   every button shows a key path: press its letters to use it, or click it.
   the buttons above the line are tools: search, app settings, and create new file/folder.
   the buttons below the line move through your notes.
-  the ? beside each tool explains what it does. start guide at home tours these files and app settings.
+  in a folder or file's config, the ? beside each option explains what it does. app settings → start guide tours these files and app settings.
 
   home and folders
     home is the folder you start in. it holds the folders and files you added or created.
