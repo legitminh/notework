@@ -27,7 +27,7 @@ async function chooseFormat(dialog: ReturnType<Page['locator']>, format: string)
 async function makeBook(page: Page, chapters = CHAPTERS, images = IMAGES) {
   await page.goto('/');
   await expect(action(page, 'app settings')).toBeEnabled({ timeout: 30_000 });
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('book');
   await action(page, 'create folder').click();
   await expect(page.getByRole('heading', { name: 'book/' })).toBeVisible();

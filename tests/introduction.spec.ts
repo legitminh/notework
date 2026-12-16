@@ -129,7 +129,7 @@ test('the ? explains each option in config, and the navigation tools have none',
   await expect(page.getByRole('complementary', { name: 'guide' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^what .* does$/ })).toHaveCount(0);
 
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('notes');
   await action(page, 'create folder').click();
   await expect(page.getByRole('heading', { name: 'notes/' })).toBeVisible();
@@ -143,7 +143,7 @@ test('the ? explains each option in config, and the navigation tools have none',
 
 test('markdown files show headings, emphasis, code and links formatted', async ({ page }) => {
   await page.goto('/');
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('notes');
   await action(page, 'create markdown file').click();
   await expect(page.getByRole('heading', { name: 'notes.md' })).toBeVisible();

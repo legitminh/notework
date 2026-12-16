@@ -327,7 +327,7 @@
     if (!view || saving || githubPublishing || inlineDrawing) return;
     error = '';
     try {
-      if (node.storage === 'github') throw new Error('create visual documents in GitHub folders with “create new file/folder”, then link them with \\visualpage.');
+      if (node.storage === 'github') throw new Error('create visual documents in GitHub folders with “add file/folder”, then link them with \\visualpage.');
       const folder = await containingFolder(workspace, node, handle);
       if (node.storage === 'local') await requireWrite(folder, true);
       const name = `visual-${crypto.randomUUID().slice(0, 8)}`;

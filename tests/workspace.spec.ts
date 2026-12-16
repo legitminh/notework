@@ -39,7 +39,7 @@ async function insertDrawing(page: Page) {
 }
 
 async function startCreate(page: Page) {
-  await button(page, 'create new file/folder').click();
+  await button(page, 'add file/folder').click();
 }
 
 
@@ -177,15 +177,15 @@ async function seedLegacyGraph(page: Page, options: { hideAdobe?: boolean; cycle
 }
 
 test('empty home, exact navigation order, native scrolling, and keyboard activation', async ({ page }) => {
-  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'open assistant', 'app settings', 'create new file/folder']);
+  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'open assistant', 'app settings', 'add file/folder']);
   await expect(page.locator('nav hr')).toHaveCount(1);
   await expect(page.getByRole('region', { name: 'current state' }).getByRole('heading', { name: 'home' })).toBeVisible();
-  await expect(button(page, 'create new file/folder')).toBeEnabled();
+  await expect(button(page, 'add file/folder')).toBeEnabled();
   await expect(page.locator('.viewport')).toHaveCSS('overflow-y', 'auto');
   const shortcut = await button(page, 'app settings').locator('.pending_route').textContent();
   await page.keyboard.press(shortcut!.trim());
   await expect(page.getByRole('heading', { name: 'app settings' })).toBeVisible();
-  await expect(button(page, 'create new file/folder')).toHaveCount(0);
+  await expect(button(page, 'add file/folder')).toHaveCount(0);
   await page.evaluate(() => localStorage.setItem('notework:keyflow:lockstep_scrolling', 'true'));
   await page.reload();
   await expect(button(page, 'app settings')).toBeEnabled();
@@ -212,7 +212,7 @@ test('folder direct children, file display, parent navigation, and browser back'
   await connectDocuments(page);
   await button(page, 'Documents/').click();
   await expect(button(page, 'Adobe/')).toBeVisible();
-  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'configure folder', 'create new file/folder', 'home', '..', 'child: Adobe/', 'open', 'child: readme.txt', 'open', 'child: semantic proto-role inferences.pdf']);
+  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'configure folder', 'add file/folder', 'home', '..', 'child: Adobe/', 'open', 'child: readme.txt', 'open', 'child: semantic proto-role inferences.pdf']);
   await expect(button(page, 'home').locator('svg')).toHaveCount(1);
   await expect(button(page, 'home')).toHaveAccessibleName(/home$/);
   await button(page, 'home').click();
@@ -2337,7 +2337,7 @@ test('folder creation previews paths and opens new folders, text files, and SVG 
   await button(page, 'Documents/').click();
   // Read the shortcut only after the folder has opened and assigned its own keys.
   await expect(page.getByRole('heading', { name: 'Documents/', exact: true })).toBeVisible();
-  await pressShortcut(page, button(page, 'create new file/folder'));
+  await pressShortcut(page, button(page, 'add file/folder'));
   await expect(page.getByRole('navigation', { name: 'state navigation' })).toHaveCount(0);
   await expect(button(page, 'create folder')).toBeDisabled();
   const name = page.getByLabel('name', { exact: true });
@@ -2623,7 +2623,7 @@ test('home is a virtual folder with mixed sources and the shared creation screen
   await button(page, 'app settings').click();
   const settings = page.getByRole('region', { name: 'app settings' });
   await expect(settings.getByText('create document', { exact: true })).toHaveCount(0);
-  await expect(settings.locator('[data-action="create new file/folder"]')).toHaveCount(0);
+  await expect(settings.locator('[data-action="add file/folder"]')).toHaveCount(0);
   await expect(page.getByLabel('document name', { exact: true })).toHaveCount(0);
   await button(page, 'close app settings').click();
 
@@ -3142,7 +3142,7 @@ test('multiselect replaces open with select, then relocates and deletes the sele
   await button(page, 'configure folder').click(); await button(page, 'start multiselect').click();
   await page.getByRole('complementary', { name: 'multiselect' }).locator('button').click();
   await expect(page.getByRole('complementary', { name: 'multiselect' })).toHaveCount(0);
-  await expect(button(page, 'create new file/folder')).toBeVisible();
+  await expect(button(page, 'add file/folder')).toBeVisible();
 });
 
 test('relocate within computer storage moves the file without confirmation', async ({ page }) => {
@@ -3365,7 +3365,7 @@ test('Keyflow picker shortcuts are scoped, disabled actions stay unregistered, a
 });
 
 test('Keyflow drawing buttons retain accessible toggle states and keyboard actions', async ({ page }) => {
-  await button(page, 'create new file/folder').click();
+  await button(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('keyflow-drawing');
   await button(page, 'create svg file').click();
   await button(page, 'open').click();

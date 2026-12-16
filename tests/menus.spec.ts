@@ -7,7 +7,7 @@ const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?
 const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 
 async function create(page: Page, name: string, kind = 'text file') {
-  await button(page, 'create new file/folder').click();
+  await button(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await button(page, `create ${kind}`).click();
 }
@@ -26,7 +26,7 @@ test('settings screens support shortcuts, categories, Escape and focus restorati
   await expect(button(page, 'close app settings')).toBeFocused();
   // Settings replace the home screen rather than layering over it.
   await expect(page.getByRole('navigation', { name: 'state navigation' })).toHaveCount(0);
-  await expect(button(page, 'create new file/folder')).toHaveCount(0);
+  await expect(button(page, 'add file/folder')).toHaveCount(0);
   await expect(button(page, 'link resource')).toBeVisible();
   await expect(button(page, 'add existing folder/file')).toHaveCount(0);
   await expect(choiceMenu(page, 'color theme')).toHaveCount(0);
@@ -34,7 +34,7 @@ test('settings screens support shortcuts, categories, Escape and focus restorati
   await button(page, 'appearance').click();
   await expect(page.getByRole('heading', { name: 'appearance', exact: true })).toBeVisible();
   await expect(button(page, 'back to app settings')).toBeFocused();
-  await expect(button(page, 'create new file/folder')).toHaveCount(0);
+  await expect(button(page, 'add file/folder')).toHaveCount(0);
   const theme = choiceMenu(page, 'color theme').locator('.subkeyframe-trigger');
   await theme.focus(); await theme.press('Enter');
   await expect(button(page, 'dark')).toBeFocused();

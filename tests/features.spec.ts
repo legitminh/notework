@@ -7,7 +7,7 @@ const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.s
 const textTools = (page: Page) => page.getByRole('group', { name: 'editor toolbar' });
 const drawTools = (page: Page) => page.getByRole('group', { name: 'drawing toolbar' });
 async function create(page: Page, name: string, type = 'text file') {
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await action(page, `create ${type}`).click();
   if (type === 'visual document') await sizeCanvas(page);
@@ -43,7 +43,7 @@ test('keyboard defaults, persisted settings, virtual ASCII text and real flick i
   await action(page, 'virtual keyboard: off').click();
   await expect(page.getByRole('region', { name: 'ASCII keyboard', exact: true })).toBeVisible();
   await action(page, 'back to app settings').click(); await action(page, 'close app settings').click();
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('keys.txt');
   await action(page, 'create text file').click();
   await action(page, 'open').click();
@@ -105,7 +105,7 @@ test('mod-4 uses spare space without narrowing editors and alternates gray with 
   await action(page, 'app settings').click(); await action(page, 'text editor').click();
   await action(page, 'line numbers: on').click();
   await action(page, 'back to app settings').click(); await action(page, 'close app settings').click();
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('lines.txt'); await action(page, 'create text file').click();
   await action(page, 'open').click();
   const text = page.getByRole('textbox', { name: 'edit lines.txt' }); await text.fill('zero\none\ntwo\nthree\nfour');
@@ -472,7 +472,7 @@ test('page and inline drawing tools take their font size from the min-box settin
   await action(page, 'app settings').click(); await action(page, 'appearance').click();
   await action(page, 'larger type').click(); await action(page, 'larger type').click();
   await action(page, 'back to app settings').click(); await action(page, 'close app settings').click();
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('sizes.txt'); await action(page, 'create text file').click();
   await action(page, 'open').click();
   await expect(textTools(page)).toBeVisible();

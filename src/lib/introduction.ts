@@ -54,7 +54,7 @@ work with agents
 const navigation = `\\pretty
 navigation
   every button shows a key path: press its letters to use it, or click it.
-  the buttons above the line are tools: search, app settings, and create new file/folder.
+  the buttons above the line are tools: search, app settings, and add file/folder.
   the buttons below the line move through your notes.
   in a folder or file's config, the ? beside each option explains what it does. app settings → start guide tours these files and app settings.
 

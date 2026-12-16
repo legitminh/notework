@@ -11,7 +11,7 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('notework:autosave-seconds', '3600'));
 });
 async function startCreate(page: Page) {
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
 }
 async function note(page: Page, name: string) {
   await page.goto('/');

@@ -11,7 +11,7 @@ async function drag(page: Page, canvas: Locator, points: number[][]) {
   await page.mouse.up();
 }
 async function createVisual(page: Page, name = 'sketch') {
-  await page.goto('/'); await button(page, 'create new file/folder').click();
+  await page.goto('/'); await button(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await expect(page.locator('.creation-option').filter({ has: button(page, 'create visual document') }).getByLabel('path for page text file', { exact: true })).toHaveText(`home/${name}/${name}.visual`);
   await button(page, 'create visual document').click();
@@ -269,7 +269,7 @@ test('exit is a keyboard-routed toolbar button like the other tools', async ({ p
 });
 
 test('a page folder lists its .main.ntw document first, before folders and other files', async ({ page }) => {
-  await page.goto('/'); await button(page, 'create new file/folder').click();
+  await page.goto('/'); await button(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('zeta');
   await button(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'zeta/', exact: true })).toBeVisible();
@@ -294,7 +294,7 @@ test('a page folder lists its .main.ntw document first, before folders and other
 test('document folders have an open action in the nav that opens their main file', async ({ page }) => {
   await createVisual(page, 'poster');
   for (const [label, name] of [['create page folder', 'notes'], ['create folder', 'plain']]) {
-    await page.goto('/'); await button(page, 'create new file/folder').click();
+    await page.goto('/'); await button(page, 'add file/folder').click();
     await page.getByLabel('name', { exact: true }).fill(name);
     await button(page, label).click();
     await expect(page.getByRole('heading', { name: `${name}/`, exact: true })).toBeVisible();

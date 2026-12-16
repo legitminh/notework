@@ -16,7 +16,7 @@ test('installed app shell and browser documents work offline', async ({ page, co
   const installability = await protocol.send('Page.getInstallabilityErrors');
   // Playwright's isolated contexts are incognito, where installation is disabled.
   expect(installability.installabilityErrors.filter((error) => error.errorId !== 'in-incognito')).toEqual([]);
-  await action('create new file/folder').click();
+  await action('add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('offline.txt');
   await action('create text file').click();
   await action('open').click();
@@ -59,7 +59,7 @@ test('bundled HEIC codec creates and edits images offline', async ({ page, conte
     if (!navigator.serviceWorker.controller) await new Promise<void>((resolve) => navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true }));
   });
   await context.setOffline(true);
-  await action('create new file/folder').click();
+  await action('add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('offline'); await action('create visual document').click();
   await sizeCanvas(page);
   const row = page.locator('.file-navigation-row').filter({ has: page.getByRole('button', { name: 'offline.visual', exact: true }) });

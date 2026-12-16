@@ -27,7 +27,7 @@ test('new text files end in .ntw unless their name has a type, and page folders 
   await page.goto('/');
   await expect(action(page, 'app settings')).toBeEnabled({ timeout: 30_000 });
   for (const [name, expected] of [['ideas', 'ideas.ntw'], ['cs2112.01.intro', 'cs2112.01.intro.ntw'], ['notes.md', 'notes.md'], ['script.py', 'script.py']]) {
-    await action(page, 'create new file/folder').click();
+    await action(page, 'add file/folder').click();
     await page.getByLabel('name', { exact: true }).fill(name);
     await action(page, 'create text file').click();
     await page.locator('[data-action="open"] button').first().click();
@@ -35,7 +35,7 @@ test('new text files end in .ntw unless their name has a type, and page folders 
     await page.getByRole('group', { name: 'editor toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
     await action(page, 'home').click();
   }
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('course');
   await expect(page.locator('.creation-option').filter({ has: action(page, 'create page folder') })
     .getByLabel('path for page text file', { exact: true })).toHaveText('home/course/.main.ntw');
@@ -46,7 +46,7 @@ test('new text files end in .ntw unless their name has a type, and page folders 
 test('app settings converts older files to .ntw after showing every rename, and their links keep working', async ({ page }) => {
   await page.goto('/');
   await expect(action(page, 'app settings')).toBeEnabled({ timeout: 30_000 });
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('vault');
   await action(page, 'create folder').click();
   await expect(page.getByRole('heading', { name: 'vault/' })).toBeVisible();

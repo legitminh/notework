@@ -5,7 +5,7 @@ const tools = (page: Page) => page.getByRole('group', { name: 'editor toolbar' }
 
 async function create(page: Page, name = 'folds.txt') {
   await page.goto('/');
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await action(page, 'create text file').click();
   await action(page, 'open').click();

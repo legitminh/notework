@@ -44,8 +44,8 @@
   import { relocateResource } from '../lib/relocate-resource';
   import LocalPicker from '../lib/components/LocalPicker.svelte';
   import NativeFolderBrowser from '../lib/components/NativeFolderBrowser.svelte';
-  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, type NativeEntry, takeNativeOpens, allowNativeOpen, releaseNativeOpen, onNativeOpen, nativeHandle, nativeParent, type NativeOpen } from '../lib/native-fs';
-  import { importDropped } from '../lib/import-files';
+  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, takeNativeOpens, allowNativeOpen, releaseNativeOpen, onNativeOpen, nativeHandle, nativeParent, type NativeOpen } from '../lib/native-fs';
+  import { droppedItem, importItems, pickedItems, type ImportItem } from '../lib/import-files';
   import { Workspace, ROOT, nodeId, parentId, storageLabel, appOwned, type StateNode, type Storage } from '../lib/workspace';
   import { GitHubDirectory, GitHubRepository, type GitHubConflict, type ResolveGitHubConflict } from '../lib/github/repository';
   import { GitHubApiError, type GitHubConnection } from '../lib/github/api';
@@ -1182,7 +1182,7 @@
   /** The folder a drag from the system file manager would copy into, while one is over the window. */
   let dropHover = $state<string>();
   let dropDialog: HTMLDialogElement;
-  let pendingDrop = $state.raw<{ target: StateNode; items: NativeEntry[] }>();
+  let pendingDrop = $state.raw<{ target: StateNode; items: ImportItem[] }>();
   const dropFallback = $derived(current?.kind === 'file' ? parentId(current) : currentId);
   const dropsAllowed = () => !editing && !loading && !picking && !searchMenu && !globalSearch && !contentSearch && !tagSearch &&
     !document.querySelector('dialog[open]');
@@ -1215,19 +1215,41 @@
         const handle = workspace.cachedHandle(target.id);
         if (!handle) throw new Error('reopen this folder before copying files into it.');
         if (await handle.queryPermission({ mode: 'readwrite' }) !== 'granted') {
-          pendingDrop = { target, items: drop.items };
+          pendingDrop = { target, items: drop.items.map(droppedItem) };
           dropDialog.showModal();
           return;
         }
       }
-      await copyDropped(target, drop.items);
+      await copyDropped(target, drop.items.map(droppedItem));
     } catch (error) { message = explainError(error); }
   }
 
-  async function copyDropped(target: StateNode | null, items: NativeEntry[]) {
+  /** Copy files or a folder picked in the system file dialog into the folder being added to. */
+  async function importPicked(files: File[]) {
+    if (busy || !files.length) return;
+    message = '';
+    try {
+      const target = current?.kind === 'directory' ? current : null;
+      const items = await pickedItems(files);
+      creating = false;
+      if (target?.storage === 'local') {
+        const handle = workspace.cachedHandle(target.id);
+        if (!handle) throw new Error('reopen this folder before copying files into it.');
+        // The pick ended the click's permission to ask, so ask from a click of its own.
+        if (await handle.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+          pendingDrop = { target, items };
+          dropDialog.showModal();
+          return;
+        }
+      }
+      await copyDropped(target, items);
+    } catch (error) { message = explainError(error); }
+  }
+
+  async function copyDropped(target: StateNode | null, items: ImportItem[]) {
     busy = true; message = '';
     try {
-      const result = await importDropped(workspace, target, items);
+      const result = await importItems(workspace, target, items);
       const where = target ? `${target.name}/` : 'home';
       const parts = [];
       if (result.copied.length) parts.push(result.copied.length === 1 ? `copied “${result.copied[0]}” into ${where}.` : `copied ${result.copied.length} items into ${where}.`);
@@ -1616,7 +1638,7 @@
       {#if !assistantOpen}
       {#if creating && (!current || current.kind === 'directory')}
         <CreateAsset path={current ? workspace.label(current) : 'home'} machineFolder={current?.storage === 'local'} githubFolder={current?.storage === 'github'}
-          {busy} supported={canCreateHere} error={message} onCreate={createAtFolder} onLink={startLink}
+          {busy} supported={canCreateHere} error={message} onCreate={createAtFolder} onLink={startLink} onImport={(files) => { void importPicked(files); }}
           onCancel={() => { creating = false; message = ''; }} />
       {:else if editing && current}
         {@const id = current.id}
@@ -1710,12 +1732,12 @@
             {#snippet children()}{@render panelContents()}{/snippet}
           </Menu>
           {#if current.kind === 'directory'}
-            <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+            <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
           {/if}
         {:else}
           <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
           <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
-          <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+          <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
         {/if}
         <hr />
         {#if current}

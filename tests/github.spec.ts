@@ -800,7 +800,7 @@ test('converting a GitHub folder to .ntw renames each file in its own commit and
 test('page folder creation publishes its main text file to GitHub in one commit', async ({ page }) => {
   const repo = await github(page, { 'note.txt': 'Existing note' });
   await connect(page);
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('math.2999');
   await action(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'math.2999/', exact: true })).toBeVisible();
@@ -817,7 +817,7 @@ test('a lagging branch read after creating a folder does not remove it from the 
   const repo = await github(page, { 'note.txt': 'Existing note' });
   await connect(page);
   repo.lagReadsAfterPush(3);
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('lagging');
   await action(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'lagging/', exact: true })).toBeVisible();
@@ -832,11 +832,11 @@ test('a lagging branch read after creating a folder does not remove it from the 
 test('normal folder actions and drawing editing publish to GitHub', async ({ page }) => {
   const repo = await github(page, { 'ink.svg': serializeDrawing([]) });
   await connect(page);
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('Sketches');
   await action(page, 'create folder').click();
   await expect(page.getByRole('heading', { name: 'Sketches/', exact: true })).toBeVisible();
-  await action(page, 'create new file/folder').click();
+  await action(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('idea.txt');
   await action(page, 'create text file').click();
   await action(page, 'configure file').click();
@@ -1264,7 +1264,7 @@ test('text and svg files created one after another in a subfolder survive laggin
   await action(page, 'art/').click();
   for (const [name, label] of [['one.txt', 'create text file'], ['two.svg', 'create svg file'], ['three.txt', 'create text file']]) {
     repo.lagReadsAfterPush(3);
-    await action(page, 'create new file/folder').click();
+    await action(page, 'add file/folder').click();
     await page.getByLabel('name', { exact: true }).fill(name);
     await action(page, label).click();
     await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();

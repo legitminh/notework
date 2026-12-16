@@ -16,13 +16,13 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('Enter confirms a new name and restores shortcuts without creating until explicitly chosen', async ({ page }) => {
-  await button(page, 'create new file/folder').click();
+  await button(page, 'add file/folder').click();
   const name = page.getByLabel('name', { exact: true });
   await name.fill('keyboard-note.txt');
   await name.press('Enter');
   await expect(name).not.toBeFocused();
   await expect(name).toHaveValue('keyboard-note.txt');
-  await expect(page.getByRole('heading', { name: 'create new file/folder' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'add file/folder' })).toBeVisible();
   await shortcut(page, 'create text file');
   await expect(page.getByRole('heading', { name: 'keyboard-note.txt', exact: true })).toBeVisible();
 
@@ -45,7 +45,7 @@ test('Enter confirms a new name and restores shortcuts without creating until ex
 });
 
 test('Enter preserves the search query and restores navigation shortcuts', async ({ page }) => {
-  await button(page, 'create new file/folder').click();
+  await button(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('find-me.txt');
   await button(page, 'create text file').click();
   await button(page, 'home').click();

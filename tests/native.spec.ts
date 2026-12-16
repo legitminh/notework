@@ -196,7 +196,7 @@ test('native folders create and save machine files through the app', async ({ pa
   await browser.locator('.file-navigation-row', { hasText: 'this folder: notes/' }).locator('[data-action="select"] button').click();
   await browser.getByRole('button', { name: 'observe selection (1)' }).click();
   await button(page, 'notes/').click();
-  await button(page, 'create new file/folder').click();
+  await button(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('fresh.txt');
   await button(page, 'create text file').click();
   const file = () => page.evaluate(() => JSON.parse(localStorage.getItem('native-fs') ?? '{}')['/home/test/notes/fresh.txt']);
@@ -219,7 +219,7 @@ test('new items at home go to native storage, the app’s own folder on disk', a
   await expect(button(page, 'keep browser storage')).toHaveCount(0);
   // Creation lives in the home navigation, not in app settings.
   await button(page, 'close app settings').click();
-  await button(page, 'create new file/folder').click();
+  await button(page, 'add file/folder').click();
   await expect(page.getByText('new assets are saved inside this folder in native storage.')).toBeVisible();
   await page.getByLabel('name', { exact: true }).fill('home note.txt');
   await button(page, 'create text file').click();
@@ -256,11 +256,11 @@ test('the native app moves notes from browser storage into native storage', asyn
   await page.evaluate(() => localStorage.setItem('as-pwa', '1'));
   await page.reload();
   await expect(button(page, 'app settings')).toBeEnabled();
-  await button(page, 'create new file/folder').click();
+  await button(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('old notes');
   await button(page, 'create folder').click();
   await expect(page.getByRole('heading', { name: 'old notes/' })).toBeVisible();
-  await button(page, 'create new file/folder').click();
+  await button(page, 'add file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('kept.txt');
   await button(page, 'create text file').click();
   await button(page, 'open').click();
