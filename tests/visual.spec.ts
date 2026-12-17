@@ -143,6 +143,35 @@ test('toolbar streams title, editor, exit, tools, undo/redo, layer, export and f
   await expect(page.getByRole('slider', { name: 'pen size', exact: true })).toHaveCount(0);
 });
 
+test('layer tool splits the workspace between its controls, isolated layer, and full canvas', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await createVisual(page, 'layer-view');
+  const canvas = await openMain(page, 'layer-view');
+  const host = page.locator('.visual-document-editor'), tools = host.locator('.drawing-bar');
+  const closedToolsHeight = (await tools.boundingBox())!.height;
+  await drag(page, canvas, [[50, 100], [150, 100]]);
+  await button(page, 'layer').click();
+  await button(page, 'add layer').click();
+  const surface = host.locator('.drawing-surface'), isolated = page.getByRole('img', { name: 'active layer preview for layer-view.visual' });
+  await expect(isolated).toBeVisible();
+  await expect.poll(async () => {
+    const [outer, top, bottom, left, right] = await Promise.all([host.boundingBox(), tools.boundingBox(), surface.boundingBox(), isolated.boundingBox(), canvas.boundingBox()]);
+    if (!outer || !top || !bottom || !left || !right) return false;
+    return Math.abs(top.height - bottom.height) <= 3 && Math.abs(left.width - right.width) <= 3 &&
+      Math.abs(left.y - right.y) <= 1 && Math.abs(left.x + left.width - right.x) <= 2 && Math.abs(top.y + top.height - bottom.y) <= 2;
+  }).toBe(true);
+  const rendered = (view: Locator, x: number, y: number) => view.evaluate((node, [x, y]) => {
+    const canvas = node.querySelector('canvas')!, transform = (node as unknown as { visualView: { toScreen(x: number, y: number): [number, number] } }).visualView;
+    const [sx, sy] = transform.toScreen(x, y), scaleX = canvas.width / node.clientWidth, scaleY = canvas.height / node.clientHeight;
+    return Array.from(canvas.getContext('2d')!.getImageData(Math.round(sx * scaleX), Math.round(sy * scaleY), 1, 1).data);
+  }, [x, y]);
+  await expect.poll(async () => (await rendered(isolated, 100, 100)).slice(0, 3).reduce((sum, value) => sum + value, 0)).toBeGreaterThan(500);
+  await expect.poll(async () => (await rendered(canvas, 100, 100)).slice(0, 3).reduce((sum, value) => sum + value, 0)).toBeLessThan(250);
+  await page.keyboard.press('Escape');
+  await expect(isolated).toHaveCount(0);
+  await expect.poll(async () => Math.abs((await tools.boundingBox())!.height - closedToolsHeight)).toBeLessThanOrEqual(2);
+});
+
 test('transform tool moves, rotates and asks before keeping content outside the canvas', async ({ page }) => {
   await createVisual(page, 'moves');
   const canvas = await openMain(page, 'moves');

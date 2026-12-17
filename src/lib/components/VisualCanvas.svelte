@@ -46,9 +46,11 @@
 
   const frame = get_input_frame(), withDraft = draftQueue();
   const view = new ViewTransform(editor.width, editor.height);
-  let renderer: CanvasRenderer | undefined;
+  const layerView = new ViewTransform(editor.width, editor.height);
+  let renderer: CanvasRenderer | undefined, layerRenderer: CanvasRenderer | undefined;
   let canvas = $state<HTMLCanvasElement>(), viewport = $state<HTMLDivElement>(), toolbar = $state<HTMLDivElement>();
-  let brushMenu = $state<SubKeyframeController>(), eraserMenu = $state<SubKeyframeController>();
+  let layerCanvas = $state<HTMLCanvasElement>(), layerViewport = $state<HTMLDivElement>();
+  let brushMenu = $state<SubKeyframeController>(), eraserMenu = $state<SubKeyframeController>(), eyedropperMenu = $state<SubKeyframeController>();
   let editorMenu = $state<SubKeyframeController>(), layerMenu = $state<SubKeyframeController>();
   let brushImport = $state<HTMLInputElement>();
 
@@ -64,6 +66,7 @@
   /** The pan tool is a view mode, not a document choice, so it is not persisted. */
   let panTool = $state(false);
   let transformTool = $state(false), allCanvas = $state(false);
+  let layerViewOpen = $state(false);
   let outsidePrompt = $state<{ resolve: (keep: boolean | undefined) => void }>();
 
   /** The drawing tools beside the brush slots: line and shape. The highlighter is left out (the brush slots cover it). */
@@ -508,6 +511,32 @@
   // ------------------------------------------------------------------ layers
   const kindLabel = (kind: string) => kind === 'vector' ? 'vector' : kind === 'folder' ? 'folder' : 'raster';
   function layerAction(action: () => unknown) { input.interrupt(); action(); redraw(); }
+  function openLayerView() {
+    layerViewOpen = true;
+    void tick().then(fit);
+  }
+  function closeLayerView() {
+    layerViewOpen = false;
+    cancelEffect();
+    resumeEditing();
+    void tick().then(fit);
+  }
+  $effect(() => {
+    if (!layerViewOpen || !layerCanvas || !layerViewport) return;
+    const previewCanvas = layerCanvas, previewViewport = layerViewport;
+    const preview = layerRenderer = new CanvasRenderer(previewCanvas, editor, layerView, {
+      nodes: () => editor.activeNode ? [editor.activeNode] : []
+    });
+    let initialized = false;
+    const resize = new ResizeObserver(() => {
+      const width = previewViewport.clientWidth, height = previewViewport.clientHeight;
+      preview.resize(width, height, devicePixelRatio || 1);
+      if (!initialized && width > 1 && height > 1) { initialized = true; layerView.fit(); preview.request(); }
+    });
+    resize.observe(previewViewport);
+    Object.assign(previewViewport, { visualEditor: editor, visualView: layerView });
+    return () => { resize.disconnect(); preview.destroy(); if (layerRenderer === preview) layerRenderer = undefined; };
+  });
   let layerOpacity = $state(100);
   $effect(() => { void layersVersion; void revision; untrack(() => { layerOpacity = Math.round((editor.activeNode?.entry.opacity ?? 1) * 100); }); });
   $effect(() => { const value = layerOpacity / 100; untrack(() => {
@@ -849,7 +878,7 @@
 
 <!-- A menu glide can release the scale slider anywhere; settle the relative nudge then too. -->
 <svelte:window onpointerup={() => { if (transformTool && scaleStep !== 0) settleScale(); }} />
-<div class="visual-bar drawing-bar">
+<div class="visual-bar drawing-bar" class:layer-view-open={layerViewOpen}>
   <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label="drawing toolbar" tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === viewport}>
     <span class="visual-title" class:page-title={page} class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
@@ -921,7 +950,7 @@
     {/each}
   {/if}
   {#if layered}
-    <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onclose={() => { cancelEffect(); resumeEditing(); }} disabled={publishing}>
+    <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onopen={openLayerView} onclose={closeLayerView} disabled={publishing}>
       {#snippet children()}
         <div class="tool-stream">
             <!-- Choice ids are positions in the tree list, top first. -->
@@ -1038,7 +1067,12 @@
     </svg>
   </div>
 {/snippet}
-<div class="drawing-surface raster-surface visual-surface" class:page-surface={page} use:portal={surfaceTarget}>
+<div class="drawing-surface raster-surface visual-surface" class:page-surface={page} class:layer-view-open={layerViewOpen} use:portal={surfaceTarget}>
+  {#if layerViewOpen}
+    <div class="layer-isolation-viewport" bind:this={layerViewport} role="img" aria-label={`active layer preview for ${name}`}>
+      <canvas class="layer-isolation-canvas" bind:this={layerCanvas}></canvas>
+    </div>
+  {/if}
   {#if page}
     <!-- Native vertical scrolling: the canvas sticks to the top while the track scrolls past it. -->
     <div class="drawing-page-viewport page-scroller native-scroll" bind:this={scroller} onscroll={() => { syncPage(); redraw(); }}>
@@ -1058,6 +1092,13 @@
   .visual-missing p { margin: 0; }
   .raster-surface { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden !important; }
   .raster-surface > :global(*) { flex-shrink: 0; }
+  .drawing-bar.layer-view-open { flex: 1 1 0; min-height: 0; }
+  .drawing-bar.layer-view-open :global(.drawing-menu) { bottom: 0; }
+  .drawing-bar.layer-view-open :global(.drawing-menu > .subkeyframe-panel) { height: 100%; max-height: 100% !important; }
+  .raster-surface.layer-view-open { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .raster-surface.layer-view-open > :global(*) { min-width: 0; min-height: 0; }
+  .layer-isolation-viewport { position: relative; overflow: hidden; background: color-mix(in srgb, var(--primary) 8%, var(--background)); border-right: 1px solid color-mix(in srgb, var(--tertiary) 60%, transparent); }
+  .layer-isolation-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .page-scroller { flex: 1 1 auto !important; flex-shrink: 1 !important; min-height: 0; overflow-x: hidden; overflow-y: auto; background: var(--background); }
   .page-track { position: relative; min-height: 100%; }
   .page-pin { position: sticky; top: 0; height: 0; }
