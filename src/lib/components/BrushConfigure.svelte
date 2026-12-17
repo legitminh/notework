@@ -34,7 +34,7 @@
         {#snippet children()}
           <div class="tool-stream">
             {#each settings as setting (setting.key)}
-              <span class="pair"><span class="stream-label">{setting.label}</span><NumberBox autoSelectAllContent value={Math.round(setting.get(brush))} min={setting.min} max={setting.max} step={1} width="4ch" label={`${name} ${setting.label} value`}
+              <span class="pair"><span class="stream-label">{setting.label}</span><NumberBox resizePause autoSelectAllContent value={Math.round(setting.get(brush))} min={setting.min} max={setting.max} step={1} width="4ch" label={`${name} ${setting.label} value`}
                 format={(value) => `${value}${setting.unit}`} onchange={(next: number) => onedit(setting.set(next))} /></span>
               <HorizontalSlider glide terminal value={Math.round(setting.get(brush))} min={setting.min} max={setting.max} step={1} speed={setting.speed} label={`${name} ${setting.label}`}
                 onchange={(next: number) => onedit(setting.set(next))} />

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { get_input_frame, active_input_frame, min_box, SubKeyframe, HorizontalSlider, BoundedText, TextBox, NumberBox, type SubKeyframeController } from '@legitminh/keyflow';
+  import { get_input_frame, active_input_frame, min_box, SubKeyframe, HorizontalSlider, BoundedText, TextBox, NumberBox, resize_pause, type SubKeyframeController } from '@legitminh/keyflow';
   import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, isFolder, ROOT_ID, type LayerEffect, type LayerEffectKind, type LayerNode, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
@@ -773,7 +773,7 @@
 </script>
 
 {#snippet effectSlider(label: string, get: () => number, set: (value: number) => void, min: number, max: number, unit = '', speed = 50)}
-  <span class="pair"><span class="stream-label">{label}</span><NumberBox bind:value={get, set} {min} {max} step={1} width="5ch" label={`${label} value`} format={(value) => `${value}${unit}`} /></span>
+  <span class="pair"><span class="stream-label">{label}</span><NumberBox resizePause bind:value={get, set} {min} {max} step={1} width="5ch" label={`${label} value`} format={(value) => `${value}${unit}`} /></span>
   <HorizontalSlider bind:value={get, set} {min} {max} step={1} {speed} {label} />
 {/snippet}
 {#snippet effectSettings(kind: LayerEffectKind)}
@@ -808,15 +808,15 @@
   <!-- size and opacity · palette and recent · color setter · brush types · (indented) configure and save -->
   <div class="tool-stream">
     {#if kind === 'brush'}
-      <span class="pair"><span class="stream-label">pen size</span><NumberBox autoSelectAllContent bind:value={penSize} min={1} max={300} step={1} width="4ch" label="pen size value" /></span>
+      <span class="pair"><span class="stream-label">pen size</span><NumberBox resizePause autoSelectAllContent bind:value={penSize} min={1} max={300} step={1} width="4ch" label="pen size value" /></span>
       <HorizontalSlider glide terminal bind:value={penSize} min={1} max={300} step={1} speed={40} label="pen size" />
-      <span class="pair"><span class="stream-label">opacity</span><NumberBox autoSelectAllContent bind:value={penOpacity} min={1} max={100} step={1} width="4ch" label="brush opacity value" format={(value) => `${value}%`} /></span>
+      <span class="pair"><span class="stream-label">opacity</span><NumberBox resizePause autoSelectAllContent bind:value={penOpacity} min={1} max={100} step={1} width="4ch" label="brush opacity value" format={(value) => `${value}%`} /></span>
       <HorizontalSlider glide terminal bind:value={penOpacity} min={1} max={100} step={1} speed={50} label="brush opacity" />
       <span class="stream-break" aria-hidden="true"></span>
       <ColorPalette glide palette={paletteColors} selected={paletteOf('brush')} recent={recentColors} ink={page ? INK : undefined} {inkPreview}
         onselect={(index) => selectPalette('brush', index)} onset={(value) => setPaletteColor('brush', value)} />
     {:else}
-      <span class="pair"><span class="stream-label">eraser size</span><NumberBox autoSelectAllContent bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
+      <span class="pair"><span class="stream-label">eraser size</span><NumberBox resizePause autoSelectAllContent bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
       <HorizontalSlider glide terminal bind:value={eraserSize} min={1} max={500} step={1} speed={60} label="eraser size" />
     {/if}
     <span class="stream-break" aria-hidden="true"></span>
@@ -837,9 +837,9 @@
       {/each}
       <span class="stream-break" aria-hidden="true"></span>
     {/if}
-    <span class="pair"><span class="stream-label">{kind} size</span><NumberBox bind:value={() => paint.size, (size) => editor.setPaint(kind, { size })} min={1} max={300} step={1} width="4ch" label={`${kind} size value`} /></span>
+    <span class="pair"><span class="stream-label">{kind} size</span><NumberBox resizePause bind:value={() => paint.size, (size) => editor.setPaint(kind, { size })} min={1} max={300} step={1} width="4ch" label={`${kind} size value`} /></span>
     <HorizontalSlider glide terminal bind:value={() => paint.size, (size) => editor.setPaint(kind, { size })} min={1} max={300} step={1} speed={40} label={`${kind} size`} />
-    <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} width="4ch" label={`${kind} opacity value`} format={(value: number) => `${value}%`} /></span>
+    <span class="pair"><span class="stream-label">opacity</span><NumberBox resizePause bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} width="4ch" label={`${kind} opacity value`} format={(value: number) => `${value}%`} /></span>
     <HorizontalSlider glide terminal bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} speed={50} label={`${kind} opacity`} />
     <span class="stream-break" aria-hidden="true"></span>
     <ColorPalette glide palette={paletteColors} selected={paletteOf(kind)} value={paletteOf(kind) < 0 ? paint.color : undefined} recent={recentColors} ink={page ? INK : undefined} {inkPreview}
@@ -870,9 +870,9 @@
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
     {#if transformTool}
-      <span class="transform-slider"><span class="menu-label">rotate {rotation}°</span><HorizontalSlider glide terminal bind:value={rotation} min={-180} max={180} step={1} speed={90} label="rotate" /></span>
+      <span class="transform-slider"><span class="menu-label" use:resize_pause>rotate {rotation}°</span><HorizontalSlider glide terminal bind:value={rotation} min={-180} max={180} step={1} speed={90} label="rotate" /></span>
       <span class="transform-slider" role="presentation" onpointerup={settleScale} onkeyup={settleScale} onpointercancel={settleScale}>
-        <span class="menu-label">scale ×{(2 ** scaleStep).toFixed(2)}</span><HorizontalSlider glide terminal bind:value={scaleStep} min={-1} max={1} step={0.01} speed={1} label="scale" />
+        <span class="menu-label" use:resize_pause>scale ×{(2 ** scaleStep).toFixed(2)}</span><HorizontalSlider glide terminal bind:value={scaleStep} min={-1} max={1} step={0.01} speed={1} label="scale" />
       </span>
       <Control onclick={() => { void toggleAllCanvas(); }} aria-pressed={allCanvas}>all canvas</Control>
     {:else if selection}
@@ -954,7 +954,7 @@
           {/if}
           {#if activeNode && !rootActive}
             <span class="stream-break" aria-hidden="true"></span>
-            <span class="pair"><span class="stream-label">layer opacity</span><NumberBox bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
+            <span class="pair"><span class="stream-label">layer opacity</span><NumberBox resizePause bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
             <HorizontalSlider glide terminal bind:value={layerOpacity} min={0} max={100} step={1} speed={50} label="layer opacity" />
             <ChoiceMenu glide label="blend mode" value={activeEntry?.blend ?? 'normal'} disabled={publishing}
               choices={BLEND_MODES.map((mode) => ({ id: mode, label: blendLabel(mode) }))}
