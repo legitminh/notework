@@ -134,10 +134,38 @@ test('toolbar streams title, editor, exit, tools, undo/redo, layer, export and f
   // Brush settings stay open while painting on the canvas.
   await button(page, 'brush 1').click();
   await expect(page.getByRole('slider', { name: 'pen size', exact: true })).toBeVisible();
+  const brushSettings = page.getByRole('region', { name: 'brush settings', exact: true });
+  const backs = brushSettings.getByRole('button', { name: /back$/ });
+  await expect(backs).toHaveCount(1);
+  expect((await backs.first().boundingBox())!.width).toBeLessThan((await brushSettings.boundingBox())!.width / 2);
+  await page.setViewportSize({ width: 500, height: 300 });
+  await expect(backs).toHaveCount(2);
+  expect((await backs.first().boundingBox())!.y).toBeLessThan((await backs.last().boundingBox())!.y);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1600, height: 2000 });
+  await expect.poll(async () => (await bar.boundingBox())?.width ?? 0).toBeGreaterThan(1500);
+  await button(page, 'brush 1').click();
+  await expect(backs).toHaveCount(1);
   const canvas = page.getByRole('img', { name: 'drawing canvas for a-long-document-name.visual' });
-  await drag(page, canvas, [[50, 150], [150, 150]]);
+  await expect.poll(() => canvas.evaluate((node) => {
+    const view = (node as unknown as { visualView: { viewportHeight: number } }).visualView;
+    return Math.abs(view.viewportHeight - node.clientHeight);
+  })).toBeLessThan(1);
+  await canvas.evaluate((node) => (node as unknown as { visualView: { fit(): void } }).visualView.fit());
+  const menuBox = (await brushSettings.boundingBox())!;
+  const point = await canvas.evaluate((node, menuBottom) => {
+    const rect = node.getBoundingClientRect();
+    const view = (node as unknown as { visualView: { toScreen(x: number, y: number): [number, number] } }).visualView;
+    for (let y = 10; y < 200; y += 10) {
+      const [, screenY] = view.toScreen(200, y), absoluteY = rect.top + screenY;
+      if (absoluteY > menuBottom + 10 && absoluteY < rect.bottom - 10) return [200, y];
+    }
+    return [-1, -1];
+  }, menuBox.y + menuBox.height);
+  expect(point).not.toEqual([-1, -1]);
+  await drag(page, canvas, [[point[0] - 30, point[1]], [point[0] + 30, point[1]]]);
   await expect(page.getByRole('slider', { name: 'pen size', exact: true })).toBeVisible();
-  await expect.poll(() => alpha(canvas, 100, 150)).toBe(255);
+  await expect.poll(() => alpha(canvas, point[0], point[1])).toBe(255);
   await page.getByRole('button', { name: /Increase pen size$/ }).click();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('slider', { name: 'pen size', exact: true })).toHaveCount(0);
