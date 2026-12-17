@@ -25,7 +25,7 @@
     import(file: File): Promise<{ reference: string; brush: Brush }>;
     save(reference: string, brush: Brush): Promise<void>;
   }
-  type CanvasTool = 'brush' | 'eraser' | 'lasso' | 'pan' | 'transform' | PaintTool;
+  type CanvasTool = 'brush' | 'eraser' | 'eyedropper' | 'lasso' | 'pan' | 'transform' | PaintTool;
 
   let { editor, name, documentMode = false, layered = true, folders = documentMode, page = false, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
     onSave, onCommit, onExit, onDelete, onExport, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
@@ -91,6 +91,7 @@
   const paletteFallback = $derived(page ? SLOT_COLORS : SLOT_COLORS.map((item) => item === INK ? '#202733' : item));
   const paletteColors = $derived(read(stateVersion, fitPalette(editor.doc.config.palette, paletteFallback)));
   const recentColors = $derived(read(stateVersion, [...editor.state.recentColors]));
+  const currentColor = $derived(read(stateVersion, editor.state.color));
   const canUndo = $derived(read(revision, selectionVersion, editor.canUndo)), canRedo = $derived(read(revision, selectionVersion, editor.canRedo));
   const zoomText = $derived(read(viewVersion, `${Math.round(view.zoom * 10000) / 100}%`));
   const statusText = $derived(saving ? 'saving drawing…' : waitingForPermission ? 'autosave is waiting for write permission; exit to save' : dirty ? 'unsaved drawing changes'
@@ -165,6 +166,13 @@
           const corner = pendingHandle?.startsWith('corner:') ? pendingHandle.slice(7) : undefined;
           gesture = { kind: corner ? 'resize' : 'move', origin: p, box: { ...editor.floating!.box }, corner };
         } else { editor.deselect(); gesture = { kind: 'lasso', origin: p }; trace = [p]; }
+        return;
+      }
+      if (current === 'eyedropper') {
+        if (!inside(p)) return;
+        const color = editor.pickColor(p[0], p[1]);
+        if (color) { setPaletteColor('brush', color); notice = `picked ${color}.`; }
+        else notice = 'nothing to pick there.';
         return;
       }
       if (current !== 'brush' && current !== 'eraser' && !isPaintTool(current)) return;
@@ -299,6 +307,8 @@
       editor.setState({ tool: lastPaintTool });
     } else if (reselect && (next === 'brush' || next === 'eraser')) {
       usingTools = true; void (next === 'brush' ? brushMenu : eraserMenu)?.enter();
+    } else if (reselect && next === 'eyedropper') {
+      usingTools = true; void eyedropperMenu?.enter();
     } else if (reselect && isPaintTool(next)) {
       usingTools = true; void paintMenus[next]?.enter();
     } else editor.setState({ tool: next });
@@ -468,6 +478,7 @@
   // ------------------------------------------------------------------ line and shape panels
   let paintMenus = $state<Partial<Record<PaintTool, SubKeyframeController>>>({});
   const paints = $derived(read(stateVersion, Object.fromEntries(PAINT_TOOLS.map((kind) => [kind, editor.paint(kind)])) as Record<PaintTool, ReturnType<VisualEditor['paint']>>));
+  const eyedropperSource = $derived(read(stateVersion, editor.state.eyedropper ?? 'all'));
   const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
   const inkPreview = $derived(read(stateVersion, viewVersion, editor.ink));
   function chooseBrush(kind: 'brush' | 'eraser', reference: string) {
@@ -895,6 +906,8 @@
           title={`${kind === 'shape' ? `shape (${shapeKind})` : kind} · choose again for settings`}><ToolIcon name={kind === 'shape' ? shapeKind : kind} /></Control>
       {/each}
     {/if}
+    <Control glide onclick={() => { void chooseTool('eyedropper'); }} aria-pressed={tool === 'eyedropper'} aria-label="eyedropper"
+      title="eyedropper · choose again for settings"><ToolIcon name="eyedropper" color={currentColor} /></Control>
     <Control glide onclick={() => { void chooseTool('eraser'); }} disabled={folderActive} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
@@ -941,6 +954,15 @@
   </SubKeyframe>
   <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
+  </SubKeyframe>
+  <SubKeyframe presentation="inline" label="eyedropper settings" showTrigger={false} enterTrigger={null} bind:this={eyedropperMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
+    {#snippet children()}
+      <div class="tool-stream">
+        <span class="stream-label">sample from</span>
+        <Control onclick={() => editor.setState({ eyedropper: undefined })} aria-pressed={eyedropperSource === 'all'}>all layers</Control>
+        <Control onclick={() => editor.setState({ eyedropper: 'layer' })} aria-pressed={eyedropperSource === 'layer'}>active layer</Control>
+      </div>
+    {/snippet}
   </SubKeyframe>
   {#if documentMode || page}
     {#each TOOLBAR_PAINTS as kind (kind)}

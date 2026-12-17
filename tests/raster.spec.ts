@@ -38,6 +38,40 @@ test('new canvas dimensions use viewport initially, validate, remember, and keep
   await button(page,'exit').click();await button(page,'home').click();await create(page,'remember');
   await expect(page.getByLabel('width in pixels')).toHaveValue('400');await expect(page.getByLabel('height in pixels')).toHaveValue('200');
 });
+test('line and shape tools draw on a raster layer',async({page})=>{
+  await create(page,'figures');
+  await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
+  const canvas=await openVisual(page,'figures');
+  await button(page,'line').click();
+  expect(await canvas.evaluate(node=>{const editor=(node as unknown as {visualEditor:{state:{tool:string};activeLayer:{entry:{kind:string}}}}).visualEditor;return [editor.state.tool,editor.activeLayer.entry.kind];})).toEqual(['line','raster']);
+  await drag(page,canvas,[[40,50],[160,50]]);
+  await expect.poll(()=>alpha(canvas,100,50)).toBeGreaterThan(0);
+  await button(page,'shape (rectangle)').click();await drag(page,canvas,[[220,40],[340,140]]);
+  await expect.poll(()=>alpha(canvas,220,90)).toBeGreaterThan(0);
+  await expect.poll(()=>alpha(canvas,280,40)).toBeGreaterThan(0);
+});
+test('eyedropper samples all layers by default, can sample the active layer, and shows the picked color',async({page})=>{
+  await create(page,'eyedropper');
+  await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
+  const canvas=await openVisual(page,'eyedropper');
+  await canvas.evaluate(node=>{
+    const editor=(node as unknown as {visualEditor:{state:{color:string};activeLayer:{id:string};setState(patch:object):void;beginStroke(x:number,y:number,p:number,tool:string):boolean;strokeTo(x:number,y:number,p:number):void;endStroke():void;addLayer(kind:string):void;updateLayer(id:string,patch:object):void}}).visualEditor;
+    editor.setState({color:'#e03131'});editor.beginStroke(80,100,1,'brush');editor.strokeTo(120,100,1);editor.endStroke();
+    editor.addLayer('raster');editor.setState({color:'#1c7ed6'});editor.beginStroke(80,100,1,'brush');editor.strokeTo(120,100,1);editor.endStroke();editor.updateLayer(editor.activeLayer.id,{opacity:.5});
+  });
+  const expectedAll=await canvas.evaluate(node=>(node as unknown as {visualEditor:{sampleColor(x:number,y:number):string}}).visualEditor.sampleColor(100,100));
+  await button(page,'eyedropper').click();
+  const at=await rasterPoint(canvas,100,100);await page.mouse.click(at.x,at.y);
+  const color=()=>canvas.evaluate(node=>(node as unknown as {visualEditor:{state:{color:string}}}).visualEditor.state.color);
+  await expect.poll(color).toBe(expectedAll);
+  const fill=page.locator('svg[data-icon="eyedropper"] .tool-icon-fill');
+  await expect.poll(()=>fill.evaluate(node=>getComputedStyle(node).fill)).toBe(await page.evaluate((hex)=>{const node=document.createElement('span');node.style.color=hex;document.body.append(node);const rgb=getComputedStyle(node).color;node.remove();return rgb;},expectedAll));
+  await button(page,'eyedropper').click();
+  await expect(button(page,'all layers')).toHaveAttribute('aria-pressed','true');
+  await button(page,'active layer').click();await page.keyboard.press('Escape');
+  await page.mouse.click(at.x,at.y);
+  await expect.poll(color).toBe('#1c7ed6');
+});
 test('lasso deletes only enclosed imported pixels; undo and redo restore the operation',async({page})=>{
   const canvas=await imported(page);await button(page,'lasso').click();
   await drag(page,canvas,[[100,50],[200,50],[200,150],[100,150],[100,50]]);
