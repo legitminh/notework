@@ -5,6 +5,7 @@
     INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
+  import { ReferenceIcon, ReferenceTool as SharedReferenceTool } from 'visual.editor/keyflow';
   import Control from './Control.svelte';
   import ToolIcon from './ToolIcon.svelte';
   import ColorPalette, { fitPalette } from './ColorPalette.svelte';
@@ -25,7 +26,7 @@
     import(file: File): Promise<{ reference: string; brush: Brush }>;
     save(reference: string, brush: Brush): Promise<void>;
   }
-  type CanvasTool = 'brush' | 'eraser' | 'eyedropper' | 'lasso' | 'pan' | 'transform' | PaintTool;
+  type CanvasTool = 'brush' | 'eraser' | 'eyedropper' | 'reference' | 'lasso' | 'pan' | 'transform' | PaintTool;
 
   let { editor, name, documentMode = false, layered = true, folders = documentMode, page = false, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
     onSave, onCommit, onExit, onDelete, onExport, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
@@ -50,6 +51,7 @@
   let renderer: CanvasRenderer | undefined, layerRenderer: CanvasRenderer | undefined;
   let canvas = $state<HTMLCanvasElement>(), viewport = $state<HTMLDivElement>(), toolbar = $state<HTMLDivElement>();
   let layerCanvas = $state<HTMLCanvasElement>(), layerViewport = $state<HTMLDivElement>();
+  let referenceTool = $state<{ open(): void }>();
   let brushMenu = $state<SubKeyframeController>(), eraserMenu = $state<SubKeyframeController>(), eyedropperMenu = $state<SubKeyframeController>();
   let editorMenu = $state<SubKeyframeController>(), layerMenu = $state<SubKeyframeController>();
   let brushImport = $state<HTMLInputElement>();
@@ -111,7 +113,7 @@
     if (change === 'history' && effectKind) previewEffect();
     if (change === 'history' || change === 'layers') relocateTarget = undefined;
     if (change === 'layers') layersVersion++;
-    if (change === 'state' || change === 'brushes') stateVersion++;
+    if (change === 'state' || change === 'brushes' || change === 'references') stateVersion++;
     if (change === 'selection') selectionVersion++;
     if (change !== 'content' || !gesture) { refreshDirty(); schedule(); }
     if (page && (change === 'content' || change === 'history')) fitPage();
@@ -309,9 +311,14 @@
       usingTools = true; void (next === 'brush' ? brushMenu : eraserMenu)?.enter();
     } else if (reselect && next === 'eyedropper') {
       usingTools = true; void eyedropperMenu?.enter();
+    } else if (reselect && next === 'reference') {
+      referenceTool?.open();
     } else if (reselect && isPaintTool(next)) {
       usingTools = true; void paintMenus[next]?.enter();
-    } else editor.setState({ tool: next });
+    } else {
+      editor.setState({ tool: next });
+      if (next === 'reference' && !editor.references.length) referenceTool?.open();
+    }
     syncInputOptions();
   }
   async function toggleAllCanvas() {
@@ -908,6 +915,8 @@
     {/if}
     <Control glide onclick={() => { void chooseTool('eyedropper'); }} aria-pressed={tool === 'eyedropper'} aria-label="eyedropper"
       title="eyedropper · choose again for settings"><ToolIcon name="eyedropper" color={currentColor} /></Control>
+    <Control glide onclick={() => { void chooseTool('reference'); }} aria-pressed={tool === 'reference'} aria-label="reference"
+      title="reference image"><ReferenceIcon /></Control>
     <Control glide onclick={() => { void chooseTool('eraser'); }} disabled={folderActive} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
@@ -1087,6 +1096,7 @@
         {/if}
       </g>
     </svg>
+    <SharedReferenceTool bind:this={referenceTool} {editor} disabled={saving || publishing} onnotice={(message) => notice = message} />
   </div>
 {/snippet}
 <div class="drawing-surface raster-surface visual-surface" class:page-surface={page} class:layer-view-open={layerViewOpen} use:portal={surfaceTarget}>

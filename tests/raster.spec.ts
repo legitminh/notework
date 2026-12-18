@@ -72,6 +72,32 @@ test('eyedropper samples all layers by default, can sample the active layer, and
   await page.mouse.click(at.x,at.y);
   await expect.poll(color).toBe('#1c7ed6');
 });
+test('reference images upload, crop, move, zoom, configure, and persist outside the artwork',async({page})=>{
+  await create(page,'references');
+  await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
+  let canvas=await openVisual(page,'references');
+  await button(page,'reference').click();
+  let setup=page.getByRole('dialog',{name:'reference setup'});await expect(setup).toBeVisible();
+  const image=Buffer.from(await page.evaluate(async()=>{const canvas=document.createElement('canvas');canvas.width=80;canvas.height=40;const context=canvas.getContext('2d')!;context.fillStyle='#e03131';context.fillRect(0,0,40,40);context.fillStyle='#1c7ed6';context.fillRect(40,0,40,40);const blob=await new Promise<Blob>(resolve=>canvas.toBlob(value=>resolve(value!),'image/png'));return [...new Uint8Array(await blob.arrayBuffer())]}));
+  await setup.locator('input[type="file"]').setInputFiles({name:'photo.png',mimeType:'image/png',buffer:image});
+  await expect(setup.getByAltText('crop preview')).toBeVisible();
+  await setup.getByRole('button',{name:/trim left$/}).click();
+  await setup.getByRole('button',{name:/use reference$/}).click();
+  let windows=canvas.locator('.reference-window');await expect(windows).toHaveCount(1);
+  expect(await canvas.evaluate(node=>(node as unknown as {visualEditor:{references:{entry:{width:number;height:number}}[]}}).visualEditor.references[0].entry.width)).toBeLessThan(80);
+  const scale=()=>canvas.evaluate(node=>(node as unknown as {visualEditor:{references:{entry:{scale:number}}[]}}).visualEditor.references[0].entry.scale);
+  const beforeScale=await scale();await windows.first().hover();await page.mouse.wheel(0,-80);await expect.poll(scale).toBeGreaterThan(beforeScale);
+  const position=()=>canvas.evaluate(node=>{const entry=(node as unknown as {visualEditor:{references:{entry:{x:number;y:number}}[]}}).visualEditor.references[0].entry;return `${entry.x},${entry.y}`});
+  const beforePosition=await position(),before=await windows.first().boundingBox();await page.mouse.move(before!.x+20,before!.y+20);await page.mouse.down();await page.mouse.move(before!.x-35,before!.y+35);await page.mouse.up();
+  await expect.poll(position).not.toBe(beforePosition);
+  await windows.first().getByRole('button',{name:'configure reference'}).click();
+  setup=page.getByRole('dialog',{name:'reference setup'});await expect(setup.getByRole('button',{name:/replace selected reference$/})).toBeVisible();await expect(setup.getByRole('button',{name:/save as additional reference$/})).toBeVisible();await expect(setup.getByRole('button',{name:/delete selected reference$/})).toBeVisible();
+  await setup.getByRole('button',{name:/save as additional reference$/}).click();await expect(windows).toHaveCount(2);
+  await canvas.locator('.reference-window.selected').getByRole('button',{name:'configure reference'}).click();setup=page.getByRole('dialog',{name:'reference setup'});await setup.getByRole('button',{name:/delete selected reference$/}).click();await expect(windows).toHaveCount(1);await setup.getByRole('button',{name:/back$/}).first().click();
+  await button(page,'exit').click();await button(page,'..').click();await expect(button(page,'references.photo.png')).toBeVisible();
+  canvas=await openVisual(page,'references');windows=canvas.locator('.reference-window');await expect(windows).toHaveCount(1);
+  expect(await canvas.evaluate(node=>(node as unknown as {visualEditor:{references:unknown[]}}).visualEditor.references.length)).toBe(1);
+});
 test('lasso deletes only enclosed imported pixels; undo and redo restore the operation',async({page})=>{
   const canvas=await imported(page);await button(page,'lasso').click();
   await drag(page,canvas,[[100,50],[200,50],[200,150],[100,150],[100,50]]);

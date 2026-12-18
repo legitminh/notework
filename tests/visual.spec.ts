@@ -55,7 +55,7 @@ test('visual documents are page folders whose layers are separate assets, and re
   await page.keyboard.press('Escape');
   // Toolbar tools are compact icons with names and tooltips; the editor menu is a cogwheel.
   const toolbar = page.getByRole('group', { name: 'drawing toolbar' });
-  for (const [name, icon] of [['editor', 'settings'], ['brush 1', 'slot'], ['brush 2', 'slot'], ['brush 3', 'slot'], ['brush 4', 'slot'], ['eyedropper', 'eyedropper'], ['eraser', 'eraser'], ['lasso', 'lasso'], ['transform', 'transform'], ['undo', 'undo'], ['redo', 'redo'], ['layer', 'layer'], ['export', 'export']]) {
+  for (const [name, icon] of [['editor', 'settings'], ['brush 1', 'slot'], ['brush 2', 'slot'], ['brush 3', 'slot'], ['brush 4', 'slot'], ['eyedropper', 'eyedropper'], ['reference', 'reference'], ['eraser', 'eraser'], ['lasso', 'lasso'], ['transform', 'transform'], ['undo', 'undo'], ['redo', 'redo'], ['layer', 'layer'], ['export', 'export']]) {
     const tool = toolbar.getByRole('button', { name, exact: true });
     await expect(tool.locator(`svg[data-icon="${icon}"]`)).toBeVisible();
     await expect(tool).toHaveAttribute('title', /./);
