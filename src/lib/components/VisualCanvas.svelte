@@ -26,7 +26,7 @@
     import(file: File): Promise<{ reference: string; brush: Brush }>;
     save(reference: string, brush: Brush): Promise<void>;
   }
-  type CanvasTool = 'brush' | 'eraser' | 'eyedropper' | 'reference' | 'lasso' | 'pan' | 'transform' | PaintTool;
+  type CanvasTool = 'brush' | 'eraser' | 'eyedropper' | 'lasso' | 'pan' | 'transform' | PaintTool;
 
   let { editor, name, documentMode = false, layered = true, folders = documentMode, page = false, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
     onSave, onCommit, onExit, onDelete, onExport, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
@@ -51,7 +51,7 @@
   let renderer: CanvasRenderer | undefined, layerRenderer: CanvasRenderer | undefined;
   let canvas = $state<HTMLCanvasElement>(), viewport = $state<HTMLDivElement>(), toolbar = $state<HTMLDivElement>();
   let layerCanvas = $state<HTMLCanvasElement>(), layerViewport = $state<HTMLDivElement>();
-  let referenceTool = $state<{ open(): void }>();
+  let referenceTool = $state<{ toggle(): void }>(), referencesShown = $state<boolean>();
   let brushMenu = $state<SubKeyframeController>(), eraserMenu = $state<SubKeyframeController>();
   let editorMenu = $state<SubKeyframeController>(), layerMenu = $state<SubKeyframeController>();
   let brushImport = $state<HTMLInputElement>();
@@ -335,13 +335,10 @@
       editor.setState({ tool: lastPaintTool });
     } else if (reselect && (next === 'brush' || next === 'eraser')) {
       usingTools = true; void (next === 'brush' ? brushMenu : eraserMenu)?.enter();
-    } else if (reselect && next === 'reference') {
-      referenceTool?.open();
     } else if (reselect && isPaintTool(next)) {
       usingTools = true; void paintMenus[next]?.enter();
     } else {
       editor.setState({ tool: next });
-      if (next === 'reference' && !editor.references.length) referenceTool?.open();
     }
     syncInputOptions();
   }
@@ -955,8 +952,9 @@
     <!-- While sampling, the eyedropper is a color preview, not a control. -->
     <Control glide onclick={() => { void chooseTool('eyedropper'); }} disabled={folderActive || !!picking?.down} aria-pressed={!!picking} aria-label="eyedropper"
       class={picking?.down ? 'eyedropper-control sampling' : 'eyedropper-control'} title="eyedropper · touch the canvas, then lift to give that color to the brush"><EyedropperIcon color={eyedropperColor} /></Control>
-    <Control glide onclick={() => { void chooseTool('reference'); }} aria-pressed={tool === 'reference'} aria-label="reference"
-      title="reference image"><ReferenceIcon /></Control>
+    <!-- Reference panes float over the drawing; this shows or hides them all. -->
+    <Control glide onclick={() => referenceTool?.toggle()} aria-pressed={!!referencesShown} aria-label="reference"
+      title="reference images · show or hide"><ReferenceIcon /></Control>
     <Control glide onclick={() => { void chooseTool('eraser'); }} disabled={folderActive} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
@@ -1127,7 +1125,7 @@
         {/if}
       </g>
     </svg>
-    <SharedReferenceTool bind:this={referenceTool} {editor} disabled={saving || publishing} onnotice={(message) => notice = message} />
+    <SharedReferenceTool bind:this={referenceTool} bind:visible={referencesShown} {editor} disabled={saving || publishing} onnotice={(message) => notice = message} />
   </div>
 {/snippet}
 <div class="drawing-surface raster-surface visual-surface" class:page-surface={page} class:layer-view-open={layerViewOpen} use:portal={surfaceTarget}>
