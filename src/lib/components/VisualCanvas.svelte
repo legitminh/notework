@@ -5,7 +5,7 @@
     INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
-  import { ReferenceIcon, ReferenceTool as SharedReferenceTool } from 'visual.editor/keyflow';
+  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool } from 'visual.editor/keyflow';
   import Control from './Control.svelte';
   import ToolIcon from './ToolIcon.svelte';
   import ColorPalette, { fitPalette } from './ColorPalette.svelte';
@@ -52,7 +52,7 @@
   let canvas = $state<HTMLCanvasElement>(), viewport = $state<HTMLDivElement>(), toolbar = $state<HTMLDivElement>();
   let layerCanvas = $state<HTMLCanvasElement>(), layerViewport = $state<HTMLDivElement>();
   let referenceTool = $state<{ open(): void }>();
-  let brushMenu = $state<SubKeyframeController>(), eraserMenu = $state<SubKeyframeController>(), eyedropperMenu = $state<SubKeyframeController>();
+  let brushMenu = $state<SubKeyframeController>(), eraserMenu = $state<SubKeyframeController>();
   let editorMenu = $state<SubKeyframeController>(), layerMenu = $state<SubKeyframeController>();
   let brushImport = $state<HTMLInputElement>();
 
@@ -68,6 +68,9 @@
   /** The pan tool is a view mode, not a document choice, so it is not persisted. */
   let panTool = $state(false);
   let transformTool = $state(false), allCanvas = $state(false);
+  /** The eyedropper is a momentary ability of the brush or a paint tool: armed, it samples while the
+   * pointer is down (previewing the color on its icon) and on release gives the color to that tool. */
+  let picking = $state<{ target: ColorTool; down: boolean; color?: string }>();
   let layerViewOpen = $state(false);
   let outsidePrompt = $state<{ resolve: (keep: boolean | undefined) => void }>();
 
@@ -75,7 +78,7 @@
   const TOOLBAR_PAINTS = PAINT_TOOLS.filter((kind) => kind !== 'highlighter');
   // A drawing last left on the highlighter opens on the brush.
   untrack(() => { if (editor.state.tool === 'highlighter') editor.setState({ tool: 'brush' }); });
-  const tool = $derived(read(stateVersion, panTool ? 'pan' : transformTool ? 'transform' : editor.state.tool) as CanvasTool);
+  const tool = $derived(read(stateVersion, picking ? 'eyedropper' : panTool ? 'pan' : transformTool ? 'transform' : editor.state.tool) as CanvasTool);
   const layers = $derived(read(layersVersion, revision, [...editor.layers]));
   const activeLayer = $derived(read(layersVersion, revision, editor.activeLayer));
   /** The active layer or folder. */
@@ -103,7 +106,7 @@
   const activeFolded = $derived(activeEntry?.kind === 'folder' && !!activeEntry.folded);
   const rootActive = $derived(activeId === ROOT_ID);
   // Selecting a folder leaves the brush and eraser, which folders do not have, for the lasso.
-  $effect(() => { if (folderActive) untrack(() => { const current = editor.state.tool; if (current === 'brush' || current === 'eraser' || isPaintTool(current)) editor.setState({ tool: 'lasso' }); }); });
+  $effect(() => { if (folderActive) untrack(() => { picking = undefined; const current = editor.state.tool; if (current === 'brush' || current === 'eraser' || isPaintTool(current)) editor.setState({ tool: 'lasso' }); }); });
   const layerTitle = $derived(activeNode ? nodeName(activeNode) : '');
   const title = $derived(documentMode && layerTitle ? `${layerTitle} · ${name}` : name);
 
@@ -128,7 +131,7 @@
   }
 
   // ------------------------------------------------------------------ input
-  type Gesture = { kind: 'paint' | 'lasso' | 'move' | 'resize' | 'quad'; origin: [number, number]; box?: Rect; corner?: string; quad?: Quad; handle?: string };
+  type Gesture = { kind: 'paint' | 'pick' | 'lasso' | 'move' | 'resize' | 'quad'; origin: [number, number]; box?: Rect; corner?: string; quad?: Quad; handle?: string };
   let gesture: Gesture | undefined;
   let pendingHandle: string | undefined;
   let pinchStart: { zoom: number; anchor: [number, number] } | undefined;
@@ -170,11 +173,9 @@
         } else { editor.deselect(); gesture = { kind: 'lasso', origin: p }; trace = [p]; }
         return;
       }
-      if (current === 'eyedropper') {
+      if (current === 'eyedropper' && picking) {
         if (!inside(p)) return;
-        const color = editor.pickColor(p[0], p[1]);
-        if (color) { setPaletteColor('brush', color); notice = `picked ${color}.`; }
-        else notice = 'nothing to pick there.';
+        picking = { ...picking, down: true, color: editor.sampleColor(p[0], p[1]) }; gesture = { kind: 'pick', origin: p };
         return;
       }
       if (current !== 'brush' && current !== 'eraser' && !isPaintTool(current)) return;
@@ -191,6 +192,7 @@
       const p = docPoint(point.x, point.y);
       if (!gesture) return;
       if (gesture.kind === 'paint') editor.strokeTo(p[0], p[1], point.pressure, shift);
+      else if (gesture.kind === 'pick') { if (picking) picking = { ...picking, color: inside(p) ? editor.sampleColor(p[0], p[1]) : undefined }; }
       else if (gesture.kind === 'lasso') { const last = trace.at(-1)!; if (Math.hypot(p[0] - last[0], p[1] - last[1]) * view.zoom >= 1) trace = [...trace, p]; }
       else if (gesture.kind === 'quad') dragQuad(gesture, p);
       else resizeBox(gesture, p);
@@ -200,6 +202,7 @@
       if (!current) return;
       const p = docPoint(point.x, point.y);
       if (current.kind === 'paint') { editor.strokeTo(p[0], p[1], point.pressure, shift); editor.endStroke(); gestureCount++; }
+      else if (current.kind === 'pick') finishPick(inside(p) ? editor.sampleColor(p[0], p[1]) : undefined);
       else if (current.kind === 'lasso') { editor.lasso(trace); trace = []; if (!editor.selection) notice = 'nothing selected: the lasso selects pixels, or strokes lying fully inside it.'; }
       else if (current.kind === 'quad') { dragQuad(current, p); gestureCount++; }
       else { resizeBox(current, p); editor.commitTransform(); gestureCount++; }
@@ -208,6 +211,7 @@
     strokeCancel() {
       const current = gesture; gesture = undefined; trace = [];
       if (current?.kind === 'paint') editor.cancelStroke();
+      else if (current?.kind === 'pick' && picking) picking = { target: picking.target, down: false };
       else if (current?.kind === 'move' || current?.kind === 'resize') editor.cancelTransform();
       else if (current?.kind === 'quad' && current.quad) editor.setTransformQuad(current.quad);
     },
@@ -286,14 +290,36 @@
   }
   let lastPaintTool: 'brush' | 'eraser' = editor.state.tool === 'eraser' ? 'eraser' : 'brush';
   $effect(() => { const current = tool; if (current === 'brush' || current === 'eraser') lastPaintTool = current; });
+  /** Lifting the eyedropper: the sampled color goes to the tool it was armed from, which is active again. */
+  function finishPick(color: string | undefined) {
+    const target = picking?.target ?? 'brush';
+    picking = undefined;
+    if (color) { setPaletteColor(target, color); notice = `picked ${color}.`; }
+    else notice = 'nothing to pick there.';
+    if (target === 'brush') ensureSlot();
+    if (editor.state.tool !== target) editor.setState({ tool: target });
+    syncInputOptions();
+  }
   async function chooseTool(next: CanvasTool) {
     input.interrupt();
+    const wasPicking = !!picking;
+    picking = undefined;
+    if (next === 'eyedropper') {
+      // Pressing the eyedropper again puts it away.
+      if (wasPicking) { syncInputOptions(); return; }
+      if (!editor.activeLayer) { notice = 'folders have no drawing tools. choose a layer to draw on.'; return; }
+      if (!await finishTransform()) return;
+      panTool = false;
+      const current = editor.state.tool;
+      picking = { target: isPaintTool(current) ? current : 'brush', down: false };
+      syncInputOptions(); return;
+    }
     // Folders have no brush or eraser: they are drawn from their layers.
     if ((next === 'brush' || next === 'eraser' || isPaintTool(next)) && !editor.activeLayer) { notice = 'folders have no drawing tools. choose a layer to draw on.'; return; }
     if (next === 'brush') ensureSlot();
     if (isPaintTool(next) && paintPalette[next] !== undefined) applyColor(next, paletteColors[paintPalette[next]!]);
     // Re-selecting the active brush/eraser opens its panel; coming back from pan/transform only switches.
-    const reselect = !panTool && !transformTool && next === editor.state.tool;
+    const reselect = !wasPicking && !panTool && !transformTool && next === editor.state.tool;
     if (next === 'transform') {
       // Pressing Transform again turns it off (committing, or asking about content outside the canvas).
       if (transformTool) { if (await finishTransform()) syncInputOptions(); return; }
@@ -309,8 +335,6 @@
       editor.setState({ tool: lastPaintTool });
     } else if (reselect && (next === 'brush' || next === 'eraser')) {
       usingTools = true; void (next === 'brush' ? brushMenu : eraserMenu)?.enter();
-    } else if (reselect && next === 'eyedropper') {
-      usingTools = true; void eyedropperMenu?.enter();
     } else if (reselect && next === 'reference') {
       referenceTool?.open();
     } else if (reselect && isPaintTool(next)) {
@@ -486,6 +510,12 @@
   let paintMenus = $state<Partial<Record<PaintTool, SubKeyframeController>>>({});
   const paints = $derived(read(stateVersion, Object.fromEntries(PAINT_TOOLS.map((kind) => [kind, editor.paint(kind)])) as Record<PaintTool, ReturnType<VisualEditor['paint']>>));
   const eyedropperSource = $derived(read(stateVersion, editor.state.eyedropper ?? 'all'));
+  /** The eyedropper shows the color under the pointer while sampling, otherwise the color of the tool it serves. */
+  const eyedropperColor = $derived.by(() => {
+    const target: ColorTool = picking?.target ?? (isPaintTool(tool) ? tool : 'brush');
+    const color = picking?.color ?? (target === 'brush' ? currentColor : paints[target].color);
+    return color === INK ? inkPreview : color;
+  });
   const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
   const inkPreview = $derived(read(stateVersion, viewVersion, editor.ink));
   function chooseBrush(kind: 'brush' | 'eraser', reference: string) {
@@ -862,6 +892,7 @@
       <span class="stream-break" aria-hidden="true"></span>
       <ColorPalette glide palette={paletteColors} selected={paletteOf('brush')} recent={recentColors} ink={page ? INK : undefined} {inkPreview}
         onselect={(index) => selectPalette('brush', index)} onset={(value) => setPaletteColor('brush', value)} />
+      {@render eyedropperSettings()}
     {:else}
       <span class="pair"><span class="stream-label">eraser size</span><NumberBox resizePause autoSelectAllContent bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
       <HorizontalSlider glide terminal bind:value={eraserSize} min={1} max={500} step={1} speed={60} label="eraser size" />
@@ -891,7 +922,15 @@
     <span class="stream-break" aria-hidden="true"></span>
     <ColorPalette glide palette={paletteColors} selected={paletteOf(kind)} value={paletteOf(kind) < 0 ? paint.color : undefined} recent={recentColors} ink={page ? INK : undefined} {inkPreview}
       onselect={(index) => selectPalette(kind, index)} onset={(value) => setPaletteColor(kind, value)} />
+    {@render eyedropperSettings()}
   </div>
+{/snippet}
+{#snippet eyedropperSettings()}
+  <!-- Every drawing tool with a color shares the eyedropper and where it samples. -->
+  <span class="stream-break" aria-hidden="true"></span>
+  <span class="stream-label">eyedropper samples</span>
+  <Control glide onclick={() => editor.setState({ eyedropper: undefined })} aria-pressed={eyedropperSource === 'all'}>all layers</Control>
+  <Control glide onclick={() => editor.setState({ eyedropper: 'layer' })} aria-pressed={eyedropperSource === 'layer'}>active layer</Control>
 {/snippet}
 
 <!-- A menu glide can release the scale slider anywhere; settle the relative nudge then too. -->
@@ -913,8 +952,9 @@
           title={`${kind === 'shape' ? `shape (${shapeKind})` : kind} · choose again for settings`}><ToolIcon name={kind === 'shape' ? shapeKind : kind} /></Control>
       {/each}
     {/if}
-    <Control glide onclick={() => { void chooseTool('eyedropper'); }} aria-pressed={tool === 'eyedropper'} aria-label="eyedropper"
-      title="eyedropper · choose again for settings"><ToolIcon name="eyedropper" color={currentColor} /></Control>
+    <!-- While sampling, the eyedropper is a color preview, not a control. -->
+    <Control glide onclick={() => { void chooseTool('eyedropper'); }} disabled={folderActive || !!picking?.down} aria-pressed={!!picking} aria-label="eyedropper"
+      class={picking?.down ? 'eyedropper-control sampling' : 'eyedropper-control'} title="eyedropper · touch the canvas, then lift to give that color to the brush"><EyedropperIcon color={eyedropperColor} /></Control>
     <Control glide onclick={() => { void chooseTool('reference'); }} aria-pressed={tool === 'reference'} aria-label="reference"
       title="reference image"><ReferenceIcon /></Control>
     <Control glide onclick={() => { void chooseTool('eraser'); }} disabled={folderActive} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
@@ -963,15 +1003,6 @@
   </SubKeyframe>
   <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
-  </SubKeyframe>
-  <SubKeyframe presentation="inline" label="eyedropper settings" showTrigger={false} enterTrigger={null} bind:this={eyedropperMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
-    {#snippet children()}
-      <div class="tool-stream">
-        <span class="stream-label">sample from</span>
-        <Control onclick={() => editor.setState({ eyedropper: undefined })} aria-pressed={eyedropperSource === 'all'}>all layers</Control>
-        <Control onclick={() => editor.setState({ eyedropper: 'layer' })} aria-pressed={eyedropperSource === 'layer'}>active layer</Control>
-      </div>
-    {/snippet}
   </SubKeyframe>
   {#if documentMode || page}
     {#each TOOLBAR_PAINTS as kind (kind)}
@@ -1116,6 +1147,10 @@
 </div>
 
 <style>
+  /* Sampling: the eyedropper keeps showing the picked color at full strength, and ignores the pointer. */
+  .drawing-tools :global(.eyedropper-control.sampling) { pointer-events: none; }
+  .drawing-tools :global(.eyedropper-control.sampling button) { opacity: 1; }
+  .drawing-tools :global(.eyedropper-control.sampling svg) { transform: scale(1.2); }
   .outside-prompt { padding-inline: 6px; color: #c92a2a; }
   /* The nested configure menu opens in place inside the brush panel. */
   .brush-config :global(.brush-config-menu .subkeyframe-panel) { max-height: none !important; }
