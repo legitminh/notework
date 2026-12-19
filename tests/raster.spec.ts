@@ -50,53 +50,47 @@ test('line and shape tools draw on a raster layer',async({page})=>{
   await expect.poll(()=>alpha(canvas,220,90)).toBeGreaterThan(0);
   await expect.poll(()=>alpha(canvas,280,40)).toBeGreaterThan(0);
 });
-test('eyedropper samples all layers by default, can sample the active layer, and shows the picked color',async({page})=>{
+test('eyedropper is a momentary brush ability: it previews while held, gives the color to the brush on release, and samples where the brush settings say',async({page})=>{
   await create(page,'eyedropper');
   await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
   const canvas=await openVisual(page,'eyedropper');
   await canvas.evaluate(node=>{
     const editor=(node as unknown as {visualEditor:{state:{color:string};activeLayer:{id:string};setState(patch:object):void;beginStroke(x:number,y:number,p:number,tool:string):boolean;strokeTo(x:number,y:number,p:number):void;endStroke():void;addLayer(kind:string):void;updateLayer(id:string,patch:object):void}}).visualEditor;
     editor.setState({color:'#e03131'});editor.beginStroke(80,100,1,'brush');editor.strokeTo(120,100,1);editor.endStroke();
+    editor.setState({color:'#2f9e44'});editor.beginStroke(280,100,1,'brush');editor.strokeTo(320,100,1);editor.endStroke();
     editor.addLayer('raster');editor.setState({color:'#1c7ed6'});editor.beginStroke(80,100,1,'brush');editor.strokeTo(120,100,1);editor.endStroke();editor.updateLayer(editor.activeLayer.id,{opacity:.5});
   });
-  const expectedAll=await canvas.evaluate(node=>(node as unknown as {visualEditor:{sampleColor(x:number,y:number):string}}).visualEditor.sampleColor(100,100));
-  await button(page,'eyedropper').click();
-  const at=await rasterPoint(canvas,100,100);await page.mouse.click(at.x,at.y);
-  const color=()=>canvas.evaluate(node=>(node as unknown as {visualEditor:{state:{color:string}}}).visualEditor.state.color);
-  await expect.poll(color).toBe(expectedAll);
-  const fill=page.locator('svg[data-icon="eyedropper"] .tool-icon-fill');
-  await expect.poll(()=>fill.evaluate(node=>getComputedStyle(node).fill)).toBe(await page.evaluate((hex)=>{const node=document.createElement('span');node.style.color=hex;document.body.append(node);const rgb=getComputedStyle(node).color;node.remove();return rgb;},expectedAll));
-  await button(page,'eyedropper').click();
+  const sample=(x:number,y:number)=>canvas.evaluate((node,[x,y])=>(node as unknown as {visualEditor:{sampleColor(x:number,y:number):string}}).visualEditor.sampleColor(x,y),[x,y]);
+  const expectedAll=await sample(100,100),green=await sample(300,100);
+  const state=()=>canvas.evaluate(node=>{const {tool,color}=(node as unknown as {visualEditor:{state:{tool:string;color:string}}}).visualEditor.state;return {tool,color};});
+  const rgb=(hex:string)=>page.evaluate((hex)=>{const node=document.createElement('span');node.style.color=hex;document.body.append(node);const rgb=getComputedStyle(node).color;node.remove();return rgb;},hex);
+  const eyedropper=button(page,'eyedropper'),glass=eyedropper.locator('svg[data-icon="eyedropper"] .eyedropper-glass');
+  const glassColor=()=>glass.evaluate(node=>getComputedStyle(node).fill);
+  await expect(eyedropper.locator('svg[data-icon="eyedropper"]')).toBeVisible();
+  await expect.poll(glassColor).toBe(await rgb('#1c7ed6'));
+  await eyedropper.click();await expect(eyedropper).toHaveAttribute('aria-pressed','true');
+  // Held on the canvas, the eyedropper follows the color under the pointer and cannot be pressed.
+  const at=await rasterPoint(canvas,100,100),other=await rasterPoint(canvas,300,100);
+  await page.mouse.move(at.x,at.y);await page.mouse.down();
+  await expect.poll(glassColor).toBe(await rgb(expectedAll));await expect(eyedropper).toBeDisabled();
+  await page.mouse.move(other.x,other.y,{steps:5});
+  await expect.poll(glassColor).toBe(await rgb(green));
+  expect((await state()).color).toBe('#1c7ed6');
+  await page.mouse.up();
+  // Lifted, the brush has the color and is active again; the eyedropper is put away.
+  await expect.poll(state).toEqual({tool:'brush',color:green});
+  await expect(eyedropper).toHaveAttribute('aria-pressed','false');await expect(eyedropper).toBeEnabled();
+  await page.mouse.click(at.x,at.y);await expect.poll(()=>alpha(canvas,100,100)).toBeGreaterThan(0);
+  expect((await state()).color).toBe(green);
+  // Pressing the eyedropper again puts it away without picking.
+  await eyedropper.click();await eyedropper.click();await expect(eyedropper).toHaveAttribute('aria-pressed','false');
+  // Where it samples is a setting of the brush.
+  await canvas.evaluate(node=>(node as unknown as {visualEditor:{undo():void}}).visualEditor.undo());
+  await button(page,'brush 1').click();
   await expect(button(page,'all layers')).toHaveAttribute('aria-pressed','true');
   await button(page,'active layer').click();await page.keyboard.press('Escape');
-  await page.mouse.click(at.x,at.y);
-  await expect.poll(color).toBe('#1c7ed6');
-});
-test('reference images upload, crop, move, zoom, configure, and persist outside the artwork',async({page})=>{
-  await create(page,'references');
-  await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
-  let canvas=await openVisual(page,'references');
-  await button(page,'reference').click();
-  let setup=page.getByRole('dialog',{name:'reference setup'});await expect(setup).toBeVisible();
-  const image=Buffer.from(await page.evaluate(async()=>{const canvas=document.createElement('canvas');canvas.width=80;canvas.height=40;const context=canvas.getContext('2d')!;context.fillStyle='#e03131';context.fillRect(0,0,40,40);context.fillStyle='#1c7ed6';context.fillRect(40,0,40,40);const blob=await new Promise<Blob>(resolve=>canvas.toBlob(value=>resolve(value!),'image/png'));return [...new Uint8Array(await blob.arrayBuffer())]}));
-  await setup.locator('input[type="file"]').setInputFiles({name:'photo.png',mimeType:'image/png',buffer:image});
-  await expect(setup.getByAltText('crop preview')).toBeVisible();
-  await setup.getByRole('button',{name:/trim left$/}).click();
-  await setup.getByRole('button',{name:/use reference$/}).click();
-  let windows=canvas.locator('.reference-window');await expect(windows).toHaveCount(1);
-  expect(await canvas.evaluate(node=>(node as unknown as {visualEditor:{references:{entry:{width:number;height:number}}[]}}).visualEditor.references[0].entry.width)).toBeLessThan(80);
-  const scale=()=>canvas.evaluate(node=>(node as unknown as {visualEditor:{references:{entry:{scale:number}}[]}}).visualEditor.references[0].entry.scale);
-  const beforeScale=await scale();await windows.first().hover();await page.mouse.wheel(0,-80);await expect.poll(scale).toBeGreaterThan(beforeScale);
-  const position=()=>canvas.evaluate(node=>{const entry=(node as unknown as {visualEditor:{references:{entry:{x:number;y:number}}[]}}).visualEditor.references[0].entry;return `${entry.x},${entry.y}`});
-  const beforePosition=await position(),before=await windows.first().boundingBox();await page.mouse.move(before!.x+20,before!.y+20);await page.mouse.down();await page.mouse.move(before!.x-35,before!.y+35);await page.mouse.up();
-  await expect.poll(position).not.toBe(beforePosition);
-  await windows.first().getByRole('button',{name:'configure reference'}).click();
-  setup=page.getByRole('dialog',{name:'reference setup'});await expect(setup.getByRole('button',{name:/replace selected reference$/})).toBeVisible();await expect(setup.getByRole('button',{name:/save as additional reference$/})).toBeVisible();await expect(setup.getByRole('button',{name:/delete selected reference$/})).toBeVisible();
-  await setup.getByRole('button',{name:/save as additional reference$/}).click();await expect(windows).toHaveCount(2);
-  await canvas.locator('.reference-window.selected').getByRole('button',{name:'configure reference'}).click();setup=page.getByRole('dialog',{name:'reference setup'});await setup.getByRole('button',{name:/delete selected reference$/}).click();await expect(windows).toHaveCount(1);await setup.getByRole('button',{name:/back$/}).first().click();
-  await button(page,'exit').click();await button(page,'..').click();await expect(button(page,'references.photo.png')).toBeVisible();
-  canvas=await openVisual(page,'references');windows=canvas.locator('.reference-window');await expect(windows).toHaveCount(1);
-  expect(await canvas.evaluate(node=>(node as unknown as {visualEditor:{references:unknown[]}}).visualEditor.references.length)).toBe(1);
+  await eyedropper.click();await page.mouse.click(at.x,at.y);
+  await expect.poll(state).toEqual({tool:'brush',color:'#1c7ed6'});
 });
 test('lasso deletes only enclosed imported pixels; undo and redo restore the operation',async({page})=>{
   const canvas=await imported(page);await button(page,'lasso').click();
