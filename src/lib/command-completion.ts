@@ -78,7 +78,8 @@ const directives: readonly EditorCommand[] = [
   { name: 'tag', detail: 'add searchable topic tags', placement: 'brackets', example: '\\tag[CS, math]' },
   { name: 'alias', detail: 'add retrieval names and synonyms', placement: 'brackets', example: '\\alias[AI, artificial intelligence]' },
   { name: 'summary', detail: 'summarize this document for retrieval', placement: 'brackets', example: '\\summary[a short description]' },
-  { name: 'index', detail: 'include or exclude this document from retrieval', placement: 'brackets', example: '\\index[exclude]' }
+  { name: 'index', detail: 'include or exclude this document from retrieval', placement: 'brackets', example: '\\index[exclude]' },
+  { name: 'extension', detail: 'show this document in an added extension: the diary places it on its timeline at a time written as precisely as known (2026, 2026-12-19, 2026-12-19 14:05, or a span 14:05..15:30)', example: '\\extension diary[2026-12-19 14:05]' }
 ];
 const visualCommands: readonly EditorCommand[] = [
   { name: 'visual', detail: 'show an image, drawing, or visual document', inline: true,

@@ -60,6 +60,7 @@ test.beforeEach(async ({ page }) => {
           case 'fs_mkdir': need(path); fs[path] = { kind: 'directory' }; save(fs); return null;
           case 'fs_remove': need(path); for (const item of Object.keys(fs)) if (item === path || item.startsWith(path + '/')) delete fs[item]; save(fs); return null;
           case 'update_status': return { installed: null };
+          case 'extension_list': return [];
         }
         fail('NotSupportedError', command);
       }
@@ -468,4 +469,51 @@ test('the PWA explains that the gateway runs in the desktop app', async ({ page 
   await openAgents(page);
   await expect(page.getByText('the agent gateway runs in the Notework desktop app.', { exact: false })).toBeVisible();
   await expect(button(page, 'agent gateway: off')).toBeDisabled();
+});
+
+test('agents log to and query the diary only while it is added and their profile allows it', async ({ page }) => {
+  await openAgents(page);
+  await button(page, 'agent gateway: off').click();
+  const profile = await createProfile(page, 'claude code');
+  // Without the diary there are no diary tools or rules.
+  expect(await page.evaluate(() => (window as unknown as { gatewayConfig: { extraTools: unknown[] } }).gatewayConfig.extraTools)).toEqual([]);
+  await expect(page.locator('[data-choice="log to the diary"]')).toHaveCount(0);
+  expect((await agent(page, profile, 'diary_log', { text: 'x' })).text).toContain('may not log to the diary');
+
+  await button(page, 'back to app settings').click();
+  await button(page, 'extensions').click();
+  await page.getByRole('button', { name: 'add diary', exact: true }).click();
+  await page.getByRole('button', { name: 'add diary', exact: true }).click();
+  await expect(page.getByText('diary · official · added', { exact: true })).toBeVisible();
+  const tools = await page.evaluate(() => (window as unknown as { gatewayConfig: { extraTools: { name: string }[] } }).gatewayConfig.extraTools.map(({ name }) => name));
+  expect(tools).toEqual(['diary_log', 'diary_query']);
+
+  await button(page, 'back to app settings').click();
+  await button(page, 'agent access').click();
+  await button(page, 'claude code').click();
+  await choose(page, 'log to the diary', 'allow');
+  await choose(page, 'query the diary', 'allow');
+  expect((await agent(page, profile, 'diary_log', { text: 'deployed the build', time: 'tomorrow' })).text).toContain('is not a diary time');
+  const logged = await agent(page, profile, 'diary_log', { text: 'deployed the build', time: '2026-12-19 14:05..14:30' });
+  expect(logged.json.logged).toMatchObject({ time: '2026-12-19 14:05..14:30', text: 'deployed the build', by: 'claude code' });
+  expect(logged.json.file.path).toMatch(/^extension\/diary\/botlog\/\d{4}-\d{2}\.jsonl$/);
+
+  // A tagged document the profile may not read stays out of its results.
+  const fs = await page.evaluate(() => JSON.parse(localStorage.getItem('native-fs')!) as Record<string, unknown>);
+  const longform = Object.keys(fs).find((path) => path.endsWith('/extension/diary/longformlog'))!;
+  await page.evaluate(({ path }) => {
+    const fs = JSON.parse(localStorage.getItem('native-fs')!);
+    fs[`${path}/private.ntw`] = { kind: 'file', content: '\\extension diary[2026-12-19] a private day' };
+    localStorage.setItem('native-fs', JSON.stringify(fs));
+  }, { path: longform });
+  const query = await agent(page, profile, 'diary_query', { from: '2026-12-19', to: '2026-12-19' });
+  expect(query.json.entries).toEqual([expect.objectContaining({ time: '2026-12-19 14:05..14:30', text: 'deployed the build', source: 'botlog', by: 'claude code' })]);
+  expect((await agent(page, profile, 'instructions')).text).toContain('the diary extension is added');
+
+  // Removing the diary takes its tools away; its logs are kept.
+  await button(page, 'back to app settings').click();
+  await button(page, 'extensions').click();
+  await page.getByRole('button', { name: 'remove diary', exact: true }).click();
+  expect((await agent(page, profile, 'diary_query', {})).text).toContain('the diary extension is not added');
+  expect(await page.evaluate(() => (window as unknown as { gatewayConfig: { extraTools: unknown[] } }).gatewayConfig.extraTools)).toEqual([]);
 });
