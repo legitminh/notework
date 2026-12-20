@@ -1720,6 +1720,8 @@
       </div>
       {/snippet}
       <nav aria-label="state navigation">
+        <!-- Tools read as one horizontal stream; files and folders stay a vertical list below. -->
+        <div class="nav-tools" role="toolbar" aria-label="tools">
         <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
         {#if selection}
           <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
@@ -1739,6 +1741,7 @@
           <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
           <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
         {/if}
+        </div>
         <hr />
         {#if current}
           <Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading} dropFolder={ROOT} dropActive={dropHover === ROOT}>
