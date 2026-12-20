@@ -65,6 +65,7 @@
   import AssistantDialog from '../lib/components/AssistantDialog.svelte';
   import { startAgentGateway, type AgentApproval } from '../lib/agent-gateway';
   import { forgetAgentAccess } from '../lib/agent-settings';
+  import { diary, forgetDiaryFolder } from '../lib/diary-config.svelte';
   import ToolHelp from '../lib/components/ToolHelp.svelte';
   import GuideBanner from '../lib/components/GuideBanner.svelte';
   import { toolHelp } from '../lib/tool-help';
@@ -264,9 +265,11 @@
   /** The folder a link is being created from (null is home); undefined when not linking. */
   let linkOrigin = $state.raw<StateNode | null | undefined>(undefined);
   const linking = $derived(linkOrigin !== undefined);
-  let assistantPick = $state<'scope' | 'biography' | null>(null);
-  /** Relocating, linking, and assistant folder selection use nav mode instead of opening files. */
-  const choosing = $derived(!!relocateTarget || linking || !!assistantPick);
+  let assistantPick = $state<'scope' | null>(null);
+  /** A folder chosen for a setting, such as the diary's folders; settings reopen afterwards. */
+  let folderPick = $state<{ prompt: string; allowHome: boolean; resolve: (node: StateNode | null | undefined) => void } | null>(null);
+  /** Relocating, linking, and folder selection use nav mode instead of opening files. */
+  const choosing = $derived(!!relocateTarget || linking || !!assistantPick || !!folderPick);
   /** Items chosen in multiselect; null when not multiselecting. */
   let selection = $state.raw<StateNode[] | null>(null);
   const selecting = $derived(selection !== null);
@@ -291,14 +294,42 @@
   let assistantOpen = $state(false);
   let assistantMounted = $state(false);
   let assistantScope = $state.raw<StateNode | null>(null);
-  let assistantBiography = $state.raw<StateNode | null>(null);
   function openAssistant() { assistantMounted = true; assistantOpen = true; panel = null; state_viewport.viewport?.scrollTo({ top: 0 }); }
-  function pickAssistantFolder(kind: 'scope' | 'biography') { assistantPick = kind; assistantOpen = false; panel = null; }
+  function pickAssistantFolder(kind: 'scope') { assistantPick = kind; assistantOpen = false; panel = null; }
+
+  // The diary extension's pane, loaded the first time it opens.
+  let diaryOpen = $state(false);
+  let diaryMounted = $state(false);
+  function openDiary() { diaryMounted = true; diaryOpen = true; panel = null; state_viewport.viewport?.scrollTo({ top: 0 }); }
+  async function closeDiary() {
+    diaryOpen = false; await tick();
+    document.querySelector<HTMLButtonElement>('nav [data-action="diary"] button')?.focus({ preventScroll: true });
+  }
+  $effect(() => { if (!diary.config.installed) { diaryOpen = false; diaryMounted = false; } });
+  async function openDiarySetup() {
+    const { diarySetup } = await import('../lib/diary/setup.svelte');
+    await diarySetup.load(workspace, diary.config); diarySetup.open = true;
+    if (current) await navigate(ROOT);
+    await showSettings('extensions');
+  }
+  function pickFolder(prompt: string, allowHome: boolean) {
+    folderPick?.resolve(undefined);
+    return new Promise<StateNode | null | undefined>((resolve) => {
+      folderPick = { prompt, allowHome, resolve };
+      panel = null; settingsSection = null;
+    });
+  }
+  async function finishFolderPick(node: StateNode | null | undefined) {
+    const pick = folderPick;
+    if (!pick || (node && node.kind !== 'directory')) return;
+    folderPick = null; pick.resolve(node);
+    if (current) await navigate(ROOT);
+    await showSettings('extensions');
+  }
   async function cancelAssistantPick() { assistantPick = null; assistantOpen = true; await tick(); state_viewport.viewport?.scrollTo({ top: 0 }); }
   function chooseAssistantFolder(node: StateNode | null) {
     if (!assistantPick || (node && node.kind !== 'directory')) return;
-    if (assistantPick === 'scope') assistantScope = node;
-    else if (node) assistantBiography = node;
+    assistantScope = node;
     assistantPick = null; assistantOpen = true;
     state_viewport.viewport?.scrollTo({ top: 0 });
   }
@@ -447,6 +478,9 @@
     const pruneInterval = setInterval(poll, 5000);
     const online = () => { sync.retry(); };
     window.addEventListener('online', online);
+    // Another window added, removed, or set up the diary.
+    const diaryStorage = (event: StorageEvent) => { if (event.key === 'notework:extension:diary') diary.reload(); };
+    window.addEventListener('storage', diaryStorage);
     window.addEventListener('focus', poll);
     document.addEventListener('visibilitychange', poll);
     const cancelOnEscape = (event: KeyboardEvent) => {
@@ -455,7 +489,7 @@
       // while typing, where the library intentionally leaves keys untouched.
       if (!(event.target instanceof HTMLElement) || !event.target.closest('input, textarea, select, [contenteditable]')) return;
       event.preventDefault(); event.stopImmediatePropagation();
-      void (relocateTarget ? cancelRelocate() : assistantPick ? cancelAssistantPick() : cancelLink());
+      void (relocateTarget ? cancelRelocate() : folderPick ? finishFolderPick(undefined) : assistantPick ? cancelAssistantPick() : cancelLink());
     };
     const modifierDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.altKey) return;
@@ -491,7 +525,7 @@
     window.addEventListener('keyup', modifierUp, true);
     window.addEventListener('blur', resetModifier);
     window.addEventListener('keydown', cancelOnEscape, true);
-    return () => { appearance.removeEventListener('change', followSystem); document.removeEventListener('notework-native-update', updateReady); sync.stop(); contentIndex?.destroy(); clearInterval(pruneInterval); window.removeEventListener('online', online); window.removeEventListener('keydown', modifierDown, true); window.removeEventListener('keyup', modifierUp, true); window.removeEventListener('blur', resetModifier); window.removeEventListener('keydown', cancelOnEscape, true); navigationVersion++; refreshVersion++; clearInterval(interval); window.removeEventListener('focus', poll); document.removeEventListener('visibilitychange', poll); };
+    return () => { appearance.removeEventListener('change', followSystem); document.removeEventListener('notework-native-update', updateReady); sync.stop(); contentIndex?.destroy(); clearInterval(pruneInterval); window.removeEventListener('online', online); window.removeEventListener('storage', diaryStorage); window.removeEventListener('keydown', modifierDown, true); window.removeEventListener('keyup', modifierUp, true); window.removeEventListener('blur', resetModifier); window.removeEventListener('keydown', cancelOnEscape, true); navigationVersion++; refreshVersion++; clearInterval(interval); window.removeEventListener('focus', poll); document.removeEventListener('visibilitychange', poll); };
   });
 
   $effect(() => {
@@ -871,7 +905,7 @@
         try {
           await deleteResource(workspace, node);
           workspace.forget(node.id);
-          forgetAgentAccess(node.id);
+          forgetAgentAccess(node.id); forgetDiaryFolder(node.id);
           forgetVisits((id) => isWithin(id, node.id), parentId(node));
           deleted++;
         } catch (error) { failure = error; break; }
@@ -1053,7 +1087,7 @@
   const guideUnavailable = $derived(guideStep?.place.kind === 'introduction' && !introductionSource);
   const guideArrived = $derived.by(() => {
     const place = guideStep?.place;
-    if (!place || creating || assistantOpen) return false;
+    if (!place || creating || assistantOpen || diaryOpen) return false;
     if (place.kind === 'home') return !current && panel !== 'settings' && panel !== 'github';
     if (place.kind === 'settings') return !current && panel === 'settings' && settingsSection === place.section;
     return !editing && !!current && current.id === guidePlaceId(place) && (!place.edit || guideEdited);
@@ -1065,7 +1099,7 @@
   /** The action to press next, highlighted until the step's place is reached. */
   const guideTarget = $derived.by((): string | undefined => {
     const place = guideStep?.place;
-    if (!place || guideArrived || editing || assistantOpen) return undefined;
+    if (!place || guideArrived || editing || assistantOpen || diaryOpen) return undefined;
     if (creating) return 'cancel creation';
     if (place.kind === 'home') return current ? 'home' : 'close app settings';
     if (place.kind === 'settings') {
@@ -1107,7 +1141,7 @@
   async function showGuidePlace() {
     const place = guideStep?.place;
     if (!place || busy || loading) return;
-    creating = false; assistantOpen = false;
+    creating = false; assistantOpen = false; diaryOpen = false;
     if (place.kind === 'introduction') {
       const id = guidePlaceId(place);
       if (!id) return;
@@ -1455,7 +1489,7 @@
     try {
       if (!node.missing) await deleteResource(workspace, node);
       workspace.forget(node.id);
-      forgetAgentAccess(node.id);
+      forgetAgentAccess(node.id); forgetDiaryFolder(node.id);
       forgetVisits((id) => isWithin(id, node.id), parentId(node));
       if (relocateTargets.length) relocateTargets = await liveSelection(relocateTargets);
       if (selection) selection = await liveSelection(selection);
@@ -1486,7 +1520,7 @@
     const sources = [...workspace.data.sources];
     workspace.unlink(from, to);
     // An item removed from home is no longer shared with agents, even if it is reconnected later.
-    if (from === ROOT) forgetAgentAccess(to);
+    if (from === ROOT) { forgetAgentAccess(to); forgetDiaryFolder(to); }
     const removed = sources.filter((source) => !workspace.data.sources.includes(source));
     const repositories = removed.flatMap((source) => source.handle instanceof GitHubDirectory ? [source.handle.repository] : []);
     const disconnecting = repositories.map((repository) => repository.disconnect());
@@ -1613,9 +1647,14 @@
           <p>choose a resource to link from {linkOrigin ? linkOrigin.name + '/' : 'home'}</p>
           <Control class="cancel-relocate" onclick={cancelLink} disabled={busy || loading} keys="esc">cancel link</Control>
         </aside>
+      {:else if folderPick}
+        <aside class="relocate-banner" aria-label="choose folder" aria-live="polite">
+          <p>{folderPick.prompt}</p>
+          <Control class="cancel-relocate" onclick={() => finishFolderPick(undefined)} disabled={busy || loading} keys="esc">cancel choosing</Control>
+        </aside>
       {:else if assistantPick}
-        <aside class="relocate-banner" aria-label={`choose assistant ${assistantPick}`} aria-live="polite">
-          <p>choose {assistantPick === 'scope' ? 'the assistant scope' : 'your biography folder'}</p>
+        <aside class="relocate-banner" aria-label="choose assistant scope" aria-live="polite">
+          <p>choose the assistant scope</p>
           <Control class="cancel-relocate" onclick={() => { void cancelAssistantPick(); }} disabled={busy || loading} keys="esc">cancel choosing</Control>
         </aside>
       {:else if selection && !editing && !creating}
@@ -1630,12 +1669,20 @@
           onBack={() => goToGuideStep(guideIndex! - 1)} onNext={() => goToGuideStep(guideIndex! + 1)} onEnd={() => goToGuideStep(null)} />
       {/if}
       {#if assistantMounted}
-        <div hidden={!assistantOpen} class="assistant-screen"><AssistantDialog {workspace} active={assistantOpen} bind:scope={assistantScope} bind:biography={assistantBiography}
-          onPickScope={() => pickAssistantFolder('scope')} onPickBiography={() => pickAssistantFolder('biography')}
+        <div hidden={!assistantOpen} class="assistant-screen"><AssistantDialog {workspace} active={assistantOpen} bind:scope={assistantScope}
+          onPickScope={() => pickAssistantFolder('scope')}
           onOpen={(node) => { assistantOpen = false; void navigate(node.id); }}
           onSettings={() => { assistantOpen = false; void showSettings('models'); }} onClose={() => { assistantOpen = false; }} /></div>
       {/if}
-      {#if !assistantOpen}
+      {#if diaryMounted}
+        <div hidden={!diaryOpen} class="assistant-screen">
+          {#await import('../lib/diary/DiaryPane.svelte') then { default: DiaryPane }}
+            <DiaryPane {workspace} active={diaryOpen} onOpen={(node) => { diaryOpen = false; void navigate(node.id); }}
+              onSetup={() => { diaryOpen = false; void openDiarySetup(); }} onClose={closeDiary} />
+          {/await}
+        </div>
+      {/if}
+      {#if !assistantOpen && !diaryOpen}
       {#if creating && (!current || current.kind === 'directory')}
         <CreateAsset path={current ? workspace.label(current) : 'home'} machineFolder={current?.storage === 'local'} githubFolder={current?.storage === 'github'}
           {busy} supported={canCreateHere} error={message} onCreate={createAtFolder} onLink={startLink} onImport={(files) => { void importPicked(files); }}
@@ -1720,6 +1767,8 @@
       </div>
       {/snippet}
       <nav aria-label="state navigation">
+        <!-- Tools read as one horizontal stream; files and folders stay a vertical list below. -->
+        <div class="nav-tools" role="toolbar" aria-label="tools">
         <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
         {#if selection}
           <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
@@ -1736,9 +1785,11 @@
           {/if}
         {:else}
           <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
+          {#if diary.config.installed}<Action label="diary" onSelect={openDiary} disabled={busy || loading || choosing} />{/if}
           <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
           <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
         {/if}
+        </div>
         <hr />
         {#if current}
           <Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading} dropFolder={ROOT} dropActive={dropHover === ROOT}>
@@ -1755,6 +1806,11 @@
               <Action label="choose" onSelect={() => chooseLinkTarget(node)} disabled={busy || loading || node.id === (linkOrigin?.id ?? ROOT)} />
               <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
+            </div>
+          {:else if folderPick && node.kind === 'directory'}
+            <div class="file-navigation-row">
+              <Action label="choose" onSelect={() => finishFolderPick(node)} disabled={busy || loading} />
+              <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading} />
             </div>
           {:else if assistantPick && node.kind === 'directory'}
             <div class="file-navigation-row">
@@ -1835,7 +1891,8 @@
         {:else}
           <h1>home</h1>
           {#if relocateTarget}<Action label="choose" onSelect={() => chooseLocation(null)} disabled={busy || loading} />
-          {:else if assistantPick === 'scope'}<Action label="choose home" onSelect={() => chooseAssistantFolder(null)} disabled={busy || loading} />{/if}
+          {:else if assistantPick === 'scope'}<Action label="choose home" onSelect={() => chooseAssistantFolder(null)} disabled={busy || loading} />
+          {:else if folderPick?.allowHome}<Action label="choose home" onSelect={() => finishFolderPick(null)} disabled={busy || loading} />{/if}
           <p class="path">virtual folder · {edges.length} {edges.length === 1 ? 'item' : 'items'} from connected sources</p>
         {/if}
       </section>
@@ -2023,7 +2080,7 @@
         <NtwConversion {workspace} editing={editing && current ? current.id : undefined} disabled={busy || loading}
           onRenamed={async (remap) => { followMove(remap); await refresh(); }} />
       {:else if settingsSection === 'extensions'}
-        <ExtensionSettings />
+        <ExtensionSettings {workspace} pickFolder={pickFolder} />
       {:else if settingsSection === 'appearance'}
         <ChoiceMenu label="color theme" value={themeChoice} choices={themeChoices.map((id) => ({ id, label: id }))}
           onchange={(value) => chooseTheme(value as ThemeChoice)} />

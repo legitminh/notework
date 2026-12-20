@@ -4,6 +4,25 @@
   import NativeFolderBrowser from './NativeFolderBrowser.svelte';
   import { isNativeApp, NativeFile } from '../native-fs';
   import { installExtension, installedExtensions, linkNativeExtension, removeExtension, revealExtensions, type InstalledExtension } from '../extensions';
+  import { configureGateway } from '../agent-settings';
+  import { diary } from '../diary-config.svelte';
+  import { diarySetup } from '../diary/setup.svelte';
+  import type { StateNode, Workspace } from '../workspace';
+  let { workspace, pickFolder }: {
+    workspace: Workspace;
+    pickFolder: (prompt: string, allowHome: boolean) => Promise<StateNode | null | undefined>;
+  } = $props();
+  // Official extensions ship with Notework; their code (DiarySetup, the diary pane and store) loads
+  // only when it is used. Only the small setup draft is part of settings.
+  async function openDiarySetup() {
+    await diarySetup.load(workspace, diary.config);
+    diarySetup.open = true; message = '';
+  }
+  async function removeDiary() {
+    diary.save({ ...diary.config, installed: false });
+    void configureGateway().catch(() => {});
+    message = 'removed the diary. its logs and folders are kept; add it again to use them.';
+  }
   let input = $state<HTMLInputElement>();
   let extensions = $state.raw<InstalledExtension[]>([]);
   let message = $state('');
@@ -29,7 +48,11 @@
   }
 </script>
 
-{#if linking}
+{#if diarySetup.open}
+  {#await import('../diary/DiarySetup.svelte') then { default: DiarySetup }}
+    <DiarySetup {workspace} {pickFolder} onDone={(text) => { message = text; }} />
+  {/await}
+{:else if linking}
   <NativeFolderBrowser onSelect={link} onCancel={() => linking = false} fileExtensions={['.notework-extension']} />
 {:else}
   <input class="visually-hidden" bind:this={input} type="file" accept=".notework-extension" aria-label="extension package"
@@ -43,6 +66,13 @@
     <p class="muted">verified extensions are stored locally in Notework’s private browser storage. browser apps do not support extension symlinks.</p>
   {/if}
   {#if message}<p role="status" class="muted">{message}</p>{/if}
+  <h2>official extensions</h2>
+  <div class="config-row"><span>diary · official{diary.config.installed ? ' · added' : ''}</span>
+    {#if diary.config.installed}
+      <Control class="small-button" onclick={() => { void openDiarySetup(); }} disabled={busy}>configure diary</Control>
+      <Control class="small-button" onclick={() => { void removeDiary(); }} disabled={busy}>remove diary</Control>
+    {:else}<Control class="small-button" onclick={() => { void openDiarySetup(); }} disabled={busy}>add diary</Control>{/if}</div>
+  <p class="muted">a timeline of time-stamped logs: write quick logs, tag documents with \extension diary[time], and let agents log and query it over MCP.</p>
   {#if extensions.length}
     <h2>downloaded extensions</h2>
     {#each extensions as extension (extension.manifest.id)}

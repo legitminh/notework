@@ -6,14 +6,15 @@
   import { loadAssistantChat, loadAssistantConfig, listAssistantChats, saveAssistantChat, saveAssistantConfig, type AssistantConfig } from '../assistant-config';
   import { chatModel, type ChatMessage } from '../model-gateway';
   import { retrieveKnowledge, type KnowledgeResult } from '../knowledge-retrieval';
-  import { writeDiaryEntry, writeLearnedEntry } from '../assistant-memory';
+  import { writeLearnedEntry } from '../assistant-memory';
+  import { diary } from '../diary-config.svelte';
   import { wikiCatalog } from '../wiki';
   import { withoutNtw } from '../notework-files';
   import { ROOT, type StateNode, type Workspace } from '../workspace';
 
-  let { workspace, active = true, scope = $bindable(null), biography = $bindable(null), onPickScope, onPickBiography, onOpen, onSettings, onClose }: {
-    workspace: Workspace; active?: boolean; scope?: StateNode | null; biography?: StateNode | null;
-    onPickScope: () => void; onPickBiography: () => void; onOpen: (node: StateNode) => void; onSettings: () => void; onClose: () => void;
+  let { workspace, active = true, scope = $bindable(null), onPickScope, onOpen, onSettings, onClose }: {
+    workspace: Workspace; active?: boolean; scope?: StateNode | null;
+    onPickScope: () => void; onOpen: (node: StateNode) => void; onSettings: () => void; onClose: () => void;
   } = $props();
   let input = $state<TextBoxController>(), config = $state<AssistantConfig>({ connections: [], learn: true }), connectionId = $state('');
   let messages = $state.raw<ChatMessage[]>([]), sources = $state.raw<KnowledgeResult[]>([]), chats = $state.raw<StateNode[]>([]);
@@ -42,13 +43,11 @@
       config = (await loadAssistantConfig(workspace)).config; config.learn ??= true;
       connectionId = config.default ?? config.connections[0]?.id ?? '';
       if (config.scope) scope = await workspace.node(config.scope).catch(() => null);
-      if (config.biography) biography = await workspace.node(config.biography).catch(() => null);
       chats = await listAssistantChats(workspace); files = await wikiCatalog(workspace, AbortSignal.timeout(60_000)); ready = true; await tick(); await input?.enter();
     } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
   }
   async function persistConfig(change: Partial<AssistantConfig>) { config = { ...config, ...change }; await saveAssistantConfig(workspace, config); }
   $effect(() => { if (ready && config.scope !== scope?.id) void persistConfig({ scope: scope?.id }).catch((cause) => error = String(cause)); });
-  $effect(() => { if (ready && biography && config.biography !== biography.id) void persistConfig({ biography: biography.id, diary: true }).catch((cause) => error = String(cause)); });
 
   const transcript = () => `\\assistant_chat[connection=${connectionId}, created=${created}]\n` +
     messages.map((message) => `\n\\message[${message.role}]\n${message.content.trim()}\n`).join('') +
@@ -75,17 +74,20 @@
     const match = /<notework-retrieve>([\s\S]*?)<\/notework-retrieve>/i.exec(answer);
     return match ? { query: match[1].trim() } : { answer };
   }
-  async function recordDiary(selected: NonNullable<typeof connection>, folder: StateNode, userText: string, answer: string, at: Date) {
-    if (!config.diary) return;
+  /** With the diary extension added, activities the person mentions are logged to its autolog. */
+  async function recordDiary(selected: NonNullable<typeof connection>, userText: string, answer: string, at: Date) {
+    const folder = diary.config.installed ? diary.config.autolog : undefined;
+    if (!folder) return;
     diaryAbort?.abort(); const controller = new AbortController(); diaryAbort = controller;
     try {
       const local = `${at.toString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
       const system = `you are a secondary diary process. current local date and time: ${local}. decide whether the person reports something they are doing, did, experienced, or a concrete ongoing personal/work fact. questions and requests for information—including questions about what happened today—are not diary events. do not log the assistant's actions or answers. if there is a real user activity, return only {"log":true,"summary":"a brief lowercase activity summary"}; otherwise return only {"log":false}.`;
       const result = diaryPlan(await chatModel(selected, [{ role: 'system', content: system }, { role: 'user', content: `person's message:\n${userText}\n\nassistant's answer (context only):\n${answer}` }], controller.signal));
-      if (controller.signal.aborted || !config.diary || !result.log || !result.summary) return;
-      const saved = await writeDiaryEntry(workspace, folder, result.summary, at, config.diaryDayPrefix);
-      if (saved.dayPrefix && config.diaryDayPrefix !== saved.dayPrefix) await persistConfig({ diaryDayPrefix: saved.dayPrefix });
-      files = await wikiCatalog(workspace, AbortSignal.timeout(60_000));
+      if (controller.signal.aborted || !diary.config.installed || !result.log || !result.summary) return;
+      const { formatDiaryTime } = await import('../diary/time');
+      const { newRecord, writeRecord } = await import('../diary/store');
+      await writeRecord(workspace, folder, newRecord(result.summary, formatDiaryTime(at, 'minute'), 'assistant'));
+      document.dispatchEvent(new CustomEvent('notework-diary-changed'));
     } catch (cause) {
       if (!controller.signal.aborted) error = `diary: ${cause instanceof Error ? cause.message : String(cause)}`;
     } finally { if (diaryAbort === controller) diaryAbort = undefined; }
@@ -130,7 +132,7 @@
       const answerIndex = messages.length; messages = [...messages, { role: 'assistant', content: plan.answer, details }];
       highDetail = new Set(highDetail).add(answerIndex);
       status = 'saving the visible transcript…'; await saveTranscript(); status = `saved in app.assistant/chats/${chatFile}`;
-      if (config.diary && biography) void recordDiary(selected, biography, text, plan.answer, askedAt);
+      void recordDiary(selected, text, plan.answer, askedAt);
     } catch (cause) { if (!(cause instanceof DOMException && cause.name === 'AbortError')) error = cause instanceof Error ? cause.message : String(cause); status = ''; }
     finally { if (requestAbort === controller) requestAbort = undefined; busy = false; }
   }
@@ -139,11 +141,6 @@
     const node = chats.find((item) => item.id === id); if (!node) return; busy = true; error = '';
     try { const loaded = await loadAssistantChat(workspace, node); messages = loaded.messages; sources = []; highDetail = new Set(messages.map((message, index) => message.role === 'assistant' ? index : -1).filter((index) => index >= 0)); chatFile = node.name; created = loaded.created ?? new Date().toISOString(); status = `loaded app.assistant/chats/${node.name}`; }
     catch (cause) { error = String(cause); } finally { busy = false; }
-  }
-  async function toggleDiary() {
-    if (!config.diary && !biography) { onPickBiography(); return; }
-    const enabled = !config.diary; if (!enabled) diaryAbort?.abort();
-    try { await persistConfig({ diary: enabled }); } catch (cause) { error = String(cause); }
   }
   function referencedParts(content: string) {
     const parts: { text: string; node?: StateNode }[] = []; let offset = 0;
@@ -173,11 +170,10 @@
     {#if config.connections.length}<ChoiceMenu label="agent" trigger={connection?.name ?? 'agent'} value={connectionId} choices={agents} onchange={(id) => { connectionId = id; void persistConfig({ default: id }); }} disabled={busy} />{/if}
     <Action label={`scope: ${scope ? workspace.label(scope) : 'home'}`} onSelect={onPickScope} disabled={busy} />
     <ChoiceMenu label="load" trigger="load" value="" choices={history} onchange={(id) => { void load(id); }} disabled={busy} />
-    <Action label={config.diary ? 'diary: on' : 'diary: off'} onSelect={() => { void toggleDiary(); }} />
     <Action label={config.learn === false ? 'learn: off' : 'learn: on'} onSelect={() => { void persistConfig({ learn: config.learn === false }); }} disabled={busy} />
   </nav>
   {#if config.connections.length}
-    <p class="muted assistant-context">scope: {scope ? workspace.label(scope) : 'home'} · diary: {config.diary ? biography ? workspace.label(biography) : 'choose a biography folder' : 'off'} · learn: {config.learn === false ? 'off' : 'on'}</p>
+    <p class="muted assistant-context">scope: {scope ? workspace.label(scope) : 'home'} · diary: {diary.config.installed ? 'logs to autolog' : 'not added'} · learn: {config.learn === false ? 'off' : 'on'}</p>
     <section class="assistant-messages" aria-live="polite">
       {#if !messages.length}<p class="muted">start a conversation with {connection?.name}. chats are ordinary files in app.assistant/chats.</p>{/if}
       {#each messages as message, index (index)}<article class:assistant-answer={message.role === 'assistant'}><h2>{message.role}</h2><p>{#if message.role === 'assistant'}{#each referencedParts(message.content) as part}{#if part.node}<a class="assistant-file-reference" href={part.node.uri} onclick={(event) => { event.preventDefault(); onOpen(part.node!); }}>{part.text}</a>{:else}{part.text}{/if}{/each}{:else}{message.content}{/if}</p>{#if message.role === 'assistant' && message.details}<Action label={highDetail.has(index) ? 'low detail' : 'high detail'} onSelect={() => { const next = new Set(highDetail); if (next.has(index)) next.delete(index); else next.add(index); highDetail = next; }} />{#if highDetail.has(index)}<section class="answer-details" aria-label="answer details"><h3>reasoning</h3>{#each message.details.reasoning as item}<p>{item}</p>{/each}{#if message.details.sources.length}<h3>sources</h3>{#each message.details.sources as source}<Action label={`${source.label}, line ${source.line}`} onSelect={() => { const target = files.find(({ uri }) => uri === source.uri); if (target) onOpen(target); }} />{/each}{/if}{#if message.details.artifacts.length}<h3>artifacts</h3>{#each message.details.artifacts as item}<p>{item}</p>{/each}{/if}</section>{/if}{/if}</article>{/each}

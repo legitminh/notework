@@ -10,6 +10,7 @@ import { GitHubDirectory, GitHubFile, withGitHubRepositories, type GitHubReposit
 import { GitHubWriteUncertain } from './github/api';
 import { cleanFilename, invalidFilenameMessage } from './filenames';
 import { remapAgentAccess } from './agent-settings';
+import { remapDiaryConfig } from './diary-config.svelte';
 
 const native = (handle: LocalHandle) => handle as unknown as FileSystemHandle;
 const startsWith = (path: string[], prefix: string[]) => prefix.every((part, i) => path[i] === part);
@@ -277,6 +278,7 @@ async function transferResourceInternal(workspace: Workspace, source: StateNode,
     committed = true;
     // Agent access set on the resource goes with it.
     remapAgentAccess(remap);
+    remapDiaryConfig(remap);
     workspace.revision++;
     return { node: await workspace.node(remap(source.id)), warning, remap };
   } catch (error) {

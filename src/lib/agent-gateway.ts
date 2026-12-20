@@ -30,6 +30,7 @@ import { retrieveKnowledge } from './knowledge-retrieval';
 import { imageFormat } from './images';
 import { mediaKind, mediaType } from './media';
 import { findMainFile } from './notework-files';
+import { diary, forgetDiaryFolder } from './diary-config.svelte';
 
 export interface AgentApproval { profile: string; action: string; summary: string }
 export interface AgentHost {
@@ -611,9 +612,50 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     await deleteResource(call.workspace, node);
     call.workspace.forget(node.id);
     forgetAgentAccess(node.id);
+    forgetDiaryFolder(node.id);
     return { deleted: { uri: node.uri, name: node.name, path: call.workspace.label(node) }, removed: node };
+  } },
+
+  // The diary extension's tools. The diary's own logs are reached through its action rules;
+  // tagged documents only when this profile may read them.
+  diary_log: { mutates: true, target: (args) => String(args.time ?? 'now'), async run(call) {
+    call.action('diary-log');
+    const { config } = diaryAvailable();
+    if (!config.botlog) throw new Refusal('the diary has no botlog folder. the person can choose one in the diary\'s setup.');
+    const { newRecord, writeRecord } = await import('./diary/store');
+    let record;
+    try { record = newRecord(string(call.args, 'text')!, string(call.args, 'time', false), call.profile.name); }
+    catch (error) { throw new Refusal(error instanceof Error ? error.message : String(error)); }
+    await call.approve('diary-log', `log “${record.text.slice(0, 120)}” at ${record.time}`);
+    const node = await writeRecord(call.workspace, config.botlog, record);
+    return { logged: record, file: { uri: node.uri, path: call.workspace.label(node) } };
+  } },
+  diary_query: { mutates: false, target: (args) => `${String(args.from ?? '')}..${String(args.to ?? '')} ${String(args.text ?? '')}`.trim(), async run(call) {
+    call.action('diary-query');
+    const { config } = diaryAvailable();
+    await call.approve('diary-query', 'read the diary timeline');
+    const { filterEntries, loadTimeline } = await import('./diary/store');
+    const sources = strings(call.args, 'sources') as ('autolog' | 'longform' | 'botlog' | 'legacy')[];
+    const { entries, errors } = await loadTimeline(call.workspace, config, { signal: AbortSignal.timeout(SEARCH_TIME),
+      readable: (node) => { try { return call.resolve(node.uri) === node.id && call.access(node.id) !== 'off'; } catch { return false; } } });
+    let found;
+    try { found = filterEntries(entries, { from: string(call.args, 'from', false), to: string(call.args, 'to', false), text: string(call.args, 'text', false), sources }); }
+    catch (error) { throw new Refusal(error instanceof Error ? error.message : String(error)); }
+    const limit = integer(call.args, 'limit', 100, 500);
+    return {
+      entries: found.slice(-limit).map((entry) => ({ time: entry.stamp, text: entry.text, source: entry.source,
+        ...(entry.title ? { document: entry.title } : {}), ...(entry.by ? { by: entry.by } : {}), ...(entry.logged ? { logged: entry.logged } : {}),
+        ...(entry.source === 'longform' && entry.node ? { uri: entry.node.uri, line: entry.line } : {}) })),
+      total: found.length, ...(found.length > limit ? { note: `showing the latest ${limit}. narrow from/to or raise limit.` } : {}),
+      ...(errors.length ? { errors } : {})
+    };
   } }
 };
+
+function diaryAvailable() {
+  if (!diary.config.installed) throw new Refusal('the diary extension is not added in Notework. the person can add it in app settings → extensions.');
+  return diary;
+}
 
 const INSTRUCTIONS_DOCUMENT_LIMIT = 20_000;
 const SHARED_LIMIT = 40;
@@ -655,6 +697,7 @@ export async function agentInstructions(workspace: Workspace, profile: AgentProf
     `- asks the person first: ${rules('ask')}.`,
     `- not allowed: ${rules('never')}.`,
     `- creating and linking at home: ${profile.access[ROOT] === 'write' ? 'allowed' : 'not allowed'}.`,
+    ...(diary.config.installed ? ['- the diary extension is added: diary_log writes a time-stamped log for the person to read in their diary, and diary_query reads their timeline. log events when they happen or with the time they happened, as precisely as known.'] : []),
     ...(shared.length ? ['- shared resources:', ...shared] : ['- no resources are shared yet.']),
     '',
     'document syntax',

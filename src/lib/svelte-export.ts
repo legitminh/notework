@@ -33,7 +33,7 @@ export interface SvelteExportOptions {
 const MAX_DEPTH = 8;
 const modeSwitch = /^[ \t]*\\(pretty|unpretty|prettify|unprettify)(?:\[\])?[ \t]*$/i;
 const blockOpen = /^[ \t]*\\(pretty1|unpretty1)\[[ \t]*$/i;
-const metadataLine = /^[ \t]*\\(tag|alias|summary|index)(?:\[.*\]|[ \t]+.+)[ \t]*$/i;
+const metadataLine = /^[ \t]*\\(?:(tag|alias|summary|index)(?:\[.*\]|[ \t]+.+)|extension[ \t]+[a-z][a-z0-9-]*[ \t]*\[.*\].*)[ \t]*$/i;
 const browserImages = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'bmp', 'ico']);
 
 /** Text safe inside Svelte markup: braces start expressions there. */
