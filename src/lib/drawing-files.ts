@@ -66,7 +66,8 @@ export function canCreateSiblingDrawing(reference: string) {
   return validFilename(reference) && (reference.toLowerCase().endsWith('.svg') || !!imageFormat(reference));
 }
 
-async function resolveDrawing(
+/** The drawing a note's page command names, and its workspace node when it has one. */
+export async function resolveDrawingReference(
   workspace: Workspace, source: StateNode, file: LocalFile, reference: string, catalog?: StateNode[]
 ): Promise<{ resource: DrawingResource; node?: StateNode } | undefined> {
   const files = catalog ?? await wikiCatalog(workspace, new AbortController().signal);
@@ -104,7 +105,7 @@ async function resolveDrawing(
 export async function loadDrawingReference(
   workspace: Workspace, source: StateNode, file: LocalFile, reference: string, catalog?: StateNode[]
 ) {
-  return (await resolveDrawing(workspace, source, file, reference, catalog))?.resource;
+  return (await resolveDrawingReference(workspace, source, file, reference, catalog))?.resource;
 }
 
 async function writeDrawing(handle: LocalFile, strokes: Drawing, storage: Storage, size?: CanvasSize) {
@@ -179,8 +180,8 @@ export async function prepareSvgPages(
   }
   try {
     for (const name of names) {
-      let existing: Awaited<ReturnType<typeof resolveDrawing>>;
-      try { existing = await resolveDrawing(workspace, source, file, name, catalog); }
+      let existing: Awaited<ReturnType<typeof resolveDrawingReference>>;
+      try { existing = await resolveDrawingReference(workspace, source, file, name, catalog); }
       catch (error) { if (allowMissing) continue; throw error; }
       if (existing) targets[name] = existing.node?.id ?? (await connectSibling(workspace, source, existing.resource.handle)).id;
       else if (canCreate(name) && canCreateSiblingDrawing(name)) {

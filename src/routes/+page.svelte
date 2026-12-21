@@ -6,6 +6,7 @@
   import { MovedResources, NavigationHistory } from '../lib/navigation-history';
   import FilePreview from '../lib/components/FilePreview.svelte';
   import type { PreviewLocation } from '../lib/preview-location';
+  import type { Point } from '../lib/drawing';
   import AppKeyboard from '../lib/components/AppKeyboard.svelte';
   import GlobalSearch from '../lib/components/GlobalSearch.svelte';
   import SearchMenu, { type SearchMode } from '../lib/components/SearchMenu.svelte';
@@ -741,6 +742,43 @@
     if (node.kind !== 'file' || busy || choosing) return;
     await navigate(node.id);
     if (current?.id === node.id) await openFile(location);
+  }
+
+  /** A note's drawing opened in the regular editor: its exit returns to the note at the drawing. */
+  let drawingReturn = $state.raw<{ drawingId: string; noteId: string; position: number; reference: string }>();
+  $effect(() => { if (!editing || (drawingReturn && current?.id !== drawingReturn.drawingId)) drawingReturn = undefined; });
+
+  async function openNoteDrawing(noteId: string, drawingId: string, reference: string, position: number, point?: Point) {
+    await openLinkedFile(drawingId, point ? { kind: 'drawing', point } : undefined);
+    drawingReturn = { drawingId, noteId, position, reference };
+  }
+
+  async function exitDrawing() {
+    const back = drawingReturn;
+    drawingReturn = undefined;
+    if (!back || back.drawingId !== currentId) return exitEditor();
+    try { await openLinkedFile(back.noteId, { kind: 'text', position: back.position }); }
+    catch { await exitEditor(); }
+  }
+
+  async function deleteNoteDrawing() {
+    const back = drawingReturn;
+    if (!back || back.drawingId !== currentId || !current) return;
+    const drawing = current;
+    if (!confirm(`delete ${drawing.name} and its drawing file? other links to this file will stop working.`)) return;
+    try {
+      // A visual document owns its page folder (main file plus layer assets).
+      const owner = isVisualName(drawing.name) && drawing.path.length > 1
+        ? await workspace.node(parentId(drawing)).catch(() => drawing) : drawing;
+      await workspace.handle(owner.id);
+      await deleteResource(workspace, owner);
+      workspace.forget(owner.id);
+      forgetAgentAccess(owner.id); forgetDiaryFolder(owner.id);
+      forgetVisits((id) => isWithin(id, owner.id), back.noteId);
+      await saveWorkspace(workspace.data);
+    } catch (error) { message = error; return; }
+    drawingReturn = undefined;
+    await openLinkedFile(back.noteId, { kind: 'text', position: back.position, removePage: back.reference });
   }
 
   async function openLinkedFile(id: string, location?: PreviewLocation) {
@@ -1693,11 +1731,12 @@
           {#if current.media}
             <MediaViewer bind:this={activeEditor} {workspace} node={current} onExit={exitEditor} />
           {:else if current.drawing && rawTextId !== id}
-            <StandaloneDrawing initialPoint={previewLocation?.id === id && previewLocation.location.kind === 'drawing' ? previewLocation.location.point : undefined} bind:this={activeEditor} {pdfMargins} {stylusOnly} autosaveMs={autosaveSeconds * 1000} {workspace} node={current} onExit={exitEditor} onMissing={() => { void unavailableCurrent(id, 'missing'); }}
+            <StandaloneDrawing initialPoint={previewLocation?.id === id && previewLocation.location.kind === 'drawing' ? previewLocation.location.point : undefined} bind:this={activeEditor} {pdfMargins} {stylusOnly} autosaveMs={autosaveSeconds * 1000} {workspace} node={current} onExit={exitDrawing} onDelete={drawingReturn?.drawingId === id ? deleteNoteDrawing : undefined} onMissing={() => { void unavailableCurrent(id, 'missing'); }}
               onRawText={isVisualName(current.name) ? () => { rawTextId = id; } : undefined} />
           {:else}
             <TextEditor initialLocation={previewLocation?.id === id ? previewLocation.location : undefined} bind:this={activeEditor} {showLineNumbers} {showLineIndex} {workspace} node={current} {wrapLines} {prettyFontSize} {prettyMargin} {vimMode} {vimNavigatePhysical} {stylusOnly} {pdfMargins} autosaveMs={autosaveSeconds * 1000} onExit={exitEditor}
               onMissing={() => { void unavailableCurrent(id, 'missing'); }} onOpenLink={openLinkedFile}
+              onOpenDrawing={(drawingId, reference, position, point) => openNoteDrawing(id, drawingId, reference, position, point)}
               onVisualEditor={rawTextId === id ? () => { rawTextId = undefined; } : undefined} />
           {/if}
         {/key}

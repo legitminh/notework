@@ -253,7 +253,7 @@ test('standalone drawing export includes unsaved strokes as vector geometry', as
   await expect(page.getByText('unsaved drawing changes', { exact: true })).toBeVisible();
 });
 
-test('inline export uses the current unsaved drawing and leaves its source draft untouched', async ({ page }) => {
+test('a drawing opened from a note exports its current unsaved strokes as its own file', async ({ page }) => {
   const editor = await note(page, 'inline.txt');
   await tools(page).getByRole('button', { name: 'draw…', exact: true }).click();
   await page.getByRole('dialog', { name: 'choose drawing format' }).getByRole('button', { name: 'SVG', exact: true }).click();
@@ -262,7 +262,9 @@ test('inline export uses the current unsaved drawing and leaves its source draft
   await expect(page.getByRole('textbox', { name: /^edit / })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.insertText('below');
-  await page.getByRole('button', { name: /^edit drawing drawing-/ }).click();
+  const preview = page.getByRole('button', { name: /^edit drawing drawing-/ });
+  const name = (await preview.getAttribute('aria-label'))!.slice('edit drawing '.length);
+  await preview.click();
   const canvas = page.getByRole('img', { name: /^drawing canvas for drawing-/ });
   await drawOnPage(page, canvas, [[40, 40], [140, 100]]);
   const drawingTools = page.getByRole('group', { name: 'drawing toolbar' });
@@ -272,12 +274,12 @@ test('inline export uses the current unsaved drawing and leaves its source draft
   const downloaded = page.waitForEvent('download');
   await dialog.getByRole('button', { name: 'download PDF', exact: true }).click();
   const download = await downloaded;
-  expect(download.suggestedFilename()).toBe('inline.pdf');
+  expect(download.suggestedFilename()).toBe(name.replace(/\.svg$/, '.pdf'));
   const { operators } = await readPdf(download);
-  expect(operators).toMatch(/ [lc]\n/); expect(operators).toContain(' Do');
+  expect(operators).toMatch(/ [lc]\n/);
   expect(await pageStrokes(canvas)).toHaveLength(1);
   await expect(page.getByText('unsaved drawing changes', { exact: true })).toBeAttached();
-  // The page takes the note's place while it is drawn on.
+  // The drawing opens in the regular editor in place of the note.
   await expect(editor).toBeHidden();
 });
 

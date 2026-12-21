@@ -192,6 +192,29 @@ for (const format of ['png', 'jpeg', 'ora']) {
   });
 }
 
+test('clicking a drawing in a note opens the regular drawing editor, and exit returns to the note', async ({ page }) => {
+  await create(page, 'note.txt'); await action(page, 'open').click();
+  await textTools(page).getByRole('button', { name: 'draw…', exact: true }).click();
+  await page.getByRole('dialog', { name: 'choose drawing format' }).getByRole('button', { name: 'SVG', exact: true }).click();
+  const canvas = page.getByRole('img', { name: /^drawing canvas for / });
+  await expect(canvas).toBeVisible();
+  const name = (await canvas.getAttribute('aria-label'))!.slice('drawing canvas for '.length);
+  // The drawing is its own file in the regular editor, not inside the note.
+  await expect(page.getByRole('textbox', { name: 'edit note.txt' })).toHaveCount(0);
+  await stroke(page);
+  await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+  const note = page.getByRole('textbox', { name: 'edit note.txt' });
+  await expect(note).toContainText(`svgpage[${name}]`);
+  await expect.poll(() => bytes(page, name)).not.toBeNull();
+  await note.press('ArrowDown');
+  await page.getByRole('button', { name: `edit drawing ${name}`, exact: true }).click();
+  await expect(page.getByRole('img', { name: `drawing canvas for ${name}`, exact: true })).toBeVisible();
+  expect(await pageStrokes(page.getByRole('img', { name: `drawing canvas for ${name}`, exact: true }))).toHaveLength(1);
+  await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+  await expect(note).toBeVisible();
+  await expect(textTools(page)).toBeVisible();
+});
+
 test('the drawing format choice offers only SVG and visual documents, and inserts the visual page directive', async ({ page }) => {
   await create(page, 'images.txt'); await action(page, 'open').click();
   await textTools(page).getByRole('button', { name: 'draw…', exact: true }).click();

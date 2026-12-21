@@ -68,7 +68,7 @@
   import { functionDisplay } from '../function-display';
   import { visualNames } from '../visual-embeds';
   import { onlineImageBlob, onlineImageSize, onlineUrl } from '../online-resources';
-  import { canCreateSiblingDrawing, hasDrawingDraft, loadDrawingReference, prepareSvgPages, saveDrawing, saveSiblingDrawing, type DrawingResource } from '../drawing-files';
+  import { canCreateSiblingDrawing, hasDrawingDraft, loadDrawingReference, prepareSvgPages, resolveDrawingReference, saveDrawing, saveSiblingDrawing, type DrawingResource } from '../drawing-files';
   import { wikiDisplay } from '../wiki-display';
   import { containingFolder, findWikiTarget, prepareWikiSave, requireWrite, validFilename, wikiCatalog, wikiScore, wikiToken, wikiTokens, WritePermissionRequired } from '../wiki';
   import { commandCompletion, opensCommandArguments } from '../command-completion';
@@ -83,7 +83,9 @@
   import ChoiceMenu from './ChoiceMenu.svelte';
   import { activateExtensionFor, type TypstRuntime } from '../extensions';
 
-  let { workspace, node, wrapLines, prettyFontSize, prettyMargin, vimMode, vimNavigatePhysical, stylusOnly, showLineNumbers, showLineIndex, pdfMargins, autosaveMs, onExit, onMissing, onOpenLink, initialLocation, onVisualEditor }: {
+  let { workspace, node, wrapLines, prettyFontSize, prettyMargin, vimMode, vimNavigatePhysical, stylusOnly, showLineNumbers, showLineIndex, pdfMargins, autosaveMs, onExit, onMissing, onOpenLink, initialLocation, onVisualEditor, onOpenDrawing }: {
+    /** Open a page command's drawing in the regular drawing editor; its exit returns to `position` in this note. */
+    onOpenDrawing?: (id: string, reference: string, position: number, point?: Point) => Promise<void>;
     /** Shown for a visual document's plaintext main file: save and return to the visual editor. */
     onVisualEditor?: () => void;
     workspace: Workspace; node: StateNode; initialLocation?: PreviewLocation;
@@ -398,6 +400,7 @@
           console.warn('notework: could not save the note draft before drawing.', cause);
         });
       }
+      if (onOpenDrawing && await openRegularDrawing(page, resource, point)) return;
       const host = document.createElement('div');
       host.className = 'inline-drawing-host';
       view.dispatch({ effects: [
@@ -411,6 +414,24 @@
       view.requestMeasure();
     } catch (cause) { error = cause; }
     finally { openingDrawing = false; }
+  }
+
+  /** Open the drawing as its own file in the regular editor, when it is a workspace resource. */
+  async function openRegularDrawing(page: SvgPage, resource: DrawingResource | undefined, point?: Point) {
+    if (!resource) {
+      // A new drawing needs its file before the regular editor can open it.
+      try { resource = await saveSiblingDrawing(workspace, node, handle, page.name, [], false); }
+      catch { return false; }
+      newDrawings.delete(page.name);
+      previews.set(page.name, Promise.resolve(resource));
+      catalogRequest = undefined;
+    }
+    const target = (await resolveDrawingReference(workspace, node, handle, page.name, await catalog()))?.node;
+    if (!target || !active) return false;
+    followingLink = true;
+    try { if (await saveForNavigation()) await onOpenDrawing!(target.id, page.name, page.to, point); }
+    finally { followingLink = false; }
+    return true;
   }
 
   async function saveInlineDrawing(strokes: Drawing, requestWrite: boolean) {
@@ -925,8 +946,17 @@
         refreshDrawingPreviews();
         view.focus();
         if (initialLocation?.kind === 'text') {
-          const position = Math.max(0, Math.min(doc.length, initialLocation.position));
+          let position = Math.max(0, Math.min(doc.length, initialLocation.position));
+          const removed = initialLocation.removePage !== undefined && view.state.field(pageWidgets.field).pages
+            .find((page) => page.to === position && page.name === initialLocation.removePage);
+          if (removed) {
+            const { from, to } = removed;
+            newDrawings.delete(removed.name); previews.delete(removed.name); catalogRequest = undefined;
+            view.dispatch({ changes: { from, to: to < view.state.doc.length ? to + 1 : to, insert: '' } });
+            position = from;
+          }
           view.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: 'center', x: 'nearest' }) });
+          if (removed) scheduleAutosave();
         } else if (initialLocation?.kind === 'inline-drawing') {
           const page = view.state.field(pageWidgets.field).pages.find((page) => page.from === initialLocation.from);
           if (page) await openDrawing(page, initialLocation.point);

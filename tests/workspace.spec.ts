@@ -33,8 +33,9 @@ async function insertDrawing(page: Page) {
   await toolbar(page, 'brush').click();
   await page.getByRole('dialog', { name: 'choose drawing format' }).getByRole('button', { name: 'SVG', exact: true }).click();
   await page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
-  // Exit intentionally puts the cursor at the end of the page directive so it
-  // can be edited. Move off that line when a test needs the rendered preview.
+  // Exit returns to the note with the cursor at the end of the page directive so
+  // it can be edited. Move off that line when a test needs the rendered preview.
+  await expect(page.getByRole('textbox', { name: /^edit / })).toBeFocused();
   await page.keyboard.press('ArrowDown');
 }
 
@@ -1233,7 +1234,7 @@ for (const action of ['click', 'tap'] as const) {
 }
 
 for (const kind of ['inline', 'standalone']) {
-  test(`Escape cancels a stroke and focuses the ${kind} SVG drawing toolbar`, async ({ page }) => {
+  test(`Escape cancels a stroke and focuses the SVG drawing toolbar, opened ${kind === 'inline' ? 'from a note' : 'standalone'}`, async ({ page }) => {
     if (kind === 'inline') {
       await createNote(page, 'sketch.txt');
       await insertDrawing(page);
@@ -1249,10 +1250,6 @@ for (const kind of ['inline', 'standalone']) {
     const count = async () => (await pageStrokes(canvas)).length;
     await expect(canvas).toBeVisible();
     const name = (await canvas.getAttribute('aria-label'))!.slice('drawing canvas for '.length);
-    // Inline pages keep the note's title, which offers to resume drawing while the tools have focus.
-    const title = page.getByRole('heading', { name, exact: true });
-    const edit = page.getByRole('button', { name: `edit ${name}`, exact: true });
-    if (kind === 'inline') await expect(title).toBeVisible();
     const dot = await pagePoint(canvas, 40, 40);
     await page.mouse.click(dot.x, dot.y);
     await expect.poll(count).toBe(1);
@@ -1265,18 +1262,11 @@ for (const kind of ['inline', 'standalone']) {
     await page.mouse.up();
     await expect(tools).toBeFocused();
     await expect.poll(count).toBe(1);
-    if (kind === 'inline') { await expect(edit).toBeVisible(); await expect(title).toHaveCount(0); }
     await pressShortcut(page, tools.getByRole('button', { name: 'export', exact: true }));
     const dialog = page.getByRole('dialog', { name: 'export', exact: true });
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).not.toBeVisible();
-    if (kind === 'inline') {
-      await page.keyboard.press('Escape');
-      await expect(canvas).toBeFocused();
-      await expect(title).toBeVisible();
-      await expect(edit).toHaveCount(0);
-    }
     await page.mouse.click(to.x, to.y);
     await expect.poll(count).toBe(2);
   });
@@ -1944,7 +1934,8 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   // The page directive renders as a widget, not a .cm-line. Inserting it also added a newline
   // after the directive; Enter at the directive's end opens a line before that one.
   await expect(editor.locator('.cm-line')).toHaveText(['before', 'after', '']);
-  expect((await storedGraph(page)).sources.map((source) => source.name)).toEqual(['sketch.txt']);
+  // The drawing is its own file from the start, so the regular editor can open it.
+  expect((await storedGraph(page)).sources.map((source) => source.name).sort()).toEqual([name, 'sketch.txt'].sort());
 
   await preview.click();
   const tools = page.getByRole('group', { name: 'drawing toolbar' });
@@ -1985,6 +1976,7 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   await expect(editor).toBeEditable();
   await expect(tools).toHaveCount(0);
   // Exit leaves the cursor on the page command, which shows its source; leave that line.
+  await expect(editor).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(preview.locator('svg > path')).toHaveCount(1);
   await preview.click();
@@ -1992,6 +1984,7 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   await expect(tools).toHaveCount(0);
   await expect(editor).toBeEditable();
+  await expect(editor).toBeFocused();
   await page.keyboard.press('ArrowDown');
   // The preview is as tall as the drawing, not the page left below it for drawing.
   const previewBox = (await preview.locator('svg').boundingBox())!;
