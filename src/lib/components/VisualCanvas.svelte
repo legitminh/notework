@@ -70,7 +70,7 @@
   let transformTool = $state(false), allCanvas = $state(false);
   /** The eyedropper is a momentary ability of the brush or a paint tool: armed, it samples while the
    * pointer is down (previewing the color on its icon) and on release gives the color to that tool. */
-  let picking = $state<{ target: ColorTool; down: boolean; color?: string }>();
+  let picking = $state<{ target: ColorTool; down: boolean; color?: string; at?: [number, number] }>();
   let layerViewOpen = $state(false);
   let outsidePrompt = $state<{ resolve: (keep: boolean | undefined) => void }>();
 
@@ -175,7 +175,7 @@
       }
       if (current === 'eyedropper' && picking) {
         if (!inside(p)) return;
-        picking = { ...picking, down: true, color: editor.sampleColor(p[0], p[1]) }; gesture = { kind: 'pick', origin: p };
+        picking = { ...picking, down: true, color: editor.sampleColor(p[0], p[1]), at: [point.x, point.y] }; gesture = { kind: 'pick', origin: p };
         return;
       }
       if (current !== 'brush' && current !== 'eraser' && !isPaintTool(current)) return;
@@ -192,7 +192,7 @@
       const p = docPoint(point.x, point.y);
       if (!gesture) return;
       if (gesture.kind === 'paint') editor.strokeTo(p[0], p[1], point.pressure, shift);
-      else if (gesture.kind === 'pick') { if (picking) picking = { ...picking, color: inside(p) ? editor.sampleColor(p[0], p[1]) : undefined }; }
+      else if (gesture.kind === 'pick') { if (picking) picking = { ...picking, color: inside(p) ? editor.sampleColor(p[0], p[1]) : undefined, at: [point.x, point.y] }; }
       else if (gesture.kind === 'lasso') { const last = trace.at(-1)!; if (Math.hypot(p[0] - last[0], p[1] - last[1]) * view.zoom >= 1) trace = [...trace, p]; }
       else if (gesture.kind === 'quad') dragQuad(gesture, p);
       else resizeBox(gesture, p);
@@ -507,14 +507,10 @@
   let paintMenus = $state<Partial<Record<PaintTool, SubKeyframeController>>>({});
   const paints = $derived(read(stateVersion, Object.fromEntries(PAINT_TOOLS.map((kind) => [kind, editor.paint(kind)])) as Record<PaintTool, ReturnType<VisualEditor['paint']>>));
   const eyedropperSource = $derived(read(stateVersion, editor.state.eyedropper ?? 'all'));
-  /** The eyedropper shows the color under the pointer while sampling, otherwise the color of the tool it serves. */
-  const eyedropperColor = $derived.by(() => {
-    const target: ColorTool = picking?.target ?? (isPaintTool(tool) ? tool : 'brush');
-    const color = picking?.color ?? (target === 'brush' ? currentColor : paints[target].color);
-    return color === INK ? inkPreview : color;
-  });
-  const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
   const inkPreview = $derived(read(stateVersion, viewVersion, editor.ink));
+  /** The eyedropper shows the color under the pointer only while sampling; otherwise its glass is hollow. */
+  const eyedropperColor = $derived(picking?.down && picking.color ? (picking.color === INK ? inkPreview : picking.color) : undefined);
+  const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
   function chooseBrush(kind: 'brush' | 'eraser', reference: string) {
     const brush = editor.brushes.get(reference);
     if (!brush) return;
@@ -1125,6 +1121,11 @@
         {/if}
       </g>
     </svg>
+    {#if picking?.down && picking.at}
+      <!-- The sampled color in a ring around the pointer: alternate segments over the canvas and over white. -->
+      <div class="eyedropper-ring" aria-hidden="true" style:left={`${picking.at[0]}px`} style:top={`${picking.at[1]}px`}
+        style:--sampled={picking.color ? (picking.color === INK ? inkPreview : picking.color) : 'transparent'}></div>
+    {/if}
     <SharedReferenceTool bind:this={referenceTool} bind:visible={referencesShown} {editor} disabled={saving || publishing} onnotice={(message) => notice = message} />
   </div>
 {/snippet}
@@ -1173,6 +1174,11 @@
   .raster-viewport { position: relative; flex: 1 1 auto !important; min-height: 64px; overflow: hidden; touch-action: none; overscroll-behavior: contain; background: color-mix(in srgb, var(--primary) 8%, var(--background)); isolation: isolate; }
   .visual-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .raster-selection { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+  /* Inner radius 2 min-box, ring 1 min-box wide: 8 segments alternate the color as is and the color over white. */
+  .eyedropper-ring { position: absolute; width: calc(var(--min-box) * 6); height: calc(var(--min-box) * 6); translate: -50% -50%; border-radius: 50%; pointer-events: none; z-index: 2;
+    background: linear-gradient(var(--sampled), var(--sampled)), repeating-conic-gradient(#fff 0 45deg, transparent 45deg 90deg);
+    -webkit-mask: radial-gradient(circle closest-side, transparent calc(100% * 2 / 3), #000 calc(100% * 2 / 3));
+    mask: radial-gradient(circle closest-side, transparent calc(100% * 2 / 3), #000 calc(100% * 2 / 3)); }
   /* High-contrast "marching ants": a light halo under a dark dashed line, legible on any artwork. */
   .relocate-prompt { white-space: normal; flex-basis: 100%; }
   .ants-under { fill: none; stroke: #fff; stroke-width: 4px; stroke-opacity: .9; }

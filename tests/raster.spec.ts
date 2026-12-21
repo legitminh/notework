@@ -50,7 +50,7 @@ test('line and shape tools draw on a raster layer',async({page})=>{
   await expect.poll(()=>alpha(canvas,220,90)).toBeGreaterThan(0);
   await expect.poll(()=>alpha(canvas,280,40)).toBeGreaterThan(0);
 });
-test('eyedropper is a momentary brush ability: it previews while held, gives the color to the brush on release, and samples where the brush settings say',async({page})=>{
+test('eyedropper is a momentary brush ability: hollow until it samples, it previews in a ring while held, gives the color to the brush on release, and samples where the brush settings say',async({page})=>{
   await create(page,'eyedropper');
   await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
   const canvas=await openVisual(page,'eyedropper');
@@ -67,19 +67,28 @@ test('eyedropper is a momentary brush ability: it previews while held, gives the
   const eyedropper=button(page,'eyedropper'),glass=eyedropper.locator('svg[data-icon="eyedropper"] .eyedropper-glass');
   const glassColor=()=>glass.evaluate(node=>getComputedStyle(node).fill);
   await expect(eyedropper.locator('svg[data-icon="eyedropper"]')).toBeVisible();
-  await expect.poll(glassColor).toBe(await rgb('#1c7ed6'));
+  // Not sampling, the glass is hollow whatever the current tool's color.
+  await expect.poll(glassColor).toBe('none');
   await eyedropper.click();await expect(eyedropper).toHaveAttribute('aria-pressed','true');
+  await expect.poll(glassColor).toBe('none');
+  const ring=page.locator('.eyedropper-ring');await expect(ring).toHaveCount(0);
   // Held on the canvas, the eyedropper follows the color under the pointer and cannot be pressed.
   const at=await rasterPoint(canvas,100,100),other=await rasterPoint(canvas,300,100);
   await page.mouse.move(at.x,at.y);await page.mouse.down();
   await expect.poll(glassColor).toBe(await rgb(expectedAll));await expect(eyedropper).toBeDisabled();
+  // A ring 6 min-box wide around the pointer shows the sampled color.
+  const minBox=await ring.evaluate(node=>parseFloat(getComputedStyle(node).getPropertyValue('--min-box'))||0);
+  const center=async()=>{const box=(await ring.boundingBox())!;return [Math.round(box.x+box.width/2),Math.round(box.y+box.height/2),Math.round(box.width)];};
+  await expect.poll(center).toEqual([Math.round(at.x),Math.round(at.y),Math.round(minBox*6)]);
   await page.mouse.move(other.x,other.y,{steps:5});
   await expect.poll(glassColor).toBe(await rgb(green));
+  await expect.poll(center).toEqual([Math.round(other.x),Math.round(other.y),Math.round(minBox*6)]);
   expect((await state()).color).toBe('#1c7ed6');
   await page.mouse.up();
   // Lifted, the brush has the color and is active again; the eyedropper is put away.
   await expect.poll(state).toEqual({tool:'brush',color:green});
   await expect(eyedropper).toHaveAttribute('aria-pressed','false');await expect(eyedropper).toBeEnabled();
+  await expect(ring).toHaveCount(0);await expect.poll(glassColor).toBe('none');
   await page.mouse.click(at.x,at.y);await expect.poll(()=>alpha(canvas,100,100)).toBeGreaterThan(0);
   expect((await state()).color).toBe(green);
   // Pressing the eyedropper again puts it away without picking.
