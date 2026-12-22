@@ -71,6 +71,10 @@
   /** The eyedropper is a momentary ability of the brush or a paint tool: armed, it samples while the
    * pointer is down (previewing the color on its icon) and on release gives the color to that tool. */
   let picking = $state<{ target: ColorTool; down: boolean; color?: string; at?: [number, number] }>();
+  /** Sampling reads cached tiles of the composite, and runs at most once a frame; the ring follows every move. */
+  let sampleTile: ((x: number, y: number) => string | undefined) | undefined;
+  let pickFrame: number | undefined, pickLatest: { p: [number, number]; at: [number, number] } | undefined;
+  let ring = $state<HTMLDivElement>();
   let layerViewOpen = $state(false);
   let outsidePrompt = $state<{ resolve: (keep: boolean | undefined) => void }>();
 
@@ -175,7 +179,8 @@
       }
       if (current === 'eyedropper' && picking) {
         if (!inside(p)) return;
-        picking = { ...picking, down: true, color: editor.sampleColor(p[0], p[1]), at: [point.x, point.y] }; gesture = { kind: 'pick', origin: p };
+        sampleTile = tileSampler();
+        picking = { ...picking, down: true, color: sampleAt(p), at: [point.x, point.y] }; gesture = { kind: 'pick', origin: p };
         return;
       }
       if (current !== 'brush' && current !== 'eraser' && !isPaintTool(current)) return;
@@ -192,7 +197,7 @@
       const p = docPoint(point.x, point.y);
       if (!gesture) return;
       if (gesture.kind === 'paint') editor.strokeTo(p[0], p[1], point.pressure, shift);
-      else if (gesture.kind === 'pick') { if (picking) picking = { ...picking, color: inside(p) ? editor.sampleColor(p[0], p[1]) : undefined, at: [point.x, point.y] }; }
+      else if (gesture.kind === 'pick') movePick(p, [point.x, point.y]);
       else if (gesture.kind === 'lasso') { const last = trace.at(-1)!; if (Math.hypot(p[0] - last[0], p[1] - last[1]) * view.zoom >= 1) trace = [...trace, p]; }
       else if (gesture.kind === 'quad') dragQuad(gesture, p);
       else resizeBox(gesture, p);
@@ -202,7 +207,7 @@
       if (!current) return;
       const p = docPoint(point.x, point.y);
       if (current.kind === 'paint') { editor.strokeTo(p[0], p[1], point.pressure, shift); editor.endStroke(); gestureCount++; }
-      else if (current.kind === 'pick') finishPick(inside(p) ? editor.sampleColor(p[0], p[1]) : undefined);
+      else if (current.kind === 'pick') { const color = sampleAt(p); stopPick(); finishPick(color); }
       else if (current.kind === 'lasso') { editor.lasso(trace); trace = []; if (!editor.selection) notice = 'nothing selected: the lasso selects pixels, or strokes lying fully inside it.'; }
       else if (current.kind === 'quad') { dragQuad(current, p); gestureCount++; }
       else { resizeBox(current, p); editor.commitTransform(); gestureCount++; }
@@ -211,7 +216,7 @@
     strokeCancel() {
       const current = gesture; gesture = undefined; trace = [];
       if (current?.kind === 'paint') editor.cancelStroke();
-      else if (current?.kind === 'pick' && picking) picking = { target: picking.target, down: false };
+      else if (current?.kind === 'pick') { stopPick(); if (picking) picking = { target: picking.target, down: false }; }
       else if (current?.kind === 'move' || current?.kind === 'resize') editor.cancelTransform();
       else if (current?.kind === 'quad' && current.quad) editor.setTransformQuad(current.quad);
     },
@@ -290,6 +295,40 @@
   }
   let lastPaintTool: 'brush' | 'eraser' = editor.state.tool === 'eraser' ? 'eraser' : 'brush';
   $effect(() => { const current = tool; if (current === 'brush' || current === 'eraser') lastPaintTool = current; });
+  /** Samples the document through 128px tiles, each flattened once while the eyedropper is held. */
+  function tileSampler() {
+    const size = 128, tiles = new Map<number, { rect: Rect; data: Uint8ClampedArray }>();
+    const node = editor.state.eyedropper === 'layer' ? editor.activeNode : undefined, columns = Math.ceil(editor.width / size);
+    return (x: number, y: number) => {
+      const px = Math.floor(x), py = Math.floor(y);
+      if (px < 0 || py < 0 || px >= editor.width || py >= editor.height) return undefined;
+      const tx = Math.floor(px / size), ty = Math.floor(py / size), key = ty * columns + tx;
+      let tile = tiles.get(key);
+      if (!tile) {
+        const rect = { x: tx * size, y: ty * size, width: Math.min(size, editor.width - tx * size), height: Math.min(size, editor.height - ty * size) };
+        tile = { rect, data: (node ? editor.flattenNode(node, rect) : editor.flatten(rect)).data };
+        tiles.set(key, tile);
+      }
+      const i = ((py - tile.rect.y) * tile.rect.width + px - tile.rect.x) * 4, data = tile.data;
+      if (!data[i + 3]) return undefined;
+      return `#${[data[i], data[i + 1], data[i + 2]].map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+    };
+  }
+  const sampleAt = (p: [number, number]) => inside(p) ? (sampleTile ?? ((x: number, y: number) => editor.sampleColor(x, y)))(p[0], p[1]) : undefined;
+  function movePick(p: [number, number], at: [number, number]) {
+    pickLatest = { p, at };
+    // Move the ring now; the color under it catches up on the next frame.
+    if (ring) { ring.style.left = `${at[0]}px`; ring.style.top = `${at[1]}px`; }
+    pickFrame ??= requestAnimationFrame(() => {
+      pickFrame = undefined;
+      const latest = pickLatest;
+      if (picking?.down && latest) picking = { ...picking, color: sampleAt(latest.p), at: latest.at };
+    });
+  }
+  function stopPick() {
+    if (pickFrame !== undefined) cancelAnimationFrame(pickFrame);
+    pickFrame = undefined; pickLatest = undefined; sampleTile = undefined;
+  }
   /** Lifting the eyedropper: the sampled color goes to the tool it was armed from, which is active again. */
   function finishPick(color: string | undefined) {
     const target = picking?.target ?? 'brush';
@@ -1123,8 +1162,13 @@
     </svg>
     {#if picking?.down && picking.at}
       <!-- The sampled color in a ring around the pointer: alternate segments over the canvas and over white. -->
-      <div class="eyedropper-ring" aria-hidden="true" style:left={`${picking.at[0]}px`} style:top={`${picking.at[1]}px`}
-        style:--sampled={picking.color ? (picking.color === INK ? inkPreview : picking.color) : 'transparent'}></div>
+      <div class="eyedropper-ring" bind:this={ring} aria-hidden="true" style:left={`${picking.at[0]}px`} style:top={`${picking.at[1]}px`}
+        style:--sampled={picking.color ? (picking.color === INK ? inkPreview : picking.color) : 'transparent'}>
+        <div class="eyedropper-ring-fill"></div>
+        <svg class="eyedropper-ring-dashes" viewBox="-30 -30 60 60">
+          {#each [30, 20] as radius}<circle class="ants-under" r={radius} vector-effect="non-scaling-stroke" /><circle class="ring-dash" r={radius} vector-effect="non-scaling-stroke" />{/each}
+        </svg>
+      </div>
     {/if}
     <SharedReferenceTool bind:this={referenceTool} bind:visible={referencesShown} {editor} disabled={saving || publishing} onnotice={(message) => notice = message} />
   </div>
@@ -1175,7 +1219,8 @@
   .visual-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .raster-selection { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
   /* Inner radius 2 min-box, ring 1 min-box wide: 8 segments alternate the color as is and the color over white. */
-  .eyedropper-ring { position: absolute; width: calc(var(--min-box) * 6); height: calc(var(--min-box) * 6); translate: -50% -50%; border-radius: 50%; pointer-events: none; z-index: 2;
+  .eyedropper-ring { position: absolute; width: calc(var(--min-box) * 6); height: calc(var(--min-box) * 6); translate: -50% -50%; pointer-events: none; z-index: 2; }
+  .eyedropper-ring-fill { position: absolute; inset: 0; border-radius: 50%;
     background: linear-gradient(var(--sampled), var(--sampled)), repeating-conic-gradient(#fff 0 45deg, transparent 45deg 90deg);
     -webkit-mask: radial-gradient(circle closest-side, transparent calc(100% * 2 / 3), #000 calc(100% * 2 / 3));
     mask: radial-gradient(circle closest-side, transparent calc(100% * 2 / 3), #000 calc(100% * 2 / 3)); }
@@ -1187,7 +1232,12 @@
   .selection-box { fill: none; stroke: #1c7ed6; stroke-width: 1.5px; }
   .handle { fill: #fff; stroke: #1c7ed6; stroke-width: 2px; pointer-events: all; cursor: grab; }
   @keyframes ants { to { stroke-dashoffset: -10; } }
-  @media (prefers-reduced-motion: reduce) { .ants { animation: none; } }
+  /* Dashed edges on both perimeters of the eyedropper ring, turning slowly. */
+  .eyedropper-ring-dashes { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; animation: ring-turn 12s linear infinite; }
+  .eyedropper-ring-dashes .ants-under { stroke-width: 3px; }
+  .ring-dash { fill: none; stroke: #111; stroke-width: 1.5px; stroke-dasharray: 5 4; }
+  @keyframes ring-turn { to { rotate: 360deg; } }
+  @media (prefers-reduced-motion: reduce) { .ants, .eyedropper-ring-dashes { animation: none; } }
   /* A page's tools fill an iPad row; the file name gives way on narrow screens so they stay one row. */
   @media (max-width: 900px) { .visual-title.page-title { display: none; } }
 </style>
