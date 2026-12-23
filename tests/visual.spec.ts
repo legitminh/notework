@@ -212,15 +212,29 @@ test('transform tool moves, rotates and asks before keeping content outside the 
     const long = (a: number, b: number) => Math.hypot(q[a][0] - q[b][0], q[a][1] - q[b][1]); return { angle: Math.round(Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]) * 180 / Math.PI) + 0, wide: Math.round(long(0, 1) / from.width * 100), tall: Math.round(long(0, 3) / from.height * 100) }; });
   const slider = page.getByRole('slider', { name: 'rotate', exact: true });
   await page.keyboard.press('l'); expect(await shape()).toEqual({ angle: 45, wide: 100, tall: 100 }); await expect(slider).toHaveAttribute('aria-valuenow', '45');
-  // Sizes go along the content's own directions, by a tenth of how it was.
-  for (const key of ['d', 'd', 'w']) await page.keyboard.press(key); expect(await shape()).toEqual({ angle: 45, wide: 120, tall: 110 });
-  for (const key of ['a', 's', 's']) await page.keyboard.press(key); expect(await shape()).toEqual({ angle: 45, wide: 110, tall: 90 });
-  await page.keyboard.press('h'); await page.keyboard.press('h'); expect((await shape()).angle).toBe(-45);
-  // Without snapping, holding turns smoothly.
-  await page.getByRole('button', { name: /snap to 45°: on$/ }).click(); await page.keyboard.down('l'); await page.waitForTimeout(700); await page.keyboard.up('l');
-  const { angle } = await shape(); expect(angle).toBeGreaterThan(-44); expect(angle % 45).not.toBe(0);
+  // It goes round and round, also with the slider's own buttons.
+  await page.keyboard.press('h'); await page.keyboard.press('h'); await expect(slider).toHaveAttribute('aria-valuenow', '315');
+  await page.getByRole('button', { name: /increase rotate/i }).click(); await expect(slider).toHaveAttribute('aria-valuenow', '0'); await page.getByRole('button', { name: /decrease rotate/i }).click(); await expect(slider).toHaveAttribute('aria-valuenow', '315');
+  await page.keyboard.press('l'); await page.keyboard.press('l');
+  // Sizes go along the content's own directions, by a tenth of how it was, and keep the box around it on whole pixels.
+  const box = () => canvas.evaluate((node) => { const q = (node as unknown as { visualEditor: { transform: { quad: [number, number][] } } }).visualEditor.transform.quad, side = (i: number) => q.map((p) => p[i]); return [Math.min(...side(0)), Math.min(...side(1)), Math.max(...side(0)) - Math.min(...side(0)), Math.max(...side(1)) - Math.min(...side(1))]; });
+  const whole = (value: number) => expect(Math.abs(value - Math.round(value))).toBeLessThan(1e-6);
+  const near = async (angle: number, wide: number, tall: number) => { const now = await shape(); expect(now.angle).toBe(angle); expect(Math.abs(now.wide - wide)).toBeLessThanOrEqual(8); expect(Math.abs(now.tall - tall)).toBeLessThanOrEqual(8); };
+  for (const key of ['i', 'i']) await page.keyboard.press(key); await near(45, 120, 100); whole((await box())[2]);
+  await page.keyboard.press('o'); await page.keyboard.press('o'); const taller = await shape(); expect(taller.tall).toBeGreaterThan(100); whole((await box())[3]);
+  await page.keyboard.press('u'); await page.keyboard.press('y'); expect((await shape()).wide).toBeLessThan(taller.wide); expect((await shape()).tall).toBeLessThan(taller.tall);
+  // Moves go by whole pixels, and two at once diagonally.
+  const [left, top] = await box(); await page.keyboard.press('d'); await page.keyboard.press('d'); await page.keyboard.press('s'); const moved = await box(); whole(moved[0]); whole(moved[1]); expect(moved[0] - left).toBeGreaterThan(1); expect(moved[1]).toBeGreaterThan(top);
+  await page.keyboard.press('w'); await page.keyboard.press('a'); expect((await box())[0]).toBeCloseTo(moved[0] - 1, 6); expect((await box())[1]).toBeCloseTo(moved[1] - 1, 6);
+  // ⌘ or Ctrl tapped alone switches snapping; undo is not a tap. Without it, holding is smooth and ever faster.
+  const magnet = (on: boolean) => expect(page.getByRole('button', { name: `snapping: ${on ? 'on' : 'off'}` })).toBeVisible();
+  await magnet(true); await page.keyboard.down('ControlOrMeta'); await magnet(false); await page.waitForTimeout(350); await page.keyboard.up('ControlOrMeta'); await magnet(true);
+  await page.keyboard.press('ControlOrMeta'); await magnet(false); await page.keyboard.press('l'); expect((await shape()).angle).toBe(46);
+  await page.keyboard.down('l'); await page.waitForTimeout(700); await page.keyboard.up('l'); expect((await shape()).angle).toBeGreaterThan(50);
   await page.getByRole('button', { name: /reset$/ }).click(); expect(await shape()).toEqual({ angle: 0, wide: 100, tall: 100 });
   await page.keyboard.press('k'); expect(await shape()).toEqual({ angle: 0, wide: 110, tall: 110 }); await page.keyboard.press('j'); expect(await shape()).toEqual({ angle: 0, wide: 100, tall: 100 });
+  await page.keyboard.down('k'); await page.waitForTimeout(700); await page.keyboard.up('k'); const { wide } = await shape(); expect(wide).toBeGreaterThan(112); expect((await box())[2] % 1).not.toBe(0);
+  await page.getByRole('button', { name: /reset$/ }).click(); await page.keyboard.press('ControlOrMeta'); await magnet(true);
   await drag(page, canvas, [[80, 100], [380, 100]]);
   await page.keyboard.press('Escape');
   await expect(button(page, 'crop to canvas')).toBeVisible();
