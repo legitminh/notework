@@ -1949,7 +1949,7 @@
       {#if renameError}<StorageNotice error={renameError} />{/if}
       <div class="editor-controls">
         <Control onclick={() => renameForm.requestSubmit()} disabled={busy || loading}>rename and update links</Control>
-        <Control onclick={() => renameDialog.close()} disabled={busy || loading}>cancel</Control>
+        <Control exit aria-label="cancel" onclick={() => renameDialog.close()} disabled={busy || loading} />
       </div>
     </form>
   </dialog>
@@ -1972,7 +1972,7 @@
     <h2 id="delete-heading">delete {deleteTarget?.name}?</h2>
     <p class="muted">{deleteTarget?.missing ? 'this removes the missing resource and its saved links from Notework.' : deleteTarget?.kind === 'directory' ? 'this permanently deletes the folder and everything inside it.' : 'this permanently deletes the file.'}</p>
     <div class="editor-controls">
-      <Control onclick={() => deleteDialog.close()} disabled={busy || loading}>cancel</Control>
+      <Control exit aria-label="cancel" onclick={() => deleteDialog.close()} disabled={busy || loading} />
       <Control onclick={deleteCurrent} disabled={busy || loading}>delete {deleteTarget?.kind === 'directory' ? 'folder' : 'file'}</Control>
     </div>
   </dialog>
@@ -1981,7 +1981,7 @@
     <h2 id="delete-many-heading">delete {itemCount(selection?.length ?? 0)}?</h2>
     <p class="muted">this permanently deletes {selection?.length === 1 ? `“${selection[0].name}”` : 'the selected files and folders'}{selection?.some((node) => node.kind === 'directory') ? ', including everything inside the folders' : ''}.</p>
     <div class="editor-controls">
-      <Control onclick={() => deleteManyDialog.close()} disabled={busy || loading}>cancel</Control>
+      <Control exit aria-label="cancel" onclick={() => deleteManyDialog.close()} disabled={busy || loading} />
       <Control onclick={deleteSelection} disabled={busy || loading}>delete {itemCount(selection?.length ?? 0)}</Control>
     </div>
   </dialog>
@@ -1996,7 +1996,7 @@
       <div class="editor-controls">
         <Control onclick={() => answerOpen(true)} disabled={busy || loading}>add to home</Control>
         <Control onclick={() => answerOpen(false)} disabled={busy || loading}>{request.kind === 'directory' ? 'open only' : 'edit only'}</Control>
-        <Control onclick={skipOpen} disabled={busy}>cancel</Control>
+        <Control exit aria-label="cancel" onclick={skipOpen} disabled={busy} />
       </div>
     {/if}
   </dialog>
@@ -2005,7 +2005,7 @@
     <h2 id="drop-heading">allow Notework to edit {pendingDrop?.target.name}/?</h2>
     <p class="muted">copying {pendingDrop?.items.length === 1 ? `“${pendingDrop.items[0].name}”` : `${pendingDrop?.items.length ?? 0} items`} into this folder on your computer needs permission to change it.</p>
     <div class="editor-controls">
-      <Control onclick={() => dropDialog.close()} disabled={busy || loading}>cancel</Control>
+      <Control exit aria-label="cancel" onclick={() => dropDialog.close()} disabled={busy || loading} />
       <Control onclick={allowDrop} disabled={busy || loading}>allow and copy</Control>
     </div>
   </dialog>

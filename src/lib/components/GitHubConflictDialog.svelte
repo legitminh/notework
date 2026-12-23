@@ -35,7 +35,7 @@
     <GitHubConflictVersion bind:this={upstream} blob={conflict.upstream} path={conflict.path} label="GitHub version"
       {stylusOnly} {autosaveMs} disabled={busy} onChoose={() => { void choose(upstream); }} />
   </div>
-  <Control disabled={busy} onclick={() => onChoose()}>cancel</Control>
+  <Control exit aria-label="cancel" disabled={busy} onclick={() => onChoose()} />
 </dialog>
 
 <style>

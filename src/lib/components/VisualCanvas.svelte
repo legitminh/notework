@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { get_input_frame, active_input_frame, min_box, HorizontalSlider, BoundedText, TextBox, NumberBox, resize_pause } from '@legitminh/keyflow';
+  import { get_input_frame, active_input_frame, min_box, HorizontalSlider, BoundedText, TextBox, NumberBox, HoldLayer, StaticButton } from '@legitminh/keyflow';
   import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, isFolder, ROOT_ID, type LayerEffect, type LayerEffectKind, type LayerNode, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
-    rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
+    growQuad, quadAngle, rectQuad, translateQuad, turnQuad, moveCorner, moveEdge, edgeMidpoint,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
-  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, ToolPane, type ToolPaneController } from 'visual.editor/keyflow';
+  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, ToolPane, TransformTools, type ToolPaneController } from 'visual.editor/keyflow';
   import Control from './Control.svelte';
   import ToolIcon from './ToolIcon.svelte';
   import ColorPalette, { fitPalette } from './ColorPalette.svelte';
@@ -17,6 +17,7 @@
   import StorageNotice from './StorageNotice.svelte';
   import { preserveContentFocus } from '../editor-focus';
   import { shortcutScope } from '../shortcut-scope.svelte';
+  import { hasCanvasKeys, removeCanvas, settleCanvasKeys, useCanvas, type CanvasKeys } from '../canvas-keys.svelte';
   import { WritePermissionRequired } from '../wiki';
   import { GitHubEditCancelled } from '../github/repository';
   import { draftQueue } from '../github/storage';
@@ -125,6 +126,16 @@
     if (change !== 'content' || !gesture) { refreshDirty(); schedule(); }
     if (page && (change === 'content' || change === 'history')) fitPage();
   });
+
+  /** The fixed keys go to the canvas that was used last. */
+  const canvasKeys: CanvasKeys = { bar: () => toolbar }, keyed = $derived(hasCanvasKeys(canvasKeys));
+  onMount(() => {
+    const used = (event: Event) => { const at = event.target as Node; if (toolbar?.closest('.visual-bar')?.contains(at) || viewport?.contains(at)) useCanvas(canvasKeys); };
+    useCanvas(canvasKeys);
+    window.addEventListener('pointerdown', used, true); window.addEventListener('focusin', used, true);
+    return () => { window.removeEventListener('pointerdown', used, true); window.removeEventListener('focusin', used, true); removeCanvas(canvasKeys); };
+  });
+  $effect(() => { void shortcutScope.dialog; untrack(settleCanvasKeys); });
 
   function redraw() { viewVersion++; renderer?.request(); }
   function portal(element: HTMLElement, target?: HTMLElement) {
@@ -290,7 +301,7 @@
       if (keep === undefined) return false;
       editor.commitTransformSession(keep);
     } else editor.commitTransformSession(true);
-    transformTool = false; resetTransformSliders(); redraw();
+    transformTool = false; redraw();
     return true;
   }
   let lastPaintTool: 'brush' | 'eraser' = editor.state.tool === 'eraser' ? 'eraser' : 'brush';
@@ -360,11 +371,10 @@
     // Re-selecting the active brush/eraser opens its panel; coming back from pan/transform only switches.
     const reselect = !wasPicking && !panTool && !transformTool && next === editor.state.tool;
     if (next === 'transform') {
-      // Pressing Transform again turns it off (committing, or asking about content outside the canvas).
-      if (transformTool) { if (await finishTransform()) syncInputOptions(); return; }
+      if (transformTool) return;
       panTool = false;
       if (!editor.beginTransformSession(allCanvas)) { notice = allCanvas ? 'the canvas is empty.' : 'nothing to transform on this layer.'; return; }
-      transformTool = true; resetTransformSliders(); notice = ''; redraw(); return;
+      transformTool = true; notice = ''; redraw(); return;
     }
     if (!await finishTransform()) return;
     if (next === 'pan') { panTool = !panTool; syncInputOptions(); return; }
@@ -387,27 +397,17 @@
     allCanvas = !allCanvas;
     await chooseTool('transform');
   }
-  // Temporary toolbar sliders while transforming. Rotation is absolute for the session; scale is a
-  // relative nudge (½×–2×, logarithmic) that snaps back to 0 after each adjustment.
-  let rotation = $state(0), lastRotation = 0, scaleStep = $state(0), lastScale = 0;
-  function resetTransformSliders() { rotation = 0; lastRotation = 0; scaleStep = 0; lastScale = 0; }
-  $effect(() => {
-    const value = rotation;
-    untrack(() => {
-      if (!editor.transform || value === lastRotation) { lastRotation = value; return; }
-      editor.setTransformQuad(rotateQuad(editor.transform.quad, (value - lastRotation) * Math.PI / 180, quadCenter(editor.transform.quad)));
-      lastRotation = value; redraw();
-    });
-  });
-  $effect(() => {
-    const value = scaleStep;
-    untrack(() => {
-      if (!editor.transform || value === lastScale) { lastScale = value; return; }
-      editor.setTransformQuad(scaleQuad(editor.transform.quad, 2 ** (value - lastScale)));
-      lastScale = value; redraw();
-    });
-  });
-  function settleScale() { setTimeout(() => { lastScale = 0; scaleStep = 0; }, 0); }
+  /** Everything the transform toolbar does is worked out from the quad, so the angle also follows its handles. */
+  const angle = $derived(read(selectionVersion, viewVersion, revision, editor.transform ? quadAngle(editor.transform.quad) : 0));
+  function reshape(change: (quad: Quad, from: Rect) => Quad) {
+    if (!editor.transform || gesture) return;
+    editor.setTransformQuad(change(editor.transform.quad, editor.transform.from)); redraw();
+  }
+  /** Escape keeps the result. While it asks about content outside the canvas, Escape goes on transforming. */
+  async function leaveTransform() {
+    if (outsidePrompt) { outsidePrompt.resolve(undefined); return; }
+    if (await finishTransform()) { syncInputOptions(); await tick(); focusToolbar(); }
+  }
 
   function zoomBy(factor: number) { if (page) { pageZoom(pageRatio * factor); return; } view.zoomAt(view.zoom * factor); redraw(); }
   function fit() { if (page) { pageZoom(1); return; } view.fit(); redraw(); }
@@ -798,11 +798,10 @@
       if (modal && (!modal.contains(toolbar!) || !(target instanceof Node) || !toolbar?.closest('.image-editor')?.contains(target))) return;
       if (event.isComposing || event.altKey || (target instanceof HTMLElement && (target.isContentEditable || target.matches('input,textarea,select')))) return;
       const key = event.key.toLowerCase(), primary = event.ctrlKey || event.metaKey;
-      if (primary && ['s', 'b', 'z', 'y'].includes(key)) {
+      if (primary && ['s', 'b'].includes(key)) {
         event.preventDefault(); event.stopImmediatePropagation(); if (event.repeat) return;
-        if (key === 's') void save(); else if (key === 'b') void chooseTool('brush');
-        else if (key === 'y' || event.shiftKey) redo(); else undo();
-      } else if (key === 'escape' && !usingTools) { event.preventDefault(); input.reset(); editor.deselect(); trace = []; focusToolbar(); }
+        if (key === 's') void save(); else void chooseTool('brush');
+      } else if (key === 'escape' && !usingTools && !transformTool) { event.preventDefault(); input.reset(); editor.deselect(); trace = []; focusToolbar(); }
       else if ((key === 'delete' || key === 'backspace') && editor.selection) { event.preventDefault(); clearSelection(); }
       else if (key === ' ' && document.activeElement === viewport) { event.preventDefault(); space = true; syncInputOptions(); }
     };
@@ -965,11 +964,33 @@
   <Control glide onclick={() => editor.setState({ eyedropper: 'layer' })} aria-pressed={eyedropperSource === 'layer'}>active layer</Control>
 {/snippet}
 
-<!-- A menu glide can release the scale slider anywhere; settle the relative nudge then too. -->
-<svelte:window onpointerup={() => { if (transformTool && scaleStep !== 0) settleScale(); }} />
+<!-- Keyflow takes the keys, so the browser does not act on them too. The sheet shows only while the modifier is held. -->
+{#if keyed}
+  <HoldLayer keys="mod">
+    {#snippet children(held)}
+      <section class="shortcut-sheet" class:held aria-label="shortcuts" aria-hidden={!held}>
+        <StaticButton keys="z" on_close={undo}>undo</StaticButton>
+        <HoldLayer keys="shift"><StaticButton keys="z" on_close={redo}>redo</StaticButton></HoldLayer>
+      </section>
+    {/snippet}
+  </HoldLayer>
+{/if}
 <div class="visual-bar drawing-bar" class:layer-view-open={layerViewOpen}>
-  <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label="drawing toolbar" tabindex="-1" bind:this={toolbar}
+  <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label={transformTool ? 'transform tools' : 'drawing toolbar'} tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === viewport}>
+    {#if transformTool}
+      <TransformTools registered={keyed} {angle} onturn={(to) => reshape((quad) => turnQuad(quad, to))} onsize={(axis, up) => reshape((quad, from) => growQuad(from, quad, axis, up))}
+        onreset={() => reshape((_quad, from) => rectQuad(from))}
+        onexit={() => { void leaveTransform(); }}>
+        <Control onclick={() => { void toggleAllCanvas(); }} aria-pressed={allCanvas}>all canvas</Control>
+        {#if outsidePrompt}
+          <span class="outside-prompt" role="alertdialog" aria-label="content outside the canvas">keep content moved outside the canvas?</span>
+          <Control onclick={() => outsidePrompt?.resolve(true)}>keep outside</Control>
+          <Control onclick={() => outsidePrompt?.resolve(false)}>crop to canvas</Control>
+          <Control onclick={() => outsidePrompt?.resolve(undefined)}>keep transforming</Control>
+        {/if}
+      </TransformTools>
+    {:else}
     <span class="visual-title" class:page-title={page} class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
     <Control onclick={() => { usingTools = true; void editorMenu?.enter(); }} aria-label="editor" title="editor settings"><ToolIcon name="settings" /></Control>
     {#if onExit}<Control persistent onclick={() => { void save(true); }} disabled={saving || publishing}>exit</Control>{/if}
@@ -993,25 +1014,14 @@
     <Control glide onclick={() => { void chooseTool('eraser'); }} disabled={folderActive} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
-    {#if transformTool}
-      <span class="transform-slider"><span class="menu-label" use:resize_pause>rotate {rotation}°</span><HorizontalSlider glide terminal bind:value={rotation} min={-180} max={180} step={1} speed={90} label="rotate" /></span>
-      <span class="transform-slider" role="presentation" onpointerup={settleScale} onkeyup={settleScale} onpointercancel={settleScale}>
-        <span class="menu-label" use:resize_pause>scale ×{(2 ** scaleStep).toFixed(2)}</span><HorizontalSlider glide terminal bind:value={scaleStep} min={-1} max={1} step={0.01} speed={1} label="scale" />
-      </span>
-      <Control onclick={() => { void toggleAllCanvas(); }} aria-pressed={allCanvas}>all canvas</Control>
-    {:else if selection}
+    {#if selection}
       <Control onclick={clearSelection} disabled={saving || publishing} aria-label={activeLayer?.vector ? 'clear selected strokes' : 'clear selected pixels'}>clear</Control><Control onclick={() => editor.deselect()}>deselect</Control>
     {/if}
-    {#if outsidePrompt}
-      <span class="outside-prompt" role="alertdialog" aria-label="content outside the canvas">keep content moved outside the canvas?</span>
-      <Control onclick={() => outsidePrompt?.resolve(true)}>keep outside</Control>
-      <Control onclick={() => outsidePrompt?.resolve(false)}>crop to canvas</Control>
-      <Control onclick={() => outsidePrompt?.resolve(undefined)}>keep transforming</Control>
-    {/if}
-    <Control onclick={undo} disabled={!canUndo || saving || publishing} aria-label="undo" title="undo (Ctrl+Z)"><ToolIcon name="undo" /></Control>
-    <Control onclick={redo} disabled={!canRedo || saving || publishing} aria-label="redo" title="redo (Ctrl+Shift+Z)"><ToolIcon name="redo" /></Control>
+    <Control bare onclick={undo} disabled={!canUndo || saving || publishing} aria-label="undo"><ToolIcon name="undo" /></Control>
+    <Control bare onclick={redo} disabled={!canRedo || saving || publishing} aria-label="redo"><ToolIcon name="redo" /></Control>
     {#if layered}<Control glide onclick={() => { usingTools = true; void layerMenu?.enter(); }} aria-label="layer" title={layerTitle ? `layers · ${layerTitle}` : 'layers'}><ToolIcon name="layer" /></Control>{/if}
     {#if onExport}<Control onclick={() => onExport?.()} disabled={saving || publishing} aria-label="export"><ToolIcon name="export" /></Control>{/if}
+    {/if}
     <span class="visually-hidden" role="status">{statusText}{notice ? ` · ${notice}` : ''}</span>
   </div>
 
