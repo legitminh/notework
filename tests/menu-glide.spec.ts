@@ -117,7 +117,7 @@ test('transform: press Transform and glide onto the rotate thumb to rotate', asy
   await page.mouse.move(x + box.width * 0.25, y, { steps: 8 });
   await page.mouse.up();
   await expect(slider).toHaveAttribute('aria-valuenow', /^[1-9]/);
-  await expect(button(page, 'transform')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'finish the transform')).toBeVisible();
 });
 
 test('pressing and dragging across toolbar and menu controls never selects their text', async ({ page }) => {

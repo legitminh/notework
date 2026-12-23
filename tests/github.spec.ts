@@ -475,6 +475,13 @@ for (const format of ['png', 'jpeg', 'ora']) {
     await expect.poll(pixel).toEqual(before);
     await remoteCanvas.press('ControlOrMeta+Shift+z');
     await expect.poll(pixel).toEqual([32,39,51,255]);
+    // Both versions can be transformed at once: the fixed keys go to the one used last, and Escape leaves only its tool.
+    await local.getByRole('button', { name: 'transform', exact: true }).click(); await remote.getByRole('button', { name: 'transform', exact: true }).click();
+    const turned = (part: Locator) => expect(part.getByRole('slider', { name: 'rotate', exact: true }));
+    await page.keyboard.press('l'); await turned(remote).toHaveAttribute('aria-valuenow', '45'); await turned(local).toHaveAttribute('aria-valuenow', '0');
+    await page.keyboard.press('h'); await page.keyboard.press('Escape'); await turned(remote).toHaveCount(0); await expect(dialog).toBeVisible(); await turned(local).toHaveCount(1);
+    await local.getByRole('button', { name: 'finish the transform', exact: true }).click(); await turned(local).toHaveCount(0);
+    await expect.poll(pixel).toEqual([32,39,51,255]);
     // Keeping a version must flush the unsaved strokes without an extra Save action.
     await remote.getByRole('button', { name: 'keep GitHub version', exact: true }).click();
     await expect(dialog).toHaveCount(0);

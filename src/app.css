@@ -233,9 +233,8 @@ button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-tou
 /* The unsaved dot always keeps its space, so the first stroke does not widen the title and reflow the toolbar under the pen. */
 .visual-title::after { content: '•'; margin-left: 4px; opacity: 0; }
 .visual-title.unsaved::after { opacity: .7; }
-.transform-slider { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; }
-.transform-slider .keyflow-slider { padding: 0 .25rem; gap: .4rem; }
-.transform-slider [role=slider] { min-width: 7rem; }
+.shortcut-sheet { position: fixed; z-index: 20; bottom: 40px; right: 10px; display: flex; flex-direction: column; padding: 8px 14px; border: 1px solid var(--tertiary); border-radius: 10px; background: var(--background); visibility: hidden; }
+.shortcut-sheet.held { visibility: visible; }
 .menu-label { margin: 0; }
 .tool-stream .keyflow-subkeyframe { flex-basis: 100% !important; }
 /* Each creation button shares its line with the paths it creates. */

@@ -144,6 +144,6 @@
   {/if}
   <div class="picker-footer">
     <Control class="picker-button" onclick={confirm} disabled={busy || !selected.length}>observe selection{selected.length ? ` (${selected.length})` : ''}</Control>
-    <Control class="picker-button" onclick={onCancel} disabled={busy}>cancel</Control>
+    <Control exit aria-label="cancel" class="picker-button" onclick={onCancel} disabled={busy} />
   </div>
 </dialog>

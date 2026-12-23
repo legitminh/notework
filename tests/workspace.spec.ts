@@ -3341,17 +3341,9 @@ test('Keyflow picker shortcuts are scoped, disabled actions stay unregistered, a
   for (const key of (await browse.locator('.pending_route').innerText()).trim()) await page.keyboard.press(key);
   await expect(picker.getByRole('checkbox', { name: 'select Documents folder', exact: true })).toBeVisible();
   const cancel = picker.getByRole('button', { name: 'cancel', exact: true });
-  await cancel.scrollIntoViewIfNeeded();
-  await expect(cancel.locator('.pending_route')).not.toHaveText('');
-  // Scrolling can reassign shortcuts for a moment; read the route once it has settled.
-  let route = '';
-  await expect.poll(async () => {
-    const previous = route;
-    route = (await cancel.locator('.pending_route').innerText()).trim();
-    await page.waitForTimeout(100);
-    return route !== '' && route === previous && route === (await cancel.locator('.pending_route').innerText()).trim();
-  }).toBe(true);
-  for (const key of route) await page.keyboard.press(key);
+  // The exit is ⎋ and has no other key.
+  await expect(cancel).toHaveText('⎋');
+  await page.keyboard.press('Escape');
   await expect(picker).not.toBeVisible();
   await expect(button(page, 'app settings').locator('.pending_route')).not.toHaveText('');
   expect(errors).toEqual([]);

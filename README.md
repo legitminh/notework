@@ -268,11 +268,12 @@ When you open a document you get one toolbar above the canvas. It holds the **ti
 * **Raster layers** paint with a Krita-style brush engine: opacity, flow, hardness, spacing, and pressure for size, opacity and flow. The eraser removes pixels.
 * **Vector layers** store strokes. The eraser removes whole strokes, and the **lasso** selects only strokes that lie entirely inside it.
 * **Lasso** draws a high-contrast selection outline. Drag inside it or by its corners to move or resize the selected content. **Clear** deletes it. Press **Lasso** again to go back to the brush or eraser you were using; the selection stays.
-* **Transform** acts on the lasso selection, or on the whole active layer if nothing is selected. Turn on **All canvas** to transform every layer at once. Press **Transform** again to apply the transform and turn the tool off.
+* **Transform** acts on the lasso selection, or on the whole active layer if nothing is selected. Turn on **All canvas** to transform every layer at once. Its actions replace the toolbar; **⎋** (Escape) applies the transform and brings the tools back.
   * Drag a corner to stretch or shear (perspective).
   * Drag an edge midpoint to scale along that axis.
   * Drag inside to move.
-  * While Transform is active, the toolbar also shows a **Rotate** slider and a **Scale** slider. The Scale slider ranges from ½× to 2× and returns to 1× after each adjustment.
+  * Rotate with `h` and `l` or the slider, by 45° unless the magnet is off. Make it larger with `k` (all), `d` (↔) and `w` (↕), and smaller with `j`, `a` and `s`; ↔ and ↕ are the content's own directions from before it was turned. Every action can be held.
+  * **Reset** goes back to how the content was when you chose the tool.
   * If content ends up outside the canvas, leaving the tool asks whether to keep it outside, crop it to the canvas, or keep transforming.
   * The whole transform is one undo step.
 * **Layer**: active layer, add raster or vector layers, delete, show/hide, raise/lower, an opacity slider, and rename. Layer changes are undoable along with painting. Undo stores only the 128 px tiles each operation touched, capped by `history` frames and `history_mb`.

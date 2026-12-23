@@ -206,10 +206,27 @@ test('transform tool moves, rotates and asks before keeping content outside the 
   await drag(page, canvas, [[40, 100], [120, 100]]);
   await button(page, 'transform').click();
   await expect(page.getByRole('slider', { name: 'rotate', exact: true })).toBeVisible();
-  await expect(page.getByRole('slider', { name: 'scale', exact: true })).toBeVisible();
+  // The tool's actions replace the toolbar, and its keys are fixed.
+  await expect(button(page, 'brush 1')).toHaveCount(0); await expect(button(page, 'finish the transform')).toHaveText('⎋');
+  const shape = () => canvas.evaluate((node) => { const { transform: { quad: q, from } } = (node as unknown as { visualEditor: { transform: { quad: [number, number][]; from: { width: number; height: number } } } }).visualEditor;
+    const long = (a: number, b: number) => Math.hypot(q[a][0] - q[b][0], q[a][1] - q[b][1]); return { angle: Math.round(Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]) * 180 / Math.PI) + 0, wide: Math.round(long(0, 1) / from.width * 100), tall: Math.round(long(0, 3) / from.height * 100) }; });
+  const slider = page.getByRole('slider', { name: 'rotate', exact: true });
+  await page.keyboard.press('l'); expect(await shape()).toEqual({ angle: 45, wide: 100, tall: 100 }); await expect(slider).toHaveAttribute('aria-valuenow', '45');
+  // Sizes go along the content's own directions, by a tenth of how it was.
+  for (const key of ['d', 'd', 'w']) await page.keyboard.press(key); expect(await shape()).toEqual({ angle: 45, wide: 120, tall: 110 });
+  for (const key of ['a', 's', 's']) await page.keyboard.press(key); expect(await shape()).toEqual({ angle: 45, wide: 110, tall: 90 });
+  await page.keyboard.press('h'); await page.keyboard.press('h'); expect((await shape()).angle).toBe(-45);
+  // Without snapping, holding turns smoothly.
+  await page.getByRole('button', { name: /snap to 45°: on$/ }).click(); await page.keyboard.down('l'); await page.waitForTimeout(700); await page.keyboard.up('l');
+  const { angle } = await shape(); expect(angle).toBeGreaterThan(-44); expect(angle % 45).not.toBe(0);
+  await page.getByRole('button', { name: /reset$/ }).click(); expect(await shape()).toEqual({ angle: 0, wide: 100, tall: 100 });
+  await page.keyboard.press('k'); expect(await shape()).toEqual({ angle: 0, wide: 110, tall: 110 }); await page.keyboard.press('j'); expect(await shape()).toEqual({ angle: 0, wide: 100, tall: 100 });
   await drag(page, canvas, [[80, 100], [380, 100]]);
-  await button(page, 'brush 1').click();
+  await page.keyboard.press('Escape');
   await expect(button(page, 'crop to canvas')).toBeVisible();
+  // Escape again goes on transforming.
+  await page.keyboard.press('Escape'); await expect(button(page, 'crop to canvas')).toHaveCount(0); await expect(slider).toBeVisible();
+  await page.keyboard.press('Escape');
   await button(page, 'crop to canvas').click();
   await expect.poll(() => alpha(canvas, 390, 100)).toBe(255);
   expect(await canvas.evaluate((node) => { const b = (node as unknown as { visualEditor: { activeLayer: { raster: { bounds(): { x: number; width: number } } } } }).visualEditor.activeLayer.raster.bounds(); return b.x + b.width; })).toBe(400);
@@ -228,7 +245,7 @@ test('vector lasso selects strokes fully inside, then Transform moves only them'
   expect(await canvas.evaluate((node) => (node as unknown as { visualEditor: { selection?: { strokeIds?: Set<string> } } }).visualEditor.selection?.strokeIds?.size)).toBe(1);
   await button(page, 'transform').click();
   await drag(page, canvas, [[50, 30], [50, 90]]);
-  await button(page, 'brush 1').click();
+  await button(page, 'finish the transform').click();
   const ys = await canvas.evaluate((node) => (node as unknown as { visualEditor: { activeLayer: { vector: { strokes: { points: number[] }[] } } } }).visualEditor.activeLayer.vector.strokes.map((stroke) => Math.round(stroke.points[1])).sort((a, b) => a - b));
   expect(Math.abs(ys[0] - 90)).toBeLessThanOrEqual(2); expect(Math.abs(ys[1] - 150)).toBeLessThanOrEqual(2);
 });
@@ -266,7 +283,7 @@ test('visual editor settings are Keyflow controls: number boxes, sliders, toggle
   expect(Math.abs(height - minBox)).toBeLessThanOrEqual(2);
 });
 
-test('pressing Lasso or Transform again turns it off', async ({ page }) => {
+test('pressing Lasso again turns it off, and Escape finishes Transform', async ({ page }) => {
   await createVisual(page, 'toggles');
   const canvas = await openMain(page, 'toggles');
   const tool = () => canvas.evaluate((node) => (node as unknown as { visualEditor: { state: { tool: string } } }).visualEditor.state.tool);
@@ -280,14 +297,14 @@ test('pressing Lasso or Transform again turns it off', async ({ page }) => {
   await button(page, 'brush 1').click();
   await button(page, 'transform').click();
   await expect(page.getByRole('slider', { name: 'rotate', exact: true })).toBeVisible();
-  await button(page, 'transform').click();
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('slider', { name: 'rotate', exact: true })).toHaveCount(0);
   await expect(button(page, 'transform')).toHaveAttribute('aria-pressed', 'false');
   expect(await tool()).toBe('brush');
   // Moving content off the canvas still asks before Transform turns off.
   await button(page, 'transform').click();
   await drag(page, canvas, [[200, 100], [390, 100]]);
-  await button(page, 'transform').click();
+  await button(page, 'finish the transform').click();
   await expect(button(page, 'crop to canvas')).toBeVisible();
   await button(page, 'crop to canvas').click();
   await expect(button(page, 'transform')).toHaveAttribute('aria-pressed', 'false');
@@ -390,4 +407,18 @@ test('tool panes have an exit on top, another after the content only while they 
     const trigger = button(page, list); if (!await trigger.count()) continue;
     await trigger.first().click(); expect({ list, changes: (await watch(pane)).changes }).toEqual({ list, changes: 0 }); await page.keyboard.press('Escape');
   }
+});
+
+test('undo and redo are icons for the pointer beside ⌘Z and ⌘⇧Z, and shortcuts show only while the modifier is held', async ({ page }) => {
+  await createVisual(page, 'history');
+  const canvas = await openMain(page, 'history'), sheet = page.locator('.shortcut-sheet');
+  await drag(page, canvas, [[40, 100], [120, 100]]); expect(await alpha(canvas, 80, 100)).toBe(255);
+  for (const name of ['undo', 'redo']) expect((await button(page, name).textContent())!.trim()).toBe('');
+  await expect(sheet).toBeHidden(); await page.keyboard.down('ControlOrMeta'); await expect(sheet).toBeVisible();
+  await page.keyboard.press('z'); await expect.poll(() => alpha(canvas, 80, 100)).toBe(0);
+  await page.keyboard.press('y'); expect(await alpha(canvas, 80, 100)).toBe(0);
+  await page.keyboard.press('Shift+z'); await expect.poll(() => alpha(canvas, 80, 100)).toBe(255);
+  await page.keyboard.up('ControlOrMeta'); await expect(sheet).toBeHidden();
+  await button(page, 'undo').click(); await expect.poll(() => alpha(canvas, 80, 100)).toBe(0);
+  await button(page, 'redo').click(); await expect.poll(() => alpha(canvas, 80, 100)).toBe(255);
 });
