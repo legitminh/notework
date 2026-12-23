@@ -3,6 +3,7 @@ import {
   encodePng, BRUSH_EXTENSION, VISUAL_EXTENSION, DEFAULT_BRUSH, DEFAULT_ERASER, type Brush
 } from 'visual.editor';
 import type { CanvasSize } from './canvas-size';
+import { DRAWING_COMPRESSION } from './drawing';
 import type { LocalFile } from './filesystem';
 import { isMissing } from './filesystem';
 import { writeResourceContent } from './resource-content';
@@ -188,6 +189,7 @@ export async function openVisualDocument(context: VisualContext): Promise<Opened
   for await (const entry of context.folder.values()) existing.push(entry.name);
   const editor = await VisualEditor.open(text, { read: (reference) => readReference(context, reference) },
     { base: visualBase(context.handle.name), existing });
+  editor.compression = DRAWING_COMPRESSION;
   const library = await listLibraryBrushes(context.workspace);
   for (const item of library) editor.addBrush(item.reference, item.brush, false);
   const missingBrushes: string[] = [];

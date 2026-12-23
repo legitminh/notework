@@ -5,7 +5,7 @@
   import ImageLoading from './ImageLoading.svelte';
   import StorageNotice from './StorageNotice.svelte';
   import { exportLayers, importLayers, type ImageDocument } from '../images';
-  import type { Point } from '../drawing';
+  import { DRAWING_COMPRESSION, type Point } from '../drawing';
 
   /** PNG/JPEG/HEIC/ORA images edited through the visual.editor engine; saved back in their own format. */
   let { name, initial, initialDraft = false, stylusOnly, autosaveMs, onSave, onCommit, onExit, onDelete, onExport, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
@@ -40,6 +40,7 @@
         const created = VisualEditor.fromImages(name.replace(/\.[^.]+$/, ''), initial.width, initial.height, layers);
         // Keep the image editor's familiar defaults: a 3 px pen and 16 px eraser.
         created.setState({ brushSize: 3, eraserSize: 16 });
+        created.compression = DRAWING_COMPRESSION;
         editor = created;
       } catch (cause) { if (active) error = cause; }
     })();

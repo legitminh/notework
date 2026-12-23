@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { VisualEditor } from 'visual.editor';
   import VisualCanvas from './VisualCanvas.svelte';
-  import { DRAWING_PAGE_HEIGHT, DRAWING_WIDTH, drawingBottom, type Drawing, type Point } from '../drawing';
+  import { DRAWING_COMPRESSION, DRAWING_PAGE_HEIGHT, DRAWING_WIDTH, drawingBottom, type Drawing, type Point } from '../drawing';
   import { readPageTools, savePageTools } from '../drawing-colors';
 
   /**
@@ -28,6 +28,7 @@
   function createEditor() {
     const strokes = [...initial];
     const page = VisualEditor.vectorPage(name.replace(/\.svg$/i, ''), DRAWING_WIDTH, drawingBottom(strokes) + DRAWING_PAGE_HEIGHT, strokes);
+    page.compression = DRAWING_COMPRESSION;
     const tools = readPageTools();
     page.setState({ ...tools.state, tool: 'brush' });
     page.setConfig({ palette: tools.palette });

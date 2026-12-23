@@ -529,7 +529,7 @@ test('SVG drawing conflicts use drawing editors and keep the selected edited str
   await local.getByRole('button', { name: 'keep your version', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => repo.messages).toEqual([`edit: ${name}`]);
-  expect(repo.content(name)?.match(/data-points=/g)).toHaveLength(2);
+  expect(repo.content(name)?.match(/<path /g)).toHaveLength(2);
 });
 
 test('repeated saves keep a recoverable draft; Exit shows progress and publishes it once', async ({ page }) => {
@@ -647,7 +647,7 @@ test('drawing saves stay local until Exit publishes all strokes in one commit', 
   await expect(action(page, 'open')).toBeVisible();
   await expect(syncProgress(page)).toHaveCount(0);
   await expect.poll(() => repo.messages).toEqual(['edit: ink.svg']);
-  await expect.poll(() => repo.content('ink.svg')?.match(/data-points=/g)).toHaveLength(2);
+  await expect.poll(() => repo.content('ink.svg')?.match(/<path /g)).toHaveLength(2);
 });
 
 test('entering an inline drawing syncs the changed note and exiting publishes the asset in the background', async ({ page }) => {
@@ -672,7 +672,7 @@ test('entering an inline drawing syncs the changed note and exiting publishes th
   await exit(page, 'drawing toolbar').click();
   await expect(note).toBeEditable();
   await expect.poll(() => repo.messages).toEqual(['edit: note.txt', 'edit: ink.svg']);
-  await expect.poll(() => repo.content('ink.svg')).toContain('data-points=');
+  await expect.poll(() => repo.content('ink.svg')).toContain('<path ');
   await expect(syncProgress(page)).toHaveCount(0);
   // The note caches this drawing resource across separate edits. Its earlier
   // publication must become the base for another edit on this same device.
@@ -684,7 +684,7 @@ test('entering an inline drawing syncs the changed note and exiting publishes th
   await page.mouse.move(second.x + 25, second.y + 100); await page.mouse.down();
   await page.mouse.move(second.x + 90, second.y + 130, { steps: 4 }); await page.mouse.up();
   await exit(page, 'drawing toolbar').click();
-  await expect.poll(() => repo.content('ink.svg')?.match(/data-points=/g)).toHaveLength(2);
+  await expect.poll(() => repo.content('ink.svg')?.match(/<path /g)).toHaveLength(2);
   await expect(syncProgress(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'review GitHub conflict', exact: true })).toHaveCount(0);
   await exit(page).click();
@@ -716,7 +716,7 @@ test('a new drawing in an unsynced note exits immediately while both sync silent
     await expect(note).toBeEditable();
     await expect(syncProgress(page)).toHaveCount(0);
   } finally { held.resume(); }
-  await expect.poll(() => repo.content('fresh.svg')).toContain('data-points=');
+  await expect.poll(() => repo.content('fresh.svg')).toContain('<path ');
   await expect.poll(() => repo.content('note.txt')).toBe('Start\n\\svgpage[fresh.svg]\n');
   await expect(page.getByRole('button', { name: 'review GitHub conflict', exact: true })).toHaveCount(0);
   await exit(page).click();
@@ -861,7 +861,7 @@ test('normal folder actions and drawing editing publish to GitHub', async ({ pag
   await page.mouse.move(box.x + 90, box.y + 75, { steps: 6 }); await page.mouse.up();
   await exit(page, 'drawing toolbar').click();
   await expect(action(page, 'open')).toBeVisible();
-  await expect.poll(() => repo.content('ink.svg')).toContain('data-points=');
+  await expect.poll(() => repo.content('ink.svg')).toContain('<path ');
   await expect.poll(() => repo.messages.at(-1)).toBe('edit: ink.svg');
 });
 
@@ -1030,7 +1030,7 @@ test('a conflict on one file does not hold back syncing other files', async ({ p
   await page.mouse.move(box.x + 90, box.y + 75, { steps: 4 }); await page.mouse.up();
   await exit(page, 'drawing toolbar').click();
   await expect(action(page, 'open')).toBeVisible();
-  await expect.poll(() => repo.content('ink.svg')).toContain('data-points=');
+  await expect.poll(() => repo.content('ink.svg')).toContain('<path ');
   expect(repo.content('note.txt')).toBe('Upstream edit');
   await expect(page.getByRole('button', { name: 'review GitHub conflict', exact: true })).toBeVisible();
 });

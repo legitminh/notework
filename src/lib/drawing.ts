@@ -1,4 +1,4 @@
-import { INK, VectorLayerData, isVectorFile, parseVector, serializeVector, strokeBounds, strokeId, type VectorStroke } from 'visual.editor';
+import { INK, VectorLayerData, isVectorFile, parseVector, serializeVector, simplifyStroke, strokeBounds, strokeId, type VectorStroke } from 'visual.editor';
 import { onlineUrl } from './online-resources';
 
 export type Point = readonly [number, number];
@@ -12,6 +12,13 @@ export const DRAWING_WIDTH = 1024;
 // Store both axes in page units so neither viewport width nor font size changes them.
 export const DRAWING_PAGE_HEIGHT = DRAWING_WIDTH * 16 / 32;
 export const STROKE_WIDTH = 3;
+/**
+ * How strongly every Notework editor simplifies and stores vector strokes (visual.editor's 0–1 strength): very high,
+ * like a note app, so long handwritten documents stay small.
+ */
+export const DRAWING_COMPRESSION = 0.9;
+/** Drawings saved before strokes were simplified can be tens of megabytes; they open (simplified) and save small. */
+const MAX_DRAWING_BYTES = 512 * 1024 * 1024;
 /** The color ink strokes show with outside a theme (light pages, PDF). */
 export const INK_COLOR = '#202733';
 const legacyHeader = '<svg xmlns="http://www.w3.org/2000/svg" data-notework-drawing="1"';
@@ -28,7 +35,7 @@ export function drawingBottom(strokes: Drawing) {
 export function serializeDrawing(strokes: Drawing) {
   const layer = new VectorLayerData();
   layer.strokes = [...strokes];
-  return serializeVector(layer, DRAWING_WIDTH, Math.max(1, drawingBottom(strokes)));
+  return serializeVector(layer, DRAWING_WIDTH, Math.max(1, drawingBottom(strokes)), DRAWING_COMPRESSION);
 }
 
 export async function isDrawingFile(file: File) {
@@ -45,17 +52,17 @@ export function lineStroke(points: readonly Point[], size = STROKE_WIDTH, color:
 const validColor = (color: string) => color === INK || isHexColor(color);
 export async function readDrawing(file: File): Promise<Drawing> {
   if (!await isDrawingFile(file)) throw new Error('this SVG is not a Notework drawing.');
-  if (file.size > 16 * 1024 * 1024) throw new Error('this drawing is too large to open.');
+  if (file.size > MAX_DRAWING_BYTES) throw new Error('this drawing is too large to open.');
   const text = await file.text();
   if (isVectorFile(text)) {
-    const strokes = parseVector(text).strokes;
+    const strokes = parseVector(text).strokes.map((stroke) => simplifyStroke(stroke, DRAWING_COMPRESSION));
     for (const stroke of strokes) {
       if (!validColor(stroke.color)) throw new Error('this drawing contains an invalid stroke color.');
       if (![stroke.size, stroke.opacity, ...stroke.points].every(Number.isFinite) || stroke.size <= 0 || stroke.opacity < 0 || stroke.opacity > 1) throw new Error('this drawing contains an invalid stroke.');
     }
     return strokes;
   }
-  return readLegacyDrawing(text);
+  return readLegacyDrawing(text).map((stroke) => simplifyStroke(stroke, DRAWING_COMPRESSION));
 }
 
 /** Drawings saved before SVG pages were vector layers: fixed-width polylines, uncolored ones in ink. */
