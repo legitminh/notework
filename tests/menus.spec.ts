@@ -148,7 +148,8 @@ test('search and drawing format choosers provide Keyflow arrow navigation and Ba
   await expect(button(page, 'SVG')).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(button(page, 'visual document')).toBeFocused();
-  await page.keyboard.press('End');
+  // The exit is on top.
+  await page.keyboard.press('Home');
   await expect(button(page, 'cancel')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog', { name: 'choose drawing format', exact: true })).not.toBeVisible();

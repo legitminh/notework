@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { get_input_frame, active_input_frame, min_box, SubKeyframe, HorizontalSlider, BoundedText, TextBox, NumberBox, resize_pause, type SubKeyframeController } from '@legitminh/keyflow';
+  import { get_input_frame, active_input_frame, min_box, HorizontalSlider, BoundedText, TextBox, NumberBox, resize_pause } from '@legitminh/keyflow';
   import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, isFolder, ROOT_ID, type LayerEffect, type LayerEffectKind, type LayerNode, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
     rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
-  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool } from 'visual.editor/keyflow';
+  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, ToolPane, type ToolPaneController } from 'visual.editor/keyflow';
   import Control from './Control.svelte';
   import ToolIcon from './ToolIcon.svelte';
   import ColorPalette, { fitPalette } from './ColorPalette.svelte';
@@ -52,8 +52,8 @@
   let canvas = $state<HTMLCanvasElement>(), viewport = $state<HTMLDivElement>(), toolbar = $state<HTMLDivElement>();
   let layerCanvas = $state<HTMLCanvasElement>(), layerViewport = $state<HTMLDivElement>();
   let referenceTool = $state<{ toggle(): void }>(), referencesShown = $state<boolean>();
-  let brushMenu = $state<SubKeyframeController>(), eraserMenu = $state<SubKeyframeController>();
-  let editorMenu = $state<SubKeyframeController>(), layerMenu = $state<SubKeyframeController>();
+  let brushMenu = $state<ToolPaneController>(), eraserMenu = $state<ToolPaneController>();
+  let editorMenu = $state<ToolPaneController>(), layerMenu = $state<ToolPaneController>();
   let brushImport = $state<HTMLInputElement>();
 
   /** Read engine values while subscribing to the given version counters. */
@@ -543,7 +543,7 @@
   $effect(() => { const size = eraserSize; untrack(() => { if (size !== editor.brushSize('eraser')) editor.setState({ eraserSize: size }); }); });
   $effect(() => { const value = penOpacity / 100; untrack(() => { if (Math.abs(value - (editor.state.brushOpacity ?? editor.currentBrush.opacity)) > 1e-6) editor.setState({ brushOpacity: value }); }); });
   // ------------------------------------------------------------------ line and shape panels
-  let paintMenus = $state<Partial<Record<PaintTool, SubKeyframeController>>>({});
+  let paintMenus = $state<Partial<Record<PaintTool, ToolPaneController>>>({});
   const paints = $derived(read(stateVersion, Object.fromEntries(PAINT_TOOLS.map((kind) => [kind, editor.paint(kind)])) as Record<PaintTool, ReturnType<VisualEditor['paint']>>));
   const eyedropperSource = $derived(read(stateVersion, editor.state.eyedropper ?? 'all'));
   const inkPreview = $derived(read(stateVersion, viewVersion, editor.ink));
@@ -1016,7 +1016,7 @@
   </div>
 
   <!-- Input-frame menus overlay the whole toolbar and flow left to right, wrapping as needed. -->
-  <SubKeyframe presentation="inline" label="editor" showTrigger={false} enterTrigger={null} bind:this={editorMenu} class="drawing-menu" onclose={resumeEditing} disabled={publishing}>
+  <ToolPane label="editor" bind:this={editorMenu} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}
       <div class="tool-stream">
           <Control onclick={() => zoomBy(1 / 1.25)}>zoom out</Control>
@@ -1030,22 +1030,22 @@
           <span class="stream-label">{statusText}{notice ? ` · ${notice}` : ''}</span>
       </div>
     {/snippet}
-  </SubKeyframe>
-  <SubKeyframe presentation="inline" label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
+  </ToolPane>
+  <ToolPane persistent label="brush settings" bind:this={brushMenu} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('brush')}{/snippet}
-  </SubKeyframe>
-  <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
+  </ToolPane>
+  <ToolPane persistent label="eraser settings" bind:this={eraserMenu} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
-  </SubKeyframe>
+  </ToolPane>
   {#if documentMode || page}
     {#each TOOLBAR_PAINTS as kind (kind)}
-      <SubKeyframe presentation="inline" label={`${kind} settings`} showTrigger={false} enterTrigger={null} bind:this={paintMenus[kind]} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
+      <ToolPane persistent label={`${kind} settings`} bind:this={paintMenus[kind]} onclose={resumeEditing} disabled={publishing}>
         {#snippet children()}{@render paintPanel(kind)}{/snippet}
-      </SubKeyframe>
+      </ToolPane>
     {/each}
   {/if}
   {#if layered}
-    <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onopen={openLayerView} onclose={closeLayerView} disabled={publishing}>
+    <ToolPane label="layers" bind:this={layerMenu} onopen={openLayerView} onclose={closeLayerView} disabled={publishing}>
       {#snippet children()}
         <div class="tool-stream">
             <!-- Choice ids are positions in the tree list, top first. -->
@@ -1117,7 +1117,7 @@
           {/if}
         </div>
       {/snippet}
-    </SubKeyframe>
+    </ToolPane>
   {/if}
 </div>
 {#if library}

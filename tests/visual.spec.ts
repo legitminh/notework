@@ -366,3 +366,28 @@ test('document folders have an open action in the nav that opens their main file
   await row('poster').locator('[data-action="open"] button').click();
   await expect(page.getByRole('img', { name: 'drawing canvas for poster.visual' }).locator('canvas.visual-canvas')).toBeVisible();
 });
+
+/** How often a pane's exits or paging keys change over 20 frames in which nothing happens, and how many exits it has. */
+const watch = (pane: Locator) => pane.evaluate(async (node) => {
+  const frame = () => new Promise(requestAnimationFrame), look = () => `${node.querySelectorAll('.subkeyframe-back').length}/${node.querySelectorAll('[data-keyflow-scroll-controls]').length}/${node.clientHeight}`;
+  for (let i = 0; i < 6; i++) await frame();
+  let last = look(), changes = 0; const exits = node.querySelectorAll('.subkeyframe-back').length;
+  for (let i = 0; i < 20; i++) { await frame(); if (look() !== last) { changes++; last = look(); } }
+  return { changes, exits };
+});
+
+test('tool panes have an exit on top, another after the content only while they scroll, and never flicker', async ({ page }) => {
+  await createVisual(page); await openMain(page);
+  await button(page, 'brush 1').click();
+  const pane = page.locator('.drawing-menu > .subkeyframe-panel').first(), seen = new Set<number>();
+  await expect(pane).toBeVisible();
+  for (const box of [40, 56]) for (const height of [360, 460, 540, 620, 700, 800, 1000, 1300]) {
+    await page.evaluate((box) => document.documentElement.style.setProperty('--min-box', `${box}px`), box); await page.setViewportSize({ width: 1280, height });
+    const { changes, exits } = await watch(pane); expect({ box, height, changes }).toEqual({ box, height, changes: 0 }); seen.add(exits);
+  }
+  expect([...seen].sort()).toEqual([1, 2]);
+  for (const list of ['color schema', 'all brush types', 'recent colors', 'configure Basic-6 Details']) {
+    const trigger = button(page, list); if (!await trigger.count()) continue;
+    await trigger.first().click(); expect({ list, changes: (await watch(pane)).changes }).toEqual({ list, changes: 0 }); await page.keyboard.press('Escape');
+  }
+});

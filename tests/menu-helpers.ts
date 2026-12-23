@@ -13,5 +13,6 @@ export async function expectChoiceCount(scope: Page | Locator, label: string, co
   const menu = choiceMenu(scope, label);
   await menu.locator('.subkeyframe-trigger').click();
   await expect(menu.locator('[data-choice-option]')).toHaveCount(count);
-  await menu.locator('.subkeyframe-back').click();
+  // The exit on top; a list that scrolls has another at its end.
+  await menu.locator('.subkeyframe-back-top').click();
 }
