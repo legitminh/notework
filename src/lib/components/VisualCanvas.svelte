@@ -3,9 +3,9 @@
   import { get_input_frame, active_input_frame, min_box, HorizontalSlider, BoundedText, TextBox, NumberBox, HoldLayer, StaticButton } from '@legitminh/keyflow';
   import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, isFolder, ROOT_ID, type LayerEffect, type LayerEffectKind, type LayerNode, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
-    growQuad, quadAngle, rectQuad, translateQuad, turnQuad, moveCorner, moveEdge, edgeMidpoint,
+    growQuad, nudgeQuad, quadAngle, rectQuad, translateQuad, turnQuad, moveCorner, moveEdge, edgeMidpoint,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
-  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, ToolPane, TransformTools, type ToolPaneController } from 'visual.editor/keyflow';
+  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, SnapKey, ToolPane, TransformTools, type ToolPaneController } from 'visual.editor/keyflow';
   import Control from './Control.svelte';
   import ToolIcon from './ToolIcon.svelte';
   import ColorPalette, { fitPalette } from './ColorPalette.svelte';
@@ -397,6 +397,10 @@
     allCanvas = !allCanvas;
     await chooseTool('transform');
   }
+  /** The transform tool snaps; ⌘ or Ctrl tapped alone switches that, and held gives the opposite. */
+  let snapping = $state<boolean>(true), inverted = $state<boolean>(false);
+  const snaps = $derived(snapping !== inverted), snapKey = new SnapKey({ hold: (held) => { inverted = held; }, toggle: () => { if (transformTool) snapping = !snapping; } });
+  onMount(() => snapKey.watch());
   /** Everything the transform toolbar does is worked out from the quad, so the angle also follows its handles. */
   const angle = $derived(read(selectionVersion, viewVersion, revision, editor.transform ? quadAngle(editor.transform.quad) : 0));
   function reshape(change: (quad: Quad, from: Rect) => Quad) {
@@ -966,7 +970,7 @@
 
 <!-- Keyflow takes the keys, so the browser does not act on them too. The sheet shows only while the modifier is held. -->
 {#if keyed}
-  <HoldLayer keys="mod">
+  <HoldLayer keys="mod" on_pressed_down={() => snapKey.down()} on_pressed_up={(event) => snapKey.up(event.cancelled)}>
     {#snippet children(held)}
       <section class="shortcut-sheet" class:held aria-label="shortcuts" aria-hidden={!held}>
         <StaticButton keys="z" on_close={undo}>undo</StaticButton>
@@ -979,7 +983,8 @@
   <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label={transformTool ? 'transform tools' : 'drawing toolbar'} tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === viewport}>
     {#if transformTool}
-      <TransformTools registered={keyed} {angle} onturn={(to) => reshape((quad) => turnQuad(quad, to))} onsize={(axis, up) => reshape((quad, from) => growQuad(from, quad, axis, up))}
+      <TransformTools registered={keyed} {angle} onturn={(to) => reshape((quad) => turnQuad(quad, to))} onsize={(axis, steps) => reshape((quad, from) => growQuad(from, quad, axis, steps, snaps))}
+        onmove={(right, down) => reshape((quad) => nudgeQuad(quad, right, down, snaps))} snap={snaps} onsnap={() => { snapping = !snapping; }}
         onreset={() => reshape((_quad, from) => rectQuad(from))}
         onexit={() => { void leaveTransform(); }}>
         <Control onclick={() => { void toggleAllCanvas(); }} aria-pressed={allCanvas}>all canvas</Control>

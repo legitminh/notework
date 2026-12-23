@@ -272,7 +272,8 @@ When you open a document you get one toolbar above the canvas. It holds the **ti
   * Drag a corner to stretch or shear (perspective).
   * Drag an edge midpoint to scale along that axis.
   * Drag inside to move.
-  * Rotate with `h` and `l` or the slider, by 45° unless the magnet is off. Make it larger with `k` (all), `d` (↔) and `w` (↕), and smaller with `j`, `a` and `s`; ↔ and ↕ are the content's own directions from before it was turned. Every action can be held.
+  * Rotate with `h` and `l` or the slider, round and round. Make it larger with `k` (all), `i` (↔) and `o` (↕), and smaller with `j`, `u` and `y`; ↔ and ↕ are the content's own directions from before it was turned. Move it with `w` `a` `s` `d`. A tap is one step, and the longer you hold a key the faster it goes.
+  * These actions snap: turning goes by 45°, and the upright box around the content stays on whole pixels, however it is turned. Without snapping all of them are smooth. Tap **⌘** (Ctrl elsewhere) or click the magnet to switch snapping, and hold **⌘** for the opposite.
   * **Reset** goes back to how the content was when you chose the tool.
   * If content ends up outside the canvas, leaving the tool asks whether to keep it outside, crop it to the canvas, or keep transforming.
   * The whole transform is one undo step.
