@@ -27,6 +27,12 @@ async function choose(page: Page, menu: string, label: string) {
   await page.locator(`[data-choice="${menu}"] .subkeyframe-trigger`).click();
   await page.locator(`[data-choice="${menu}"] [data-choice-option]`).filter({ hasText: new RegExp(`^\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }).click();
 }
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** The layers outline (Keyflow's tree editor): rows are named by their keypath, the layer, ▸ when closed and ✓ when chosen. */
+const layerRows = (page: Page) => page.getByRole('list', { name: 'layers', exact: true });
+const layerRow = (page: Page, label: string) => layerRows(page).getByRole('button', { name: new RegExp(`^(\\S+ )?(move into )?${escaped(label)}( ▸)?( ✓)?$`) });
+const layerTool = (page: Page, label: string) => page.getByRole('toolbar', { name: 'layers tools' }).getByRole('button', { name: new RegExp(`^(\\S+ )?${escaped(label)}$`) });
+const chosenLayer = (page: Page, label: string) => expect(layerRows(page).locator('li[aria-current="true"] > *').first()).toHaveAccessibleName(new RegExp(`${escaped(label)}( ▸)? ✓$`));
 const chooseEffect = (page: Page, label: string) => choose(page, label === 'none' ? 'effect' : 'add effect', label);
 async function line(page: Page, canvas: Locator, y = 100) {
   const from = await rasterPoint(canvas, 100, y), to = await rasterPoint(canvas, 300, y);
@@ -84,36 +90,45 @@ test('closing the layer menu discards an effect preview', async ({ page }) => {
   expect(await drawnAlpha(canvas, 210, 110)).toBe(0);
 });
 
-test('layers form a tree: folders, en-folder, de-folder and relocate are saved in the main file', async ({ page }) => {
+test('layers form a tree: folders, moves and relocate are saved in the main file', async ({ page }) => {
   const canvas = await createVisual(page, 'tree');
   const shape = () => editor(canvas, (e) => JSON.stringify(e.root.map(function shape(node: Node): unknown { return node.children ? { [node.entry.name!]: node.children.map(shape) } : node.entry.name; })));
   await button(page, 'layer').click();
   await button(page, 'add layer').click();
   await button(page, 'add layer').click();
   await expect.poll(shape).toBe('["Layer 1","layer 2","layer 3"]');
-  await button(page, 'en-folder').click();
+  // A new folder starts around the chosen layer, so it is never empty.
+  await layerTool(page, '+ folder').click();
   await expect.poll(shape).toBe('["Layer 1","layer 2",{"folder 1":["layer 3"]}]');
-  await expect(page.locator('[data-choice="active layer"] .subkeyframe-trigger')).toHaveText(/layer 3 · raster/);
+  await chosenLayer(page, 'layer 3 · raster');
 
-  // Relocating onto a layer asks which goes first, then pairs them in a new folder.
-  await choose(page, 'active layer', 'Layer 1 · raster');
-  await choose(page, 'relocate', 'layer 2 · raster');
-  await expect(page.getByRole('status').filter({ hasText: 'which goes first' })).toBeVisible();
-  await button(page, 'cancel relocate').click();
+  // Relocate asks where the layer goes and puts it at the top of that folder.
+  await layerRow(page, 'Layer 1 · raster').click();
+  await layerTool(page, 'move').click();
+  await layerTool(page, 'relocate…').click();
+  await expect(page.getByRole('status').filter({ hasText: 'choose where to move Layer 1 · raster' })).toBeVisible();
+  await expect(layerRow(page, 'layer 2 · raster')).toBeDisabled();
+  await page.keyboard.press('Escape');
   await expect.poll(shape).toBe('["Layer 1","layer 2",{"folder 1":["layer 3"]}]');
-  await choose(page, 'relocate', 'layer 2 · raster');
-  await button(page, 'this first').click();
-  await expect.poll(shape).toBe('[{"folder 2":["layer 2","Layer 1"]},{"folder 1":["layer 3"]}]');
+  await layerTool(page, 'relocate…').click();
+  await layerRow(page, 'folder 1 · folder').click();
+  await expect.poll(shape).toBe('["layer 2",{"folder 1":["layer 3","Layer 1"]}]');
 
-  // A folder target takes the layer at its top; de-folder moves it out, just above its folder.
-  await choose(page, 'relocate', 'folder 1 · folder');
-  await expect.poll(shape).toBe('[{"folder 2":["layer 2"]},{"folder 1":["layer 3","Layer 1"]}]');
-  await button(page, 'de-folder').click();
-  await expect.poll(shape).toBe('[{"folder 2":["layer 2"]},{"folder 1":["layer 3"]},"Layer 1"]');
-  await expect(button(page, 'de-folder')).toBeDisabled();
+  // Move out lands just above the folder; move up and down follow the stack, top first.
+  await layerTool(page, 'move out').click();
+  await expect.poll(shape).toBe('["layer 2",{"folder 1":["layer 3"]},"Layer 1"]');
+  await expect(layerTool(page, 'move out')).toBeDisabled();
+  await expect(layerTool(page, 'move up')).toBeDisabled();
+  await layerTool(page, 'move down').click();
+  await expect.poll(shape).toBe('["layer 2","Layer 1",{"folder 1":["layer 3"]}]');
+  await layerTool(page, 'move up').click();
+  await expect.poll(shape).toBe('["layer 2",{"folder 1":["layer 3"]},"Layer 1"]');
+  // Escape puts the move tool down before it leaves the pane.
+  await page.keyboard.press('Escape');
+  await expect(layerTool(page, 'move')).toBeVisible();
 
   // Folders have their own blend mode, and nested lines are indented children in the main file.
-  await choose(page, 'active layer', 'folder 1 · folder');
+  await layerRow(page, 'folder 1 · folder').click();
   await choose(page, 'blend mode', 'screen');
   const main = await editor(canvas, (e) => e.serialize());
   expect(main).toMatch(/\\image_editor_folder\[name=folder 1, blend=screen, \[\n {2}\\image_editor_raster\[tree\.layer-3\.png/);
@@ -125,7 +140,7 @@ test('layers form a tree: folders, en-folder, de-folder and relocate are saved i
   const reopened = page.locator('.file-navigation-row').filter({ has: button(page, 'tree.visual') }).locator('[data-action="open"] button');
   await reopened.click();
   await expect(canvas.locator('canvas.visual-canvas')).toBeVisible();
-  await expect.poll(shape).toBe('[{"folder 2":["layer 2"]},{"folder 1":["layer 3"]},"Layer 1"]');
+  await expect.poll(shape).toBe('["layer 2",{"folder 1":["layer 3"]},"Layer 1"]');
 });
 
 test('ORA effects are written into the pixels on apply', async ({ page }) => {
@@ -151,28 +166,24 @@ async function folderSetup(page: Page, name: string) {
   await page.keyboard.press('Escape');
   await line(page, canvas, 140);
   await button(page, 'layer').click();
-  await button(page, 'en-folder').click();
+  await layerTool(page, '+ folder').click();
   return canvas;
 }
-const activeTrigger = (page: Page) => page.locator('[data-choice="active layer"] .subkeyframe-trigger');
 
 test('folders and the root: active folder label, no brush, fold, indentation, trimmed names, transform', async ({ page }) => {
   const canvas = await folderSetup(page, 'folders');
-  await choose(page, 'active layer', 'folder 1 · folder');
-  await expect(activeTrigger(page)).toHaveText(/active folder: folder 1/);
+  await layerRow(page, 'folder 1 · folder').click();
+  await chosenLayer(page, 'folder 1 · folder');
   await expect(button(page, 'brush 1')).toBeDisabled();
   await expect(button(page, 'eraser')).toBeDisabled();
 
-  // Children are indented two spaces per level below the root.
-  await activeTrigger(page).click();
-  const options = page.locator('[data-choice="active layer"] [data-choice-option]');
-  await expect(options).toHaveText([/^root$/, /^  folder 1 · folder$/, /^ {4}layer 2 · raster$/, /^  Layer 1 · raster$/]);
-  await page.keyboard.press('Escape');
+  // The outline nests children one level below their folder, top of the stack first.
+  const depths = () => layerRows(page).locator('li').evaluateAll((items) => items.map((item) => [item.getAttribute('data-tree-node') === 'root' ? 'root'
+    : item.querySelector(':scope > *')!.textContent!.replace(/ ✓\s*$/, '').trim().split(/\s+/).slice(1).join(' '), Number(item.getAttribute('data-depth'))]));
+  await expect.poll(depths).toEqual([['root', 0], ['folder 1 · folder', 1], ['layer 2 · raster', 2], ['Layer 1 · raster', 1]]);
 
   await button(page, 'fold').click();
-  await activeTrigger(page).click();
-  await expect(options).toHaveText([/^root$/, /^  > folder 1 · folder$/, /^  Layer 1 · raster$/]);
-  await page.keyboard.press('Escape');
+  await expect.poll(depths).toEqual([['root', 0], ['folder 1 · folder ▸', 1], ['Layer 1 · raster', 1]]);
   expect(await editor(canvas, (e) => e.serialize())).toMatch(/\\image_editor_folder\[name=folder 1, folded, \[/);
   await button(page, 'unfold').click();
 
@@ -181,18 +192,18 @@ test('folders and the root: active folder label, no brush, fold, indentation, tr
   await page.getByRole('textbox', { name: 'folder name', exact: true }).press('ControlOrMeta+a');
   await page.keyboard.type('  sky  '); await page.keyboard.press('Enter');
   await expect.poll(() => editor(canvas, (e) => e.activeNode.entry.name)).toBe('sky');
-  await expect(activeTrigger(page)).toHaveText(/active folder: sky$/);
+  await chosenLayer(page, 'sky · folder');
   await expect(button(page, 'folder name')).toHaveText(/sky$/);
   await expect(button(page, 'folder name')).not.toHaveText(/\s{3,}sky/);
 
-  await choose(page, 'active layer', 'root');
-  await expect(activeTrigger(page)).toHaveText(/active folder: root/);
+  await layerRow(page, 'root').click();
+  await chosenLayer(page, 'root');
   await expect(button(page, 'delete folder')).toBeDisabled();
-  await expect(button(page, 'relocate')).toHaveCount(0);
+  await expect(layerTool(page, 'move')).toBeDisabled();
   await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toHaveCount(0);
 
   // Transforming a folder transforms the layers inside it.
-  await choose(page, 'active layer', 'sky · folder');
+  await layerRow(page, 'sky · folder').click();
   await page.keyboard.press('Escape');
   await button(page, 'transform').click();
   await expect.poll(() => editor(canvas, (e) => e.transform?.targets.map((target) => target.layer.entry.name))).toEqual(['layer 2']);
@@ -211,7 +222,7 @@ async function oraStack(page: Page) {
 
 test('export defaults to the whole project, can export only the active folder, and ORA keeps the tree', async ({ page }) => {
   await folderSetup(page, 'exported');
-  await choose(page, 'active layer', 'folder 1 · folder');
+  await layerRow(page, 'folder 1 · folder').click();
   await choose(page, 'blend mode', 'multiply');
   await page.keyboard.press('Escape');
   await button(page, 'export').click();
@@ -252,11 +263,11 @@ test('ORA groups open as folders, keep folder actions, and save back as groups',
   const shape = () => editor(canvas, (e) => JSON.stringify(e.root.map(function shape(node: Node): unknown { return node.children ? { [node.entry.name!]: node.children.map(shape) } : node.entry.name; })));
   expect(await shape()).toBe('["outer",{"group":["inner"]}]');
   await button(page, 'layer').click();
-  for (const action of ['add folder', 'en-folder', 'de-folder']) await expect(button(page, action)).toHaveCount(1);
-  await choose(page, 'active layer', 'group · folder');
-  await expect(activeTrigger(page)).toHaveText(/active folder: group/);
-  await choose(page, 'active layer', 'outer');
-  await button(page, 'en-folder').click();
+  for (const action of ['+ folder', 'move']) await expect(layerTool(page, action)).toHaveCount(1);
+  await layerRow(page, 'group · folder').click();
+  await chosenLayer(page, 'group · folder');
+  await layerRow(page, 'outer').click();
+  await layerTool(page, '+ folder').click();
   await expect.poll(shape).toBe('[{"folder 1":["outer"]},{"group":["inner"]}]');
   await page.keyboard.press('Escape');
   await page.keyboard.press('ControlOrMeta+s');

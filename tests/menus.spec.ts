@@ -1,6 +1,6 @@
 import { rasterPoint, alpha, seedImage } from './raster-helpers';
 import { test, expect, type Page } from '@playwright/test';
-import { choiceMenu } from './menu-helpers';
+import { choiceMenu, chosenLayerIndex, layerOutline } from './menu-helpers';
 // Nav entries for direct children are labeled "child: <name>".
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
@@ -162,19 +162,16 @@ test('image-layer menu owns Escape and keyboard selection while the drawing edit
   await button(page, 'layer').click();
   await button(page, 'add layer').click();
   await expect(button(page, 'add layer')).toBeEnabled();
-  const layer = choiceMenu(page, 'active layer');
-  const trigger = layer.locator('.subkeyframe-trigger');
-  await trigger.focus(); await trigger.press('Enter');
-  await expect(layer.locator('[data-choice-option]')).toHaveCount(3);
-  await page.keyboard.press('Escape');
-  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
-  await expect(trigger).toBeFocused();
-  await trigger.press('Enter');
-  // The list starts with the root folder, then the layers from the top.
-  await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
-  await expect(layer).toHaveAttribute('data-value', '1');
+  // The outline starts with the root folder, then the layers from the top; a row's keypath chooses it.
+  const rows = layerOutline(page).getByRole('button');
+  await expect(rows).toHaveCount(3);
+  for (const key of await rows.nth(2).locator('.pending_route').innerText()) await page.keyboard.press(key);
+  await expect.poll(() => chosenLayerIndex(page)).toBe(2);
   await expect(button(page, 'add layer')).toBeEnabled();
-  await expect(trigger).toBeFocused();
+  // Escape belongs to the layer pane, not the drawing editor behind it.
+  await page.keyboard.press('Escape');
+  await expect(layerOutline(page)).toHaveCount(0);
+  await expect(page.locator('canvas.visual-canvas')).toBeVisible();
 });
 
 test('settings use the page scroll as their only scroll area, above the virtual keyboard', async ({ page }) => {

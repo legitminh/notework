@@ -1,5 +1,5 @@
 import { rasterPoint, pixel as rasterPixel, pageStrokes } from './raster-helpers';
-import { expectChoiceCount } from './menu-helpers';
+import { expectLayerCount } from './menu-helpers';
 import { createHash } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { lineStroke, serializeDrawing } from '../src/lib/drawing';
@@ -451,11 +451,11 @@ for (const format of ['png', 'jpeg', 'ora']) {
     if (format === 'ora') {
       await remote.getByRole('button', { name: 'layer', exact: true }).click();
       await remote.getByRole('button', { name: 'add layer', exact: true }).click();
-      // Each list starts with the root folder.
-      await expectChoiceCount(remote, 'active layer', 3);
+      // Each outline starts with the root folder.
+      await expectLayerCount(remote, 3);
       await page.keyboard.press('Escape');
       await local.getByRole('button', { name: 'layer', exact: true }).click();
-      await expectChoiceCount(local, 'active layer', 2);
+      await expectLayerCount(local, 2);
       await page.keyboard.press('Escape');
     }
     await remote.getByRole('button', { name: 'brush 1', exact: true }).click();
@@ -489,7 +489,7 @@ for (const format of ['png', 'jpeg', 'ora']) {
     expect(repo.bytes(name)).not.toEqual(upstream);
     await action(page, 'open').click();
     await expect(page.getByRole('img', { name: `drawing canvas for ${name}` })).toBeVisible();
-    if (format === 'ora') { await page.getByRole('button', { name: 'layer', exact: true }).click(); await expectChoiceCount(page, 'active layer', 3); }
+    if (format === 'ora') { await page.getByRole('button', { name: 'layer', exact: true }).click(); await expectLayerCount(page, 3); }
   });
 }
 

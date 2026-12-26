@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { get_input_frame, active_input_frame, min_box, HorizontalSlider, BoundedText, TextBox, NumberBox, HoldLayer, StaticButton } from '@legitminh/keyflow';
+  import { get_input_frame, active_input_frame, min_box, HorizontalSlider, BoundedText, TextBox, NumberBox, HoldLayer, StaticButton, TreeEditor, type TreeMove, type TreeNode } from '@legitminh/keyflow';
   import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, isFolder, ROOT_ID, type LayerEffect, type LayerEffectKind, type LayerNode, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
     growQuad, nudgeQuad, quadAngle, rectQuad, translateQuad, turnQuad, moveCorner, moveEdge, edgeMidpoint,
@@ -119,7 +119,6 @@
   const off = editor.on((change) => {
     if (change === 'history' || change === 'content') revision++;
     if (change === 'history' && effectKind) previewEffect();
-    if (change === 'history' || change === 'layers') relocateTarget = undefined;
     if (change === 'layers') layersVersion++;
     if (change === 'state' || change === 'brushes' || change === 'references') stateVersion++;
     if (change === 'selection') selectionVersion++;
@@ -627,32 +626,20 @@
     const node = editor.activeNode;
     if (node && Math.abs(node.entry.opacity - value) > 1e-6 && !editor.busy) { editor.updateLayer(node.id, { opacity: value }); redraw(); }
   }); });
-  /** Tree picker labels: top of the stack first, children indented two spaces per level, folded folders marked with `>`. */
-  const treeLabel = (node: LayerNode, depth: number) => node.id === ROOT_ID ? `${node.entry.kind === 'folder' && node.entry.folded ? '> ' : ''}root`
-    : `${'\u2003\u2003'.repeat(depth)}${isFolder(node) && node.entry.folded ? '> ' : ''}${nodeName(node)}${documentMode ? ` · ${kindLabel(node.entry.kind)}` : isFolder(node) ? ' · folder' : ''}${!isFolder(node) && node.missing ? ' (missing)' : ''}${node.entry.visible ? '' : ' (hidden)'}`;
-  /** Active-layer choice ids: `root`, then positions among the other entries, top first. */
-  const outlineId = (index: number) => outline[index]?.node.id === ROOT_ID ? 'root' : String(index - 1);
-  const outlineNode = (id: string) => id === 'root' ? editor.top : outline[Number(id) + 1]?.node;
+  /** The layer tree for Keyflow's tree editor: the top of the stack first, as the layers are drawn. */
+  interface LayerTreeNode extends TreeNode { node: LayerNode; children?: LayerTreeNode[] }
+  const buildLayerTree = (node: LayerNode): LayerTreeNode => isFolder(node)
+    ? { id: node.id, node, folded: !!node.entry.folded, children: [...node.children].reverse().map(buildLayerTree) }
+    : { id: node.id, node };
+  const layerTree = $derived(read(layersVersion, revision, buildLayerTree(editor.top)));
+  const layerName = ({ node }: LayerTreeNode) => node.id === ROOT_ID ? 'root'
+    : `${nodeName(node)}${documentMode ? ` · ${kindLabel(node.entry.kind)}` : isFolder(node) ? ' · folder' : ''}${!isFolder(node) && node.missing ? ' (missing)' : ''}${node.entry.visible ? '' : ' (hidden)'}`;
   let nameKey = $state(0);
-  const siblings = $derived(activeNode ? [...(read(layersVersion, revision, editor.parentOf(activeNode.id))?.children ?? editor.root)] : []);
-  const activeParent = $derived(activeNode ? read(layersVersion, revision, editor.parentOf(activeNode.id)) : undefined);
-  /** Relocate: folders (and the root) take the layer at their top; a layer target asks how to pair them in a new folder. */
-  let relocateTarget = $state<string>();
-  const relocateChoices = $derived(activeNode ? read(layersVersion, revision, editor.outline(true)).filter(({ node }) => !editor.contains(activeNode, node.id))
-    .map(({ node, depth }) => ({ id: node.id, label: treeLabel(node, depth) })) : []);
-  function relocate(target: string) {
-    const node = editor.activeNode;
-    if (!node) return;
-    const picked = editor.node(target);
-    if (!picked) return;
-    if (isFolder(picked)) layerAction(() => editor.relocate(node.id, picked.id));
-    else relocateTarget = picked.id;
-  }
-  function finishRelocate(first: 'target' | 'moved') {
-    const node = editor.activeNode, target = relocateTarget;
-    relocateTarget = undefined;
-    if (node && target) layerAction(() => editor.relocate(node.id, target, first));
-  }
+  /** The tree editor's move tool is in hand; it owns Escape until it is put down. */
+  let layerMoving = $state(false);
+  /** Up is toward the top of the stack; out lands just above the folder; relocate puts the layer at the top of its new folder. */
+  const moveLayerNode = (id: string, move: TreeMove) => layerAction(() => move === 'up' ? editor.moveLayer(id, 1) : move === 'down' ? editor.moveLayer(id, -1)
+    : move === 'out' ? editor.defolder(id) : editor.relocate(id, move.into === ROOT_ID ? undefined : move.into));
 
   // ------------------------------------------------------------------ layer effects
   // Visual documents keep live effects in the main file: each is edited with its own sliders and an
@@ -1060,37 +1047,21 @@
     {/each}
   {/if}
   {#if layered}
-    <ToolPane label="layers" bind:this={layerMenu} onopen={openLayerView} onclose={closeLayerView} disabled={publishing}>
+    <ToolPane label="layers" bind:this={layerMenu} onopen={openLayerView} onclose={closeLayerView} disabled={publishing} exitTrigger={layerMoving ? null : 'escape'}>
       {#snippet children()}
         <div class="tool-stream">
-            <!-- Choice ids are positions in the tree list, top first. -->
-            <ChoiceMenu glide label="active layer" value={outlineId(outline.findIndex(({ node }) => node.id === activeId))} disabled={publishing}
-              trigger={folderActive ? `active folder: ${rootActive ? 'root' : activeEntry?.name ?? 'folder'}` : undefined}
-              choices={outline.map(({ node, depth }, index) => ({ id: outlineId(index), label: treeLabel(node, depth) }))}
-              onchange={(id) => { const node = outlineNode(id); relocateTarget = undefined; if (node) layerAction(() => editor.setActiveLayer(node.id)); }} />
-            <Control onclick={() => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`))} disabled={nodeCount >= 100}>add layer</Control>
-            {#if documentMode}<Control onclick={() => layerAction(() => editor.addLayer('vector'))} disabled={nodeCount >= 100}>add vector layer</Control>{/if}
-            {#if folders}<Control onclick={() => layerAction(() => editor.addFolder())} disabled={nodeCount >= 100}>add folder</Control>{/if}
-            <Control onclick={() => layerAction(() => editor.removeLayer())} disabled={!activeNode || editor.layers.every((layer) => editor.contains(activeNode, layer.id))}>{activeNode && isFolder(activeNode) ? 'delete folder' : 'delete layer'}</Control>
-            {#if folderActive && activeNode}<Control onclick={() => layerAction(() => editor.setFolded(activeNode.id, !activeFolded))}>{activeFolded ? 'unfold' : 'fold'}</Control>{/if}
-          {#if !rootActive}
-            <Control onclick={() => layerAction(() => activeNode && editor.updateLayer(activeNode.id, { visible: !activeNode.entry.visible }))}>{activeEntry?.visible ? 'hide layer' : 'show layer'}</Control>
-            <Control onclick={() => layerAction(() => activeNode && editor.moveLayer(activeNode.id, 1))} disabled={siblings.at(-1)?.id === activeId}>raise layer</Control>
-            <Control onclick={() => layerAction(() => activeNode && editor.moveLayer(activeNode.id, -1))} disabled={siblings[0]?.id === activeId}>lower layer</Control>
-            {#if folders && activeNode}
-              <ChoiceMenu label="relocate" trigger="relocate" value="" disabled={publishing} choices={relocateChoices} onchange={relocate} />
-              <Control onclick={() => layerAction(() => editor.enfolder(activeNode.id))} disabled={nodeCount >= 100}>en-folder</Control>
-              <Control onclick={() => layerAction(() => editor.defolder(activeNode.id))} disabled={!activeParent}>de-folder</Control>
-            {/if}
-          {/if}
-          {#if relocateTarget && activeNode}
-            {@const target = editor.node(relocateTarget)}
-            <span class="stream-break" aria-hidden="true"></span>
-            <span class="stream-label relocate-prompt" role="status">“{target ? nodeName(target) : ''}” is a layer, so this will create a folder in its place holding it and “{nodeName(activeNode)}”. which goes first (on top)?</span>
-            <Control onclick={() => finishRelocate('target')}>target first</Control>
-            <Control onclick={() => finishRelocate('moved')}>this first</Control>
-            <Control onclick={() => relocateTarget = undefined}>cancel relocate</Control>
-          {/if}
+            <TreeEditor root={layerTree} selected={activeId} label="layers" name={layerName} bind:moving={layerMoving} disabled={publishing}
+              onselect={(id) => layerAction(() => editor.setActiveLayer(id))} onmove={moveLayerNode}>
+              {#snippet tools()}
+                <Control onclick={() => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`))} disabled={nodeCount >= 100}>add layer</Control>
+                {#if documentMode}<Control onclick={() => layerAction(() => editor.addLayer('vector'))} disabled={nodeCount >= 100}>add vector layer</Control>{/if}
+                <!-- A folder starts around the chosen layer, so it is never empty. -->
+                {#if folders && activeNode && !rootActive}<Control onclick={() => layerAction(() => editor.enfolder(activeNode.id))} disabled={nodeCount >= 100}>+ folder</Control>{/if}
+                <Control onclick={() => layerAction(() => editor.removeLayer())} disabled={!activeNode || editor.layers.every((layer) => editor.contains(activeNode, layer.id))}>{activeNode && isFolder(activeNode) ? 'delete folder' : 'delete layer'}</Control>
+                {#if folderActive && activeNode}<Control onclick={() => layerAction(() => editor.setFolded(activeNode.id, !activeFolded))}>{activeFolded ? 'unfold' : 'fold'}</Control>{/if}
+                {#if !rootActive}<Control onclick={() => layerAction(() => activeNode && editor.updateLayer(activeNode.id, { visible: !activeNode.entry.visible }))}>{activeEntry?.visible ? 'hide layer' : 'show layer'}</Control>{/if}
+              {/snippet}
+            </TreeEditor>
           {#if activeNode && !rootActive}
             <span class="stream-break" aria-hidden="true"></span>
             <span class="pair"><span class="stream-label">layer opacity</span><NumberBox resizePause bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
@@ -1240,7 +1211,6 @@
     -webkit-mask: radial-gradient(circle closest-side, transparent calc(100% * 2 / 3), #000 calc(100% * 2 / 3));
     mask: radial-gradient(circle closest-side, transparent calc(100% * 2 / 3), #000 calc(100% * 2 / 3)); }
   /* High-contrast "marching ants": a light halo under a dark dashed line, legible on any artwork. */
-  .relocate-prompt { white-space: normal; flex-basis: 100%; }
   .ants-under { fill: none; stroke: #fff; stroke-width: 4px; stroke-opacity: .9; }
   .ants { fill: rgb(28 126 214 / .08); stroke: #111; stroke-width: 2px; stroke-dasharray: 6 4; animation: ants .6s linear infinite; }
   .transform-outline { stroke: #1c7ed6; fill: rgb(28 126 214 / .05); }

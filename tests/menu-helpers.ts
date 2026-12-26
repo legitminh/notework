@@ -9,6 +9,12 @@ export async function chooseMenu(scope: Page | Locator, label: string, value: st
   await expect(menu.locator('.subkeyframe-panel')).toHaveCount(0);
 }
 
+/** The layers outline in a drawing's layer pane (Keyflow's tree editor), root first, then the layers from the top. */
+export const layerOutline = (scope: Page | Locator) => scope.getByRole('list', { name: 'layers', exact: true });
+export const expectLayerCount = (scope: Page | Locator, count: number) => expect(layerOutline(scope).getByRole('button')).toHaveCount(count);
+/** Position of the chosen row in the outline (the root is 0). */
+export const chosenLayerIndex = (scope: Page | Locator) => layerOutline(scope).locator('li').evaluateAll((items) => items.findIndex((item) => item.getAttribute('aria-current') === 'true'));
+
 export async function expectChoiceCount(scope: Page | Locator, label: string, count: number) {
   const menu = choiceMenu(scope, label);
   await menu.locator('.subkeyframe-trigger').click();
