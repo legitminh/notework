@@ -892,10 +892,11 @@ test('relocating a GitHub note to Home preserves the file before deleting the re
   const repo = await github(page, { 'note.txt': 'Keep this content' });
   await connect(page);
   await action(page, 'note.txt').click();
-  await action(page, 'configure file').click();
-  await action(page, 'relocate this file').click();
+  const fileTool = (label: string) => page.getByRole('toolbar', { name: 'files tools' }).getByRole('button', { name: new RegExp(`^(\\S+ )?${label}$`) });
+  await fileTool('move').click();
+  await fileTool('relocate…').click();
   await action(page, 'home').click();
-  await page.getByRole('region', { name: 'current state' }).locator('[data-action="choose"] button').click();
+  await fileTool('move here').click();
   const confirm = page.getByRole('dialog', { name: 'relocate file to native storage?' });
   await confirm.getByRole('button', { name: 'yes', exact: true }).click();
   await expect(action(page, 'open')).toBeVisible();

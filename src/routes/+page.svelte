@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Keyflow, Document, Icon, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
+  import { Keyflow, Document, Icon, TreeEditor, TREE_BUDGET, tree_parent, type TreeMove, type TreeNode, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
   import { MovedResources, NavigationHistory } from '../lib/navigation-history';
   import FilePreview from '../lib/components/FilePreview.svelte';
   import type { PreviewLocation } from '../lib/preview-location';
@@ -593,6 +593,7 @@
     children = direct;
     rootIds = [...workspace.data.rootIds];
     void findMainFiles(current ? direct : reachable.nodes.filter((node) => rootIds.includes(node.id)), version);
+    void loadDeeper(version);
     // Persist pruning so missing nodes/edges do not reappear after reload.
     try { await saveWorkspaceChanges(workspace.data); } catch { /* Explicit saves report storage failures. */ }
     if (reachable.errors.length && !(message instanceof GitHubApiError)) message = `${reachable.errors.length} connection(s) could not be read. Reconnect the source in app settings, or remove its shortcut. ${reachable.errors[0]}`;
@@ -836,6 +837,78 @@
     panel = null; message = '';
     state_viewport.viewport?.scrollTo({ top: 0 });
   }
+
+  // ---- the nav outline: Keyflow's tree editor, the same pattern as layers and window tabs
+  interface NavNode extends TreeNode { node?: StateNode; children?: NavNode[] }
+  /** Filesystem children of folders below this one, loaded while the outline fits its budget. Directed links never open. */
+  let deeper = $state.raw(new Map<string, StateNode[]>());
+  /** The folder each deeper entry was listed in, to name it apart from entries with the same name elsewhere. */
+  const deeperParent = $derived(new Map([...deeper].flatMap(([id, list]) => list.map((child) => [child.id, workspace.known.get(id)] as const))));
+  async function loadDeeper(version: number) {
+    const found = new Map<string, StateNode[]>();
+    let shown = edges.length;
+    // GitHub folders are listed over the network, so they open only when chosen.
+    const opens = (node: StateNode) => node.kind === 'directory' && !node.missing && node.storage !== 'github';
+    let level = edges.filter((node) => opens(node) && directChildIds.has(node.id));
+    while (level.length && shown < TREE_BUDGET) {
+      const lists = await Promise.all(level.map((node) => workspace.reachable(node.id).then((result) => result.direct, () => [] as StateNode[])));
+      if (version !== refreshVersion) return;
+      const count = lists.reduce((sum, list) => sum + list.length, 0);
+      if (shown + count > TREE_BUDGET) break;
+      level.forEach((node, index) => found.set(node.id, lists[index]));
+      shown += count;
+      level = lists.flat().filter(opens);
+    }
+    deeper = found;
+  }
+  const navNode = (node: StateNode, opens: boolean): NavNode => node.kind !== 'directory' ? { id: node.id, node }
+    : opens && deeper.has(node.id) ? { id: node.id, node, children: deeper.get(node.id)!.map((child) => navNode(child, true)) }
+    : { id: node.id, node, branch: true };
+  /** Home down to the current place, each holding only the next one, then everything reachable from here. */
+  const navTree = $derived.by((): NavNode => {
+    const top: NavNode = { id: currentId, node: current ?? undefined, children: edges.map((node) => navNode(node, directChildIds.has(node.id))) };
+    if (!current) return top;
+    const above = [ROOT, ...current.path.map((_, index) => nodeId(current!.sourceId, current!.path.slice(0, index)))];
+    return above.reduceRight<NavNode>((child, id) => ({ id, children: [child] }), top);
+  });
+  let navEditor = $state<{ relocate: (id: string, label?: string) => void }>();
+  let navMoving = $state(false), navRelocating = $state<string>(), navRelocatingName = $state('');
+  /** A folder, or home, that does not lie inside what is being moved. */
+  function navCanEnter(id: string, target: string) {
+    const moved = relocateTargets.length ? relocateTargets.map((node) => node.id) : [id];
+    if (moved.some((node) => isWithin(target, node))) return false;
+    if (target === ROOT) return true;
+    const node = target === currentId ? current : workspace.known.get(target);
+    return node?.kind === 'directory' && !node.missing;
+  }
+  /** Moves go through relocation, which asks before crossing storage. */
+  async function moveNav(id: string, move: TreeMove) {
+    if (busy || move === 'up' || move === 'down') return;
+    if (!relocateTargets.length) {
+      const node = id === current?.id ? current : workspace.known.get(id);
+      if (!node) return;
+      relocateTargets = [node]; relocateOrigin = node.id;
+    }
+    const target = move === 'out' ? tree_parent(navTree, tree_parent(navTree, id)?.id ?? ROOT)?.id : move.into;
+    if (!target) return;
+    try { chooseLocation(target === ROOT ? null : target === currentId ? current : await workspace.node(target)); }
+    catch (error) { message = error; }
+  }
+  // The tree editor's relocate and Notework's relocation are one state: either side starting or ending it ends both.
+  let seenRelocating: string | undefined, seenTarget: string | undefined;
+  $effect(() => {
+    const relocating = navRelocating, target = relocateTarget?.id;
+    untrack(() => {
+      if (relocating !== seenRelocating) {
+        if (relocating && !target) startRelocate();
+        else if (!relocating && target && !busy && !relocateDialog?.open) void cancelRelocate();
+      } else if (target !== seenTarget) {
+        if (target && !relocating) navEditor?.relocate(target, relocateTargets.length === 1 ? relocateTarget!.name : itemCount(relocateTargets.length));
+        else if (!target && relocating) navRelocating = undefined;
+      }
+      seenRelocating = navRelocating; seenTarget = relocateTarget?.id;
+    });
+  });
 
   async function cancelRelocate() {
     if (!relocateTarget || busy) return;
@@ -1739,12 +1812,8 @@
   <WindowStage>
   <Document scrollKeys={editing && current ? false : {}}>
     <main class="app" class:editing-view={editing && !!current} aria-label="notework" aria-busy={loading}>
-      {#if relocateTarget}
-        <aside class="relocate-banner" aria-label="relocate" aria-live="polite">
-          <p>choose location for {relocateTargets.length === 1 ? relocateTarget.name : itemCount(relocateTargets.length)}</p>
-          <Control class="cancel-relocate" onclick={cancelRelocate} disabled={busy || loading} keys="esc">cancel relocate</Control>
-        </aside>
-      {:else if linking}
+      <!-- Relocating is the files outline's move tool, so it has no banner of its own. -->
+      {#if linking}
         <aside class="relocate-banner" aria-label="create link" aria-live="polite">
           <p>choose a resource to link from {linkOrigin ? linkOrigin.name + '/' : 'home'}</p>
           <Control class="cancel-relocate" onclick={cancelLink} disabled={busy || loading} keys="esc">cancel link</Control>
@@ -1759,7 +1828,7 @@
           <p>choose the assistant scope</p>
           <Control class="cancel-relocate" onclick={() => { void cancelAssistantPick(); }} disabled={busy || loading} keys="esc">cancel choosing</Control>
         </aside>
-      {:else if selection && !editing && !creating}
+      {:else if selection && !editing && !creating && !relocateTarget}
         <aside class="relocate-banner" aria-label="multiselect" aria-live="polite">
           <p>multiselect · {itemCount(selection.length)} selected</p>
           <Control class="cancel-relocate" onclick={endMultiselect} disabled={busy || loading} keys="esc">end multiselect</Control>
@@ -1836,7 +1905,6 @@
               <ToolHelp label="GitHub repositories" text={toolHelp.github}><Action label="GitHub repositories" onSelect={() => togglePanel('github')} disabled={busy || loading} /></ToolHelp>
             {:else}
               <ToolHelp label="rename" text={toolHelp.rename(resourceType)}><Action label="rename" onSelect={askRename} disabled={busy || loading || current.missing} /></ToolHelp>
-              <ToolHelp label={`relocate this ${resourceType}`} text={toolHelp.relocate(resourceType)}><Action label={`relocate this ${resourceType}`} onSelect={startRelocate} disabled={busy || !!relocateTarget || current.missing} /></ToolHelp>
               <ToolHelp label={`delete this ${resourceType}`} text={toolHelp.delete(resourceType)}><Action label={`delete this ${resourceType}`} onSelect={confirmDelete} disabled={busy || !canDeleteCurrent} /></ToolHelp>
             {/if}
             {#if current.kind === 'directory'}
@@ -1870,41 +1938,60 @@
       </div>
       {/snippet}
       <nav aria-label="state navigation">
-        <!-- Tools read as one horizontal stream; files and folders stay a vertical list below. -->
-        <div class="nav-tools" role="toolbar" aria-label="tools">
-        <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
-        <Action label="window management" iconOnly onSelect={() => windowPanes.manage(paneTab ?? HOST_TAB)} disabled={loading}><Icon name="window-split" /></Action>
-        {#if selection}
-          <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
-            onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
-            {#snippet children()}{@render panelContents()}{/snippet}
-          </Menu>
-        {:else if current}
-          <Menu label={`configure ${resourceType}`} open={panel !== null} disabled={(busy || loading) && panel === null}
-            onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
-            {#snippet children()}{@render panelContents()}{/snippet}
-          </Menu>
-          {#if current.kind === 'directory'}
-            <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
-          {/if}
-        {:else}
-          <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
-          {#if diary.config.installed}<Action label="diary" onSelect={openDiary} disabled={busy || loading || choosing} />{/if}
-          <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
-          <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
-        {/if}
-        </div>
-        <hr />
-        {#if current}
-          <Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading} dropFolder={ROOT} dropActive={dropHover === ROOT}>
-            <svg class="action-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="m3 11 9-8 9 8" /><path d="M5 10v11h14V10" /><path d="M9 21v-7h6v7" />
-            </svg>
-          </Action>
-          <Action label=".." onSelect={() => navigate(parentId(current!))} disabled={busy || loading}
-            dropFolder={parentId(current)} dropActive={dropHover === parentId(current)} />
-        {/if}
-        {#each edges as node (node.id)}
+        <!-- Tools read as one horizontal stream; the outline of files and folders stays a vertical list below. -->
+        <TreeEditor bind:this={navEditor} root={navTree} selected={currentId} view={currentId} reroot ordered={false} label="files" bind:moving={navMoving} bind:relocating={navRelocating} bind:relocating_name={navRelocatingName}
+          move_tool={!!current && !current.missing && !githubRoot && !selection && !choosing} disabled={busy || loading} can_enter={navCanEnter}
+          name={(item) => item.node ? item.node.name + (item.node.kind === 'directory' ? '/' : '') : 'home'}
+          onselect={(id) => { void navigate(id); }} onmove={moveNav}>
+          {#snippet tools()}
+            <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
+            <Action label="window management" iconOnly onSelect={() => windowPanes.manage(paneTab ?? HOST_TAB)} disabled={loading}><Icon name="window-split" /></Action>
+            {#if selection}
+              <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
+                onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
+                {#snippet children()}{@render panelContents()}{/snippet}
+              </Menu>
+            {:else if current}
+              <Menu label={`configure ${resourceType}`} open={panel !== null} disabled={(busy || loading) && panel === null}
+                onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
+                {#snippet children()}{@render panelContents()}{/snippet}
+              </Menu>
+              {#if current.kind === 'directory'}
+                <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+              {/if}
+            {:else}
+              <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
+              {#if diary.config.installed}<Action label="diary" onSelect={openDiary} disabled={busy || loading || choosing} />{/if}
+              <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
+              <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+            {/if}
+          {/snippet}
+          {#snippet up()}
+            <Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading} dropFolder={ROOT} dropActive={dropHover === ROOT}>
+              <svg class="action-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="m3 11 9-8 9 8" /><path d="M5 10v11h14V10" /><path d="M9 21v-7h6v7" />
+              </svg>
+            </Action>
+            <Action label=".." onSelect={() => navigate(parentId(current!))} disabled={busy || loading}
+              dropFolder={parentId(current!)} dropActive={dropHover === parentId(current!)} />
+          {/snippet}
+          {#snippet find()}
+            <!-- While relocating: find the destination, or make one. -->
+            <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
+            {#if !current || current.kind === 'directory'}<Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />{/if}
+          {/snippet}
+          {#snippet row(item, info)}
+            <!-- The outline's top is the current place, which the page shows below. -->
+            {#if item.node && info.depth > 1}
+              {@const node = item.node}
+              {@const folder = deeperParent.get(node.id)}
+              {@const label = node.name + (node.kind === 'directory' ? '/' : '')}
+              <!-- Deeper entries show their name; their action names the folder they are in. -->
+              <div class="action" class:missing-resource={node.missing} data-action={folder ? `${label} in ${folder.name}/` : label}>
+                <Control onclick={() => { void navigate(node.id); }} disabled={busy || loading}>{label}{#if folder}<span class="visually-hidden"> in {folder.name}/</span>{/if}</Control>
+              </div>
+            {:else if item.node && info.depth > 0}
+            {@const node = item.node}
           {#if linking}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLinkTarget(node)} disabled={busy || loading || node.id === (linkOrigin?.id ?? ROOT)} />
@@ -1920,12 +2007,6 @@
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseAssistantFolder(node)} disabled={busy || loading} />
               <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading} />
-            </div>
-          {:else if relocateTarget && node.kind === 'directory'}
-            <div class="file-navigation-row">
-              <Action label="choose" onSelect={() => chooseLocation(node)} disabled={busy || loading} />
-              <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
-                dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
           {:else if !choosing && selection}
             <div class="file-navigation-row" class:selected={selectedIds.has(node.id)}>
@@ -1949,7 +2030,9 @@
             <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
               dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
           {/if}
-        {/each}
+            {/if}
+          {/snippet}
+        </TreeEditor>
       </nav>
 
       {#if loading}<p class="muted" role="status">opening workspace…</p>{/if}
@@ -1975,9 +2058,7 @@
             {:else}{current.name}{current.kind === 'directory' ? '/' : ''}{/if}
           </h1>
           <p class="path">{workspace.label(current)} · {current.storage === 'local' ? 'computer' : storageLabel(current.storage)} · {current.kind === 'directory' ? 'folder' : 'file'}</p>
-          {#if relocateTarget && current.kind === 'directory'}
-            <Action label="choose" onSelect={() => chooseLocation(current)} disabled={busy || loading} />
-          {:else if linking && current.id !== linkOrigin?.id}
+          {#if linking && current.id !== linkOrigin?.id}
             <Action label="choose" onSelect={() => chooseLinkTarget(current!)} disabled={busy || loading} />
           {/if}
           {#if current.missing}
@@ -1994,8 +2075,7 @@
           {/if}
         {:else}
           <h1>home</h1>
-          {#if relocateTarget}<Action label="choose" onSelect={() => chooseLocation(null)} disabled={busy || loading} />
-          {:else if assistantPick === 'scope'}<Action label="choose home" onSelect={() => chooseAssistantFolder(null)} disabled={busy || loading} />
+          {#if assistantPick === 'scope'}<Action label="choose home" onSelect={() => chooseAssistantFolder(null)} disabled={busy || loading} />
           {:else if folderPick?.allowHome}<Action label="choose home" onSelect={() => finishFolderPick(null)} disabled={busy || loading} />{/if}
           <p class="path">virtual folder · {edges.length} {edges.length === 1 ? 'item' : 'items'} from connected sources</p>
         {/if}
@@ -2138,7 +2218,7 @@
   {#if settingsSection}
     {@const section = settingsSections.find((item) => item.id === settingsSection)!}
     <div class="settings-controls">
-      <Action label="back to app settings" keys={relocateTarget ? undefined : 'esc'} onSelect={() => { void showSettings(null, settingsSection); }} />
+      <Action label="back to app settings" keys={relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { void showSettings(null, settingsSection); }} />
       <Action label="close app settings" onSelect={() => { void closeSettings(); }} />
     </div>
     <section class="panel" aria-labelledby="settings-heading">
@@ -2285,7 +2365,7 @@
       {/if}
     </section>
   {:else}
-    <Action label="close app settings" keys={relocateTarget ? undefined : 'esc'} onSelect={() => { void closeSettings(); }} />
+    <Action label="close app settings" keys={relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { void closeSettings(); }} />
     <section class="panel" aria-labelledby="settings-heading">
       <h1 id="settings-heading">app settings</h1>
       {#each settingsSections as section (section.id)}
@@ -2321,7 +2401,7 @@
   {/if}
 {/snippet}
 {#snippet githubContents()}
-  <Action label={current ? `back to configure ${resourceType}` : 'back to link resource'} keys={current || relocateTarget ? undefined : 'esc'} onSelect={() => { if (current) void togglePanel('configure'); else void showSettings('sources'); }} disabled={busy || loading} />
+  <Action label={current ? `back to configure ${resourceType}` : 'back to link resource'} keys={current || relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { if (current) void togglePanel('configure'); else void showSettings('sources'); }} disabled={busy || loading} />
   <GitHubSettings sources={githubSources} {busy} error={githubError}
     onConnect={connectGitHub} onLink={linkGitHub} onUpdate={reconnectGitHub} onDisconnect={disconnectGitHub} />
 {/snippet}

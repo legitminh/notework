@@ -71,7 +71,7 @@ test('the diary is added from extensions, logs from its chat box, and shows tagg
   // Until the diary is added there is no diary tool, and its code is not loaded.
   await expect(button(page, 'diary')).toHaveCount(0);
   // Tools above the line are one horizontal stream.
-  const tools = page.getByRole('toolbar', { name: 'tools' });
+  const tools = page.getByRole('toolbar', { name: 'files tools' });
   const tops = await tools.locator(':scope > .action').evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().top)));
   expect(tops.length).toBeGreaterThanOrEqual(3);
   expect(new Set(tops.slice(0, 2)).size).toBe(1);

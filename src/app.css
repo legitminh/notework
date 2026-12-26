@@ -36,6 +36,11 @@ main { padding: calc(var(--min-box) / 4); padding-bottom: calc(var(--min-box) * 
 .action .content { min-width: 0; overflow-wrap: anywhere; }
 .action-icon { display: block; width: .8em; height: .8em; }
 .nav-tools { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: calc(var(--min-box) / 2); max-width: 100%; }
+/* The files outline: tools as one stream, a rule, then the list. The current place is the outline's
+   unseen top, so its entries start flush; deeper levels indent under their folder. */
+nav .keyflow-tree-toolbar { align-items: flex-start; column-gap: calc(var(--min-box) / 2); row-gap: 0; max-width: 100%;
+  padding-bottom: calc(var(--min-box) / 8); margin-bottom: calc(var(--min-box) / 8); border-bottom: 1px solid var(--tertiary); }
+nav .keyflow-tree > li > ul { margin-inline-start: 0; padding-inline-start: 0; border-inline-start: 0; }
 .file-navigation-row { display: flex; align-items: flex-start; gap: calc(var(--min-box) / 2); max-width: 100%; }
 .file-navigation-row > .action:first-child { flex: none; }
 .file-navigation-row > .action:last-child { min-width: 0; }
