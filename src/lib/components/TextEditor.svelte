@@ -64,6 +64,10 @@
 
 <script lang="ts">
   import Control from './Control.svelte';
+  import { Icon } from '@legitminh/keyflow';
+  import { paneTab, windowPanes } from '../window-panes.svelte';
+  import { HOST_TAB } from '../window-layout';
+  import { remoteChange, textHash, textSync } from '../text-sync';
   import ImageEditor from './ImageEditor.svelte';
   import VisualDocumentEditor from './VisualDocumentEditor.svelte';
   import { createVisualDocument } from '../visual-documents';
@@ -183,6 +187,8 @@
   let format: TextFormat;
   let loading = $state(true);
   let dirty = $state(false);
+  /** The same file open in other tabs: edits pass between them as they are typed. */
+  let textLink: ReturnType<typeof textSync> | undefined;
   let saving = $state(false);
   let error = $state.raw<unknown>();
   let waitingForPermission = $state(false);
@@ -287,6 +293,7 @@
     const saved = await handle.getFile();
     format = { ...format, size: saved.size, modified: saved.lastModified };
     workspace.setFormat(node.id, format);
+    textLink?.saved(format.size, format.modified, snapshot);
   }
 
   function catalog() {
@@ -946,8 +953,11 @@
             EditorView.updateListener.of((update) => {
               if (isTypst && (update.docChanged || update.selectionSet)) scheduleTypstRender();
               if (!update.docChanged) return;
-              revision++; dirty = true; waitingForPermission = false;
               queueMicrotask(refreshDrawingPreviews);
+              // The tab where the person typed saves; here the text only follows it.
+              if (update.transactions.some((transaction) => transaction.annotation(remoteChange))) return;
+              revision++; dirty = true; waitingForPermission = false;
+              textLink?.changed(update.changes, update.startState.doc.length);
             }),
             EditorView.theme({
               '&': { color: 'var(--primary)', backgroundColor: 'var(--background)', fontSize: 'clamp(12px, calc(var(--min-box) * .4), 28px)' },
@@ -984,6 +994,12 @@
         const gutter = view.dom.querySelector('.cm-gutters');
         if (gutter) pageResize.observe(gutter);
         measurePage();
+        textLink = textSync(node.id, () => view, (size, modified, hash) => {
+          // Another tab saved this file: take its size and time, and its save if it holds this text.
+          format = { ...format, size, modified };
+          workspace.setFormat(node.id, format);
+          if (view && textHash(view.state.doc) === hash) { savedRevision = revision; dirty = false; }
+        });
         if (vimMode) {
           vimSaves.set(view, () => { void save(false, true); });
           vimLinks.set(view, (token) => leaveEditor(token));
@@ -1027,6 +1043,7 @@
       if (view) {
         vimSaves.delete(view);
         vimLinks.delete(view);
+        textLink?.close();
         view.destroy();
       }
     };
@@ -1039,6 +1056,7 @@
     <div class="editor-controls" role="group" aria-label="editor toolbar" tabindex="-1" bind:this={toolbar}
       use:preserveContentFocus={() => !usingTools && !!view?.hasFocus}>
       <Control persistent onclick={requestExit} disabled={saving || githubPublishing}>exit</Control>
+      <Control persistent onclick={() => windowPanes.manage(paneTab ?? HOST_TAB)} aria-label="window management"><Icon name="window-split" /></Control>
       {#if onVisualEditor}<Control onclick={() => { void saveForNavigation().then((saved) => { if (saved) onVisualEditor?.(); }); }} disabled={saving || githubPublishing}>visual editor</Control>{/if}
       <Control aria-keyshortcuts={vimMode ? undefined : 'Control+F'} onclick={find} disabled={loading || githubPublishing}><span class="visually-hidden">find and replace</span><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m14.5 14.5 5 5" /></svg>{#if !vimMode}<span class="shortcut-hint" aria-hidden="true">Ctrl+F</span>{/if}</Control>
       <Control onclick={() => { choseDrawingFormat = false; rasterFormat = undefined; choosingDrawing = true; formatDialog.showModal(); }} disabled={loading || saving || githubPublishing}>draw…<span class="shortcut-hint" aria-hidden="true">Command+B · SVG</span></Control>

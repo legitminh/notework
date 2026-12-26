@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Keyflow, Document, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
+  import { Keyflow, Document, Icon, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
   import { MovedResources, NavigationHistory } from '../lib/navigation-history';
   import FilePreview from '../lib/components/FilePreview.svelte';
   import type { PreviewLocation } from '../lib/preview-location';
@@ -23,6 +23,9 @@
   import { dialogShortcuts, shortcutScope } from '../lib/shortcut-scope.svelte';
   import { brushSlotSettings, setBrushSlotCount, MAX_BRUSH_SLOTS, DEFAULT_BRUSH_SLOTS } from '../lib/brush-slots.svelte';
   import Action from '../lib/components/Action.svelte';
+  import WindowStage from '../lib/components/WindowStage.svelte';
+  import { paneTab, windowPanes } from '../lib/window-panes.svelte';
+  import { HOST_TAB, type Route } from '../lib/window-layout';
   import CreateAsset from '../lib/components/CreateAsset.svelte';
   import GitHubSettings from '../lib/components/GitHubSettings.svelte';
   import GitHubConflictDialog from '../lib/components/GitHubConflictDialog.svelte';
@@ -45,7 +48,7 @@
   import { relocateResource } from '../lib/relocate-resource';
   import LocalPicker from '../lib/components/LocalPicker.svelte';
   import NativeFolderBrowser from '../lib/components/NativeFolderBrowser.svelte';
-  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, takeNativeOpens, allowNativeOpen, openNativeTab, onNativeNewTab, releaseNativeOpen, onNativeOpen, nativeHandle, nativeParent, type NativeOpen } from '../lib/native-fs';
+  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, takeNativeOpens, allowNativeOpen, onNativeNewTab, releaseNativeOpen, onNativeOpen, nativeHandle, nativeParent, type NativeOpen } from '../lib/native-fs';
   import { droppedItem, importItems, pickedItems, type ImportItem } from '../lib/import-files';
   import { Workspace, ROOT, nodeId, parentId, storageLabel, appOwned, type StateNode, type Storage } from '../lib/workspace';
   import { GitHubDirectory, GitHubRepository, type GitHubConflict, type ResolveGitHubConflict } from '../lib/github/repository';
@@ -518,13 +521,13 @@
         }
         return;
       }
-      // Cmd/Ctrl+T copies this window into a new tab; Shift opens a new window at home. In the
-      // macOS app both come from its Window menu, and the Windows and Linux app takes Shift itself.
+      // Cmd/Ctrl+T opens a tab in this window showing the same place; Shift opens a new window at home.
+      // In the macOS app both come from its Window menu, and the Windows and Linux app takes Shift itself.
       if ((/Mac|iPhone|iPad/.test(navigator.userAgent) ? event.metaKey : event.ctrlKey) && event.code === 'KeyT' && !(event.shiftKey && isNativeApp())) {
         event.preventDefault(); event.stopImmediatePropagation(); heldModifier = false;
         if (event.repeat) return;
         if (event.shiftKey) window.open(location.pathname, '_blank');
-        else void openCopy();
+        else void openTab();
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && ['[', ']'].includes(event.key) &&
@@ -1457,19 +1460,51 @@
   }
 
   onMount(() => isNativeApp() ? onNativeOpen(() => { void takeOpens(); }) : undefined);
-  onMount(() => isNativeApp() ? onNativeNewTab(() => { void openCopy(); }) : undefined);
+  // The macOS Window menu's new tab (Cmd+T) reaches the window's page; a tab frame with focus answers it.
+  onMount(() => isNativeApp() ? onNativeNewTab(() => {
+    const tab = windowPanes.focusedTab();
+    if (tab === HOST_TAB || paneTab) void openTab();
+    else windowPanes.frame(tab)?.contentDocument?.dispatchEvent(new CustomEvent('notework-new-tab'));
+  }) : undefined);
+  // The desktop app sends native keys and drops to the window's page; pass them to the tab with focus.
+  onMount(() => {
+    if (!isNativeApp() || paneTab) return;
+    const forward = (event: Event) => {
+      const tab = windowPanes.focusedTab(), frame = tab === HOST_TAB ? undefined : windowPanes.frame(tab);
+      const inner = frame?.contentWindow as (Window & typeof globalThis) | null | undefined;
+      if (!frame || !inner) return;
+      let detail = (event as CustomEvent).detail;
+      if (event.type === 'notework-native-drop' && detail && typeof detail.x === 'number') {
+        const box = frame.getBoundingClientRect();
+        detail = { ...detail, x: detail.x - box.left, y: detail.y - box.top };
+      }
+      inner.document.dispatchEvent(new inner.CustomEvent(event.type, { detail }));
+    };
+    for (const type of ['notework-native-keydown', 'notework-native-drop']) document.addEventListener(type, forward);
+    return () => { for (const type of ['notework-native-keydown', 'notework-native-drop']) document.removeEventListener(type, forward); };
+  });
 
-  /** Cmd/Ctrl+T: a copy of this window showing the same folder or file, in its editor if that is open. */
-  async function openCopy() {
+  /** Where this page is, for a new tab or a restored window. */
+  const here = (): Route => ({ open: currentId === ROOT ? undefined : currentId, edit: editing && current?.kind === 'file' ? true : undefined });
+  windowPanes.host = {
+    route: here,
+    save: async () => !editing || (await activeEditor?.saveForNavigation()) !== false,
+    describe: (route) => {
+      if (!route.open) return 'home';
+      const known = workspace.known.get(route.open);
+      const label = known?.name ?? (() => { try { return (JSON.parse(route.open!) as string[]).at(-1) ?? 'home'; } catch { return 'home'; } })();
+      return route.edit ? `editing ${label}` : label;
+    }
+  };
+  $effect(() => { if (!loading) windowPanes.report(here()); });
+
+  /** Cmd/Ctrl+T: a tab in this window showing the same folder or file, in its editor if that is open. */
+  async function openTab() {
     if (loading) return;
-    const id = currentId, edit = editing && current?.kind === 'file';
-    // The copy reads the file, so it should find what this editor has typed.
-    if (edit && !await activeEditor?.saveForNavigation()) { message = 'the open file could not be saved, so the new tab was not opened.'; return; }
-    const query = new URLSearchParams(id === ROOT ? {} : { open: id, ...(edit ? { edit: '1' } : {}) });
-    try {
-      if (isNativeApp()) await openNativeTab(id, edit);
-      else window.open(`${location.pathname}${query.size ? `?${query}` : ''}`, '_blank');
-    } catch (error) { message = error; }
+    const route = here();
+    // The new tab reads the file, so it should find what this editor has typed.
+    if (route.edit && !await activeEditor?.saveForNavigation()) { message = 'the open file could not be saved, so the new tab was not opened.'; return; }
+    windowPanes.addTab(route, paneTab ?? HOST_TAB);
   }
 
   /** Agent actions set to ask, waiting for the person, oldest first. */
@@ -1701,6 +1736,7 @@
 </svelte:head>
 
 <Keyflow options={{ storagePrefix: 'notework:keyflow:', minBox: 40, lockstep: false, keys: key_presets.alphanumeric, keypathVisible: 'auto' }}>
+  <WindowStage>
   <Document scrollKeys={editing && current ? false : {}}>
     <main class="app" class:editing-view={editing && !!current} aria-label="notework" aria-busy={loading}>
       {#if relocateTarget}
@@ -1837,6 +1873,7 @@
         <!-- Tools read as one horizontal stream; files and folders stay a vertical list below. -->
         <div class="nav-tools" role="toolbar" aria-label="tools">
         <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
+        <Action label="window management" iconOnly onSelect={() => windowPanes.manage(paneTab ?? HOST_TAB)} disabled={loading}><Icon name="window-split" /></Action>
         {#if selection}
           <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
             onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
@@ -1967,6 +2004,7 @@
       {/if}
     </main>
   </Document>
+  </WindowStage>
   <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={renameDialog} aria-labelledby="rename-title"
     oncancel={(event) => { if (busy) event.preventDefault(); }}>
     <h2 id="rename-title">rename {renameTarget?.kind === 'directory' ? 'folder' : 'file'}</h2>

@@ -178,7 +178,7 @@ async function seedLegacyGraph(page: Page, options: { hideAdobe?: boolean; cycle
 }
 
 test('empty home, exact navigation order, native scrolling, and keyboard activation', async ({ page }) => {
-  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'open assistant', 'app settings', 'add file/folder']);
+  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'window management', 'open assistant', 'app settings', 'add file/folder']);
   await expect(page.locator('nav hr')).toHaveCount(1);
   await expect(page.getByRole('region', { name: 'current state' }).getByRole('heading', { name: 'home' })).toBeVisible();
   await expect(button(page, 'add file/folder')).toBeEnabled();
@@ -213,7 +213,7 @@ test('folder direct children, file display, parent navigation, and browser back'
   await connectDocuments(page);
   await button(page, 'Documents/').click();
   await expect(button(page, 'Adobe/')).toBeVisible();
-  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'configure folder', 'add file/folder', 'home', '..', 'child: Adobe/', 'open', 'child: readme.txt', 'open', 'child: semantic proto-role inferences.pdf']);
+  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'window management', 'configure folder', 'add file/folder', 'home', '..', 'child: Adobe/', 'open', 'child: readme.txt', 'open', 'child: semantic proto-role inferences.pdf']);
   await expect(button(page, 'home').locator('svg')).toHaveCount(1);
   await expect(button(page, 'home')).toHaveAccessibleName(/home$/);
   await button(page, 'home').click();
@@ -3099,7 +3099,7 @@ test('multiselect replaces open with select, then relocates and deletes the sele
   await button(page, 'start multiselect').click();
   await expect(page.getByRole('complementary', { name: 'multiselect' })).toContainText('0 items selected');
   const actions = () => page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')));
-  expect(await actions()).toEqual(['search', 'config 0 items', 'home', '..', 'select', 'Adobe/', 'select', 'readme.txt', 'select', 'semantic proto-role inferences.pdf']);
+  expect(await actions()).toEqual(['search', 'window management', 'config 0 items', 'home', '..', 'select', 'Adobe/', 'select', 'readme.txt', 'select', 'semantic proto-role inferences.pdf']);
   const row = (name: string) => page.locator('.file-navigation-row').filter({ has: button(page, name) });
   await row('readme.txt').locator('[data-action="select"] button').click();
   await row('semantic proto-role inferences.pdf').locator('[data-action="select"] button').click();
@@ -3107,7 +3107,7 @@ test('multiselect replaces open with select, then relocates and deletes the sele
   const title = await button(page, 'readme.txt').locator('span').first().evaluate((node) => getComputedStyle(node));
   expect(title.fontWeight).toBe('700'); expect(title.textDecorationLine).toBe('underline');
   await expect(row('Adobe/')).not.toHaveClass(/selected/);
-  expect(await actions()).toEqual(['search', 'config 2 items', 'home', '..', 'select', 'Adobe/', 'unselect', 'readme.txt', 'unselect', 'semantic proto-role inferences.pdf']);
+  expect(await actions()).toEqual(['search', 'window management', 'config 2 items', 'home', '..', 'select', 'Adobe/', 'unselect', 'readme.txt', 'unselect', 'semantic proto-role inferences.pdf']);
 
   await button(page, 'config 2 items').click();
   await expect(page.getByRole('heading', { name: 'config 2 items', exact: true })).toBeVisible();
