@@ -1,0 +1,29 @@
+import { test, expect, type Page } from '@playwright/test';
+
+const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
+const tools = (page: Page) => page.getByRole('group', { name: 'editor toolbar' });
+
+async function createFile(page: Page, name: string) {
+  await action(page, 'add file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill(name);
+  await action(page, 'create text file').click();
+}
+
+test.beforeEach(async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.addInitScript(() => localStorage.setItem('notework:vim-mode', 'true'));
+  await page.goto('/');
+});
+
+test('the text editor toolbar stays out of sight while typing and returns with Escape', async ({ page }) => {
+  await createFile(page, 'quiet.txt');
+  await action(page, 'open').click();
+  const editor = page.getByRole('textbox', { name: 'edit quiet.txt', exact: true });
+  await expect(editor).toBeFocused();
+  const controls = page.locator('.editor-toolbar-slot > .editor-controls');
+  await page.mouse.move(400, 500);
+  await expect(controls).toHaveCSS('opacity', '0');
+  await page.keyboard.press('Escape');
+  await expect(tools(page)).toBeFocused();
+  await expect(controls).toHaveCSS('opacity', '1');
+});

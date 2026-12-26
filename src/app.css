@@ -107,6 +107,12 @@ html.editor-locked, html.editor-locked body { overflow: hidden; overscroll-behav
   flex-wrap: wrap; align-content: flex-start; margin: 0; row-gap: 2px; padding-bottom: 2px;
 }
 .editor-toolbar-slot, .standalone-drawing-editor > .drawing-bar { border-bottom: 1px solid color-mix(in srgb, var(--tertiary) 50%, transparent); }
+/* While the text takes input the toolbar and its key labels stay out of sight, in place so the text
+   does not move. Escape (or the pointer) brings it back. */
+.editor-toolbar-slot > .editor-controls { transition: opacity .12s; }
+.editor-toolbar-slot.typing { border-bottom-color: transparent; }
+.editor-toolbar-slot.typing:not(:hover, :focus-within) > .editor-controls { opacity: 0; }
+.editor-toolbar-slot.typing:hover, .editor-toolbar-slot.typing:focus-within { border-bottom-color: color-mix(in srgb, var(--tertiary) 50%, transparent); }
 .editor-scroll, .standalone-drawing-editor > .drawing-surface {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
