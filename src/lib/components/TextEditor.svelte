@@ -2,6 +2,9 @@
   import { getCM, vim, Vim } from '@replit/codemirror-vim';
   import type { EditorView as VimEditorView } from '@codemirror/view';
   import { foldLine, indentFolding, type FoldAction } from '../indent-folding';
+  import { wikiPattern } from '../wiki';
+  import { pageReferencePattern } from '../page-pattern';
+  import { onlineUrl } from '../online-resources';
 
   const vimSaves = new WeakMap<VimEditorView, () => void>();
   Vim.defineEx('write', 'w', (cm) => vimSaves.get(cm.cm6)?.());
@@ -18,6 +21,19 @@
     return anchor;
   });
   Vim.mapCommand('zf', 'operator', 'notework-fold', {}, {});
+
+  // gf follows the [[link]] under the cursor, or the next one on its line, or the line's \page.
+  const vimLinks = new WeakMap<VimEditorView, (token: string) => void>();
+  Vim.defineAction('notework-follow-link', (cm) => {
+    const view = cm.cm6, head = view.state.selection.main.head, line = view.state.doc.lineAt(head);
+    const at = head - line.from;
+    const links = [...line.text.matchAll(wikiPattern)].map((match) => ({ from: match.index, to: match.index + match[0].length, token: match[1].trim() }));
+    const page = pageReferencePattern.exec(line.text)?.[2].trim();
+    const token = (links.find((link) => link.from <= at && at < link.to) ?? links.find((link) => link.from >= at))?.token
+      ?? (page && !onlineUrl(page) ? page : undefined);
+    if (token) vimLinks.get(view)?.(token);
+  });
+  Vim.mapCommand('gf', 'action', 'notework-follow-link', {}, { context: 'normal' });
 </script>
 
 <script lang="ts">
@@ -67,7 +83,7 @@
   import { DRAWING_PAGE_HEIGHT, DRAWING_WIDTH, svgPageNames, type Point, type Drawing } from '../drawing';
   import { functionDisplay } from '../function-display';
   import { visualNames } from '../visual-embeds';
-  import { onlineImageBlob, onlineImageSize, onlineUrl } from '../online-resources';
+  import { onlineImageBlob, onlineImageSize } from '../online-resources';
   import { canCreateSiblingDrawing, hasDrawingDraft, loadDrawingReference, prepareSvgPages, resolveDrawingReference, saveDrawing, saveSiblingDrawing, type DrawingResource } from '../drawing-files';
   import { wikiDisplay } from '../wiki-display';
   import { containingFolder, findWikiTarget, prepareWikiSave, requireWrite, validFilename, wikiCatalog, wikiScore, wikiToken, wikiTokens, WritePermissionRequired } from '../wiki';
@@ -941,7 +957,10 @@
         const gutter = view.dom.querySelector('.cm-gutters');
         if (gutter) pageResize.observe(gutter);
         measurePage();
-        if (vimMode) vimSaves.set(view, () => { void save(false, true); });
+        if (vimMode) {
+          vimSaves.set(view, () => { void save(false, true); });
+          vimLinks.set(view, (token) => leaveEditor(token));
+        }
         loading = false;
         refreshDrawingPreviews();
         view.focus();
@@ -980,6 +999,7 @@
       window.removeEventListener('beforeunload', beforeUnload);
       if (view) {
         vimSaves.delete(view);
+        vimLinks.delete(view);
         view.destroy();
       }
     };

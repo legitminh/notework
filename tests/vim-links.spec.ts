@@ -15,6 +15,20 @@ test.beforeEach(async ({ page, context }) => {
   await page.goto('/');
 });
 
+test('Vim gf follows the link under the cursor, or the next one on its line', async ({ page }) => {
+  await createFile(page, 'target.txt');
+  await page.goto('/');
+  await createFile(page, 'source.txt');
+  await action(page, 'open').click();
+  const editor = page.getByRole('textbox', { name: 'edit source.txt', exact: true });
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('i');
+  await page.keyboard.insertText('see [[target.txt]] here');
+  await page.keyboard.press('Escape');
+  await page.keyboard.type('0gf');
+  await expect(page.getByRole('textbox', { name: 'edit target.txt', exact: true })).toBeFocused();
+});
+
 test('the text editor toolbar stays out of sight while typing and returns with Escape', async ({ page }) => {
   await createFile(page, 'quiet.txt');
   await action(page, 'open').click();
