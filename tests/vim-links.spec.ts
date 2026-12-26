@@ -29,6 +29,26 @@ test('Vim gf follows the link under the cursor, or the next one on its line', as
   await expect(page.getByRole('textbox', { name: 'edit target.txt', exact: true })).toBeFocused();
 });
 
+test('Vim yanks to the system clipboard and puts from it', async ({ page }) => {
+  await createFile(page, 'clip.txt');
+  await action(page, 'open').click();
+  const editor = page.getByRole('textbox', { name: 'edit clip.txt', exact: true });
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('i');
+  await page.keyboard.insertText('first\nsecond');
+  await page.keyboard.press('Escape');
+  await page.keyboard.type('ggyy');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('first\n');
+  // Vim's own linewise yank keeps its shape when put back.
+  await page.keyboard.type('Gp');
+  await expect(editor.locator('.cm-line')).toHaveText(['first', 'second', 'first']);
+  await page.evaluate(() => navigator.clipboard.writeText('outside'));
+  await page.keyboard.type('ggP');
+  await expect(editor.locator('.cm-line')).toHaveText(['outsidefirst', 'second', 'first']);
+  await page.keyboard.type('jdd');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('second\n');
+});
+
 test('the text editor toolbar stays out of sight while typing and returns with Escape', async ({ page }) => {
   await createFile(page, 'quiet.txt');
   await action(page, 'open').click();

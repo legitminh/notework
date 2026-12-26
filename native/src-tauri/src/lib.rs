@@ -141,6 +141,28 @@ pub(crate) fn open_and_focus<R: Runtime>(app: &AppHandle<R>) -> Result<(), Strin
     open_window(app).map(|window| { let _ = window.set_focus(); }).map_err(|error| error.to_string())
 }
 
+/// The system clipboard for Vim's yank and put. WebKit's own clipboard read asks
+/// with a paste button each time, so the desktop app reads it here instead.
+#[cfg(desktop)]
+#[tauri::command]
+fn clipboard_read() -> Result<String, String> {
+    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()).map_err(|error| error.to_string())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn clipboard_write(text: String) -> Result<(), String> {
+    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)).map_err(|error| error.to_string())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn clipboard_read() -> Result<String, String> { Err("NotSupportedError: no native clipboard".into()) }
+
+#[cfg(mobile)]
+#[tauri::command]
+fn clipboard_write(_text: String) -> Result<(), String> { Err("NotSupportedError: no native clipboard".into()) }
+
 /// macOS needs an Edit menu for Cmd+C/V/X/A. Undo and redo are left to the editor so
 /// its own history handles them. Windows and Linux get no menu, so every Ctrl shortcut
 /// (Vim's Ctrl+R and Ctrl+W included) reaches Notework untouched.
@@ -398,6 +420,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             vim_atextual,
             new_window,
+            clipboard_read,
+            clipboard_write,
             fs::fs_places,
             fs::fs_documents,
             fs::fs_browse,

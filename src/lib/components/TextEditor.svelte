@@ -5,6 +5,7 @@
   import { wikiPattern } from '../wiki';
   import { pageReferencePattern } from '../page-pattern';
   import { onlineUrl } from '../online-resources';
+  import { readClipboard, writeClipboard } from '../system-clipboard';
 
   const vimSaves = new WeakMap<VimEditorView, () => void>();
   Vim.defineEx('write', 'w', (cm) => vimSaves.get(cm.cm6)?.());
@@ -34,6 +35,31 @@
     if (token) vimLinks.get(view)?.(token);
   });
   Vim.mapCommand('gf', 'action', 'notework-follow-link', {}, { context: 'normal' });
+
+  // Like Neovim's clipboard=unnamedplus: yanks and deletes to the unnamed register (or "+ and "*)
+  // also go to the system clipboard, and p and P put from it.
+  const registers = Vim.getRegisterController();
+  const pushText = registers.pushText.bind(registers);
+  const clipboardRegister = (name: string | null | undefined) => !name || name === '"' || name === '*' || name === '+';
+  registers.pushText = (name, operator, text, linewise, blockwise) => {
+    pushText(name, operator, text, linewise, blockwise);
+    if (clipboardRegister(name)) void writeClipboard(registers.unnamedRegister.toString());
+  };
+  /** Before p or P from the unnamed register, take the clipboard into it. */
+  function putFromClipboard(event: KeyboardEvent, view: VimEditorView) {
+    if ((event.key !== 'p' && event.key !== 'P') || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return false;
+    const cm = getCM(view), vim = cm?.state.vim;
+    if (!cm || !vim || vim.insertMode || vim.inputState.operator || !clipboardRegister(vim.inputState.registerName) ||
+        vim.inputState.registerName === '+' || !/^\d*[\[\]g]?$/.test(vim.inputState.keyBuffer.join(''))) return false;
+    event.preventDefault();
+    const key = event.key;
+    void readClipboard().then((text) => {
+      // Text Vim put there itself keeps its register, so linewise and blockwise puts still work.
+      if (text && text !== registers.unnamedRegister.toString()) registers.unnamedRegister.setText(text, text.endsWith('\n'));
+      Vim.handleKey(cm, key, 'user');
+    });
+    return true;
+  }
 </script>
 
 <script lang="ts">
@@ -901,6 +927,7 @@
             })))),
             vimMode ? vim() : [],
             vimMode && vimNavigatePhysical ? vimPhysicalNavigation() : [],
+            vimMode ? Prec.highest(EditorView.domEventHandlers({ keydown: putFromClipboard })) : [],
             indentFolding, wikiDisplay(leaveEditor), symbolDisplay(), functionDisplay(), pageWidgets.field, prettyDisplay(prettyFontSize, prettyMargin), typstColors,
             isMarkdownName(node.name) ? markdownDisplay() : [],
             pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, catalog, ancestors: [node.id], context: pageContext,

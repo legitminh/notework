@@ -51,3 +51,5 @@ objc2-foundation = { version = "0.3", features = ["NSArray", "NSString"] }
 # `notework [path]` started while the app runs hands the path to the running app.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"
+# Vim's yank and put use the system clipboard without WebKit's paste prompt.
+arboard = { version = "3", default-features = false }
