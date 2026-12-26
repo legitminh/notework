@@ -45,7 +45,7 @@ webkit2gtk = "2.0"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["block2", "NSEvent", "NSWindow", "NSFontManager"] }
+objc2-app-kit = { version = "0.3", features = ["block2", "NSEvent", "NSWindow", "NSGraphics", "NSResponder", "NSFontManager"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSString"] }
 
 # `notework [path]` started while the app runs hands the path to the running app.

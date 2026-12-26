@@ -45,7 +45,7 @@
   import { relocateResource } from '../lib/relocate-resource';
   import LocalPicker from '../lib/components/LocalPicker.svelte';
   import NativeFolderBrowser from '../lib/components/NativeFolderBrowser.svelte';
-  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, takeNativeOpens, allowNativeOpen, releaseNativeOpen, onNativeOpen, nativeHandle, nativeParent, type NativeOpen } from '../lib/native-fs';
+  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, takeNativeOpens, allowNativeOpen, openNativeTab, onNativeNewTab, releaseNativeOpen, onNativeOpen, nativeHandle, nativeParent, type NativeOpen } from '../lib/native-fs';
   import { droppedItem, importItems, pickedItems, type ImportItem } from '../lib/import-files';
   import { Workspace, ROOT, nodeId, parentId, storageLabel, appOwned, type StateNode, type Storage } from '../lib/workspace';
   import { GitHubDirectory, GitHubRepository, type GitHubConflict, type ResolveGitHubConflict } from '../lib/github/repository';
@@ -434,6 +434,9 @@
       // Returning from GitHub's login page: start finishing the login before the address loses its code.
       // GitHub's app install page also returns here (setup URL) after repositories are allowed.
       const githubInstalled = new URLSearchParams(location.search).has('setup_action');
+      // A copy of another window (Cmd/Ctrl+T) starts on what that window showed.
+      const startParams = new URLSearchParams(location.search);
+      const startId = startParams.get('open'), startEditing = startParams.has('edit');
       const githubReturn = isNativeApp() ? Promise.resolve({ account: undefined }) : finishRedirectLogin()
         .then((account) => ({ account, error: undefined as unknown }), (error: unknown) => ({ account: undefined, error }));
       try { workspace = new Workspace(await loadWorkspace()); }
@@ -459,8 +462,10 @@
         permissions[source.id] = source.storage !== 'local' ? 'granted' : await source.handle.queryPermission({ mode: 'read' }).catch(() => 'prompt' as const);
       }));
       await refresh();
-      await goto(location.pathname, { state: { notework: ROOT }, shallow: true, replace: true, reset: false });
+      if (startId && startId !== ROOT) await navigate(startId, false);
+      await goto(location.pathname, { state: { notework: currentId }, shallow: true, replace: true, reset: false });
       loading = false;
+      if (startEditing && startId && current?.id === startId) await openFile();
       void takeOpens();
       // Show the repositories to link after a GitHub login, or why it failed.
       const returned = await githubReturn;
@@ -511,6 +516,15 @@
           event.preventDefault(); event.stopImmediatePropagation(); heldModifier = false;
           if (!event.repeat) beginSearch(mode);
         }
+        return;
+      }
+      // Cmd/Ctrl+T copies this window into a new tab; Shift opens a new window at home. In the
+      // macOS app both come from its Window menu, and the Windows and Linux app takes Shift itself.
+      if ((/Mac|iPhone|iPad/.test(navigator.userAgent) ? event.metaKey : event.ctrlKey) && event.code === 'KeyT' && !(event.shiftKey && isNativeApp())) {
+        event.preventDefault(); event.stopImmediatePropagation(); heldModifier = false;
+        if (event.repeat) return;
+        if (event.shiftKey) window.open(location.pathname, '_blank');
+        else void openCopy();
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && ['[', ']'].includes(event.key) &&
@@ -1443,6 +1457,20 @@
   }
 
   onMount(() => isNativeApp() ? onNativeOpen(() => { void takeOpens(); }) : undefined);
+  onMount(() => isNativeApp() ? onNativeNewTab(() => { void openCopy(); }) : undefined);
+
+  /** Cmd/Ctrl+T: a copy of this window showing the same folder or file, in its editor if that is open. */
+  async function openCopy() {
+    if (loading) return;
+    const id = currentId, edit = editing && current?.kind === 'file';
+    // The copy reads the file, so it should find what this editor has typed.
+    if (edit && !await activeEditor?.saveForNavigation()) { message = 'the open file could not be saved, so the new tab was not opened.'; return; }
+    const query = new URLSearchParams(id === ROOT ? {} : { open: id, ...(edit ? { edit: '1' } : {}) });
+    try {
+      if (isNativeApp()) await openNativeTab(id, edit);
+      else window.open(`${location.pathname}${query.size ? `?${query}` : ''}`, '_blank');
+    } catch (error) { message = error; }
+  }
 
   /** Agent actions set to ask, waiting for the person, oldest first. */
   let approvals = $state.raw<{ request: AgentApproval; answer: (allowed: boolean) => void }[]>([]);
@@ -2026,7 +2054,7 @@
   <AppKeyboard enabled={virtualKeyboard} choice={keyboardChoice} />
   <!-- Sync stays silent while editing; nav mode shows progress because the app may be closed from there. -->
   {#if !(editing && current)}<GitHubSyncProgress />{/if}
-  {#if heldModifier && !globalSearch && !contentSearch && !tagSearch && !searchMenu}<aside class="modifier-hints" aria-label="Command and Control shortcuts">C · copy &nbsp; V · paste &nbsp; F · search text in folder children &nbsp; P · search file in folder children &nbsp; Shift+F · search text in all files &nbsp; Shift+P · search file in all files &nbsp; S · {editing ? 'save' : 'search tags in all files'}{#if !editing} &nbsp; Shift+S · search tags in folder children{/if}{#if isNativeApp()} &nbsp; Shift+T · new window{/if}</aside>{/if}
+  {#if heldModifier && !globalSearch && !contentSearch && !tagSearch && !searchMenu}<aside class="modifier-hints" aria-label="Command and Control shortcuts">C · copy &nbsp; V · paste &nbsp; F · search text in folder children &nbsp; P · search file in folder children &nbsp; Shift+F · search text in all files &nbsp; Shift+P · search file in all files &nbsp; S · {editing ? 'save' : 'search tags in all files'}{#if !editing} &nbsp; Shift+S · search tags in folder children{/if}{#if isNativeApp()} &nbsp; T · new tab &nbsp; Shift+T · new window{/if}</aside>{/if}
   {#if searchMenu}<SearchMenu onChoose={beginSearch} onClose={closeSearchMenu} />{/if}
   {#if contentSearch && contentIndex}<ContentSearchDialog {workspace} index={contentIndex} from={searchFrom}
     label={searchLabel} {graphRevision}

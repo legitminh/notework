@@ -76,10 +76,12 @@ fn open_external(url: &Url) {
 }
 
 const NEW_WINDOW: &str = "new-window";
+const NEW_TAB: &str = "new-tab";
 
 /// Opens another Notework window on the same app origin, so it shares saved roots,
-/// handles and documents with the others.
-fn open_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
+/// handles and documents with the others. `query` (already encoded) tells the page
+/// what to show first; without it the window starts at home.
+fn open_window<R: Runtime>(app: &AppHandle<R>, query: Option<&str>) -> tauri::Result<WebviewWindow<R>> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let label = match NEXT.fetch_add(1, Ordering::Relaxed) {
         0 => "main".to_string(),
@@ -89,7 +91,7 @@ fn open_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>
     #[cfg(target_os = "linux")]
     let start = WebviewUrl::External("about:blank".parse().expect("valid url"));
     #[cfg(not(target_os = "linux"))]
-    let start = WebviewUrl::default();
+    let start = query.map_or_else(WebviewUrl::default, |query| WebviewUrl::App(format!("?{query}").into()));
     let window = WebviewWindowBuilder::new(app, label, start)
         // Windows serves the app from https://tauri.localhost, a secure context for OPFS.
         .use_https_scheme(true)
@@ -120,12 +122,16 @@ fn open_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>
         });
     }
     #[cfg(target_os = "linux")]
-    window.with_webview(|webview| {
-        use webkit2gtk::WebViewExt;
-        let webview = webview.inner();
-        webkitgtk::enable_storage(&webview);
-        webview.load_uri(if cfg!(debug_assertions) { "http://localhost:5173/" } else { "tauri://localhost/" });
-    })?;
+    {
+        let base = if cfg!(debug_assertions) { "http://localhost:5173/" } else { "tauri://localhost/" };
+        let uri = query.map_or_else(|| base.to_string(), |query| format!("{base}?{query}"));
+        window.with_webview(move |webview| {
+            use webkit2gtk::WebViewExt;
+            let webview = webview.inner();
+            webkitgtk::enable_storage(&webview);
+            webview.load_uri(&uri);
+        })?;
+    }
     Ok(window)
 }
 
@@ -138,7 +144,37 @@ async fn new_window<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 }
 
 pub(crate) fn open_and_focus<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    open_window(app).map(|window| { let _ = window.set_focus(); }).map_err(|error| error.to_string())
+    open_window(app, None).map(|window| { let _ = window.set_focus(); }).map_err(|error| error.to_string())
+}
+
+/// Cmd/Ctrl+T: a copy of the calling window, showing `open` (a resource id) and its
+/// editor when `edit` is set. macOS adds it as a tab of that window; Windows and Linux
+/// have no window tabs, so it opens as another window.
+#[tauri::command]
+async fn new_tab<R: Runtime>(app: AppHandle<R>, window: WebviewWindow<R>, open: String, edit: bool) -> Result<(), String> {
+    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+    let mut query = format!("open={}", utf8_percent_encode(&open, NON_ALPHANUMERIC));
+    if edit {
+        query.push_str("&edit=1");
+    }
+    let tab = open_window(&app, Some(&query)).map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        let (Ok(parent), Ok(child)) = (window.ns_window(), tab.ns_window()) else { return Ok(()) };
+        let (parent, child) = (parent as usize, child as usize);
+        app.run_on_main_thread(move || {
+            use objc2_app_kit::{NSWindow, NSWindowOrderingMode};
+            let (Some(parent), Some(child)) = (unsafe { (parent as *const NSWindow).as_ref() }, unsafe { (child as *const NSWindow).as_ref() }) else { return };
+            parent.addTabbedWindow_ordered(child, NSWindowOrderingMode::Above);
+            child.makeKeyAndOrderFront(None);
+        }).map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        let _ = tab.set_focus();
+    }
+    Ok(())
 }
 
 /// The system clipboard for Vim's yank and put. WebKit's own clipboard read asks
@@ -187,6 +223,7 @@ fn menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::me
         ])?,
         &Submenu::with_items(app, "View", true, &[&Item::fullscreen(app, None)?])?,
         &Submenu::with_items(app, "Window", true, &[
+            &tauri::menu::MenuItem::with_id(app, NEW_TAB, "new tab", true, Some("CmdOrCtrl+T"))?,
             &tauri::menu::MenuItem::with_id(app, NEW_WINDOW, "new window", true, Some("CmdOrCtrl+Shift+T"))?,
             &Item::separator(app)?,
             &Item::minimize(app, None)?,
@@ -420,6 +457,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             vim_atextual,
             new_window,
+            new_tab,
             clipboard_read,
             clipboard_write,
             fs::fs_places,
@@ -465,6 +503,11 @@ pub fn run() {
         .on_menu_event(|app, event| {
             if event.id() == NEW_WINDOW {
                 let _ = open_and_focus(app);
+            } else if event.id() == NEW_TAB {
+                // Only the page knows what it shows; it answers with `new_tab`.
+                if let Some(window) = app.webview_windows().into_values().find(|window| window.is_focused().unwrap_or(false)) {
+                    let _ = window.eval("document.dispatchEvent(new CustomEvent('notework-new-tab'));");
+                }
             }
         })
         .on_window_event(|window, event| {
@@ -483,7 +526,7 @@ pub fn run() {
             updater::start(app.handle());
             #[cfg(target_os = "macos")]
             keep_macos_editor_keys(app.handle().clone(), app.state::<VimAtextual>().0.clone());
-            open_window(app.handle())?;
+            open_window(app.handle(), None)?;
             app.state::<cli::Requests>().mark_ready();
             #[cfg(desktop)]
             if let Ok(cwd) = std::env::current_dir() {

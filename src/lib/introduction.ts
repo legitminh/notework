@@ -79,7 +79,7 @@ navigation
     \\page[https://…] shows an online page, image, video, or audio instead, and \\pngpage[https://…] shows an online image as a page. online resources are read-only: you can view them but not edit them.
 
   more
-    Cmd/Ctrl+Shift+T opens another window.
+    Cmd/Ctrl+T opens a new tab showing what this one shows. Cmd/Ctrl+Shift+T opens another window at home.
     in a terminal, notework [path] opens a file or folder in the app.
 
 next: [[notework.tutorial.filetypes.ntw]]

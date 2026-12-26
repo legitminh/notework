@@ -61,3 +61,13 @@ test('the text editor toolbar stays out of sight while typing and returns with E
   await expect(tools(page)).toBeFocused();
   await expect(controls).toHaveCSS('opacity', '1');
 });
+
+test('Cmd/Ctrl+T opens a copy of the window showing the open file', async ({ page, context }) => {
+  await createFile(page, 'copied.txt');
+  await action(page, 'open').click();
+  await expect(page.getByRole('textbox', { name: 'edit copied.txt', exact: true })).toBeFocused();
+  const opened = context.waitForEvent('page');
+  await page.keyboard.press('ControlOrMeta+t');
+  const copy = await opened;
+  await expect(copy.getByRole('textbox', { name: 'edit copied.txt', exact: true })).toBeVisible();
+});
