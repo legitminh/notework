@@ -867,6 +867,35 @@ test('page folder creation publishes its main text file to GitHub in one commit'
   await expect(editor(page, '.main.ntw')).toHaveText('');
 });
 
+test('a new file stays available when its cached copy can no longer be read', async ({ page }) => {
+  await page.addInitScript(() => {
+    // A file whose data is gone, as a browser that lost a stored blob returns it.
+    void (async () => {
+      const root = await navigator.storage.getDirectory(), handle = await root.getFileHandle('lost', { create: true });
+      const writer = await handle.createWritable(); await writer.write('lost'); await writer.close();
+      const lost = await handle.getFile();
+      await root.removeEntry('lost');
+      const result = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'result')!;
+      Object.defineProperty(IDBRequest.prototype, 'result', { ...result, get() {
+        const value = result.get!.call(this);
+        return value instanceof Blob ? lost : value;
+      } });
+      (window as unknown as { lostReady: boolean }).lostReady = await lost.arrayBuffer().then(() => false, (error) => error.name === 'NotFoundError');
+    })();
+  });
+  const repo = await github(page, { 'note.txt': 'Existing note' });
+  await connect(page);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { lostReady: boolean }).lostReady)).toBe(true);
+  await action(page, '+ file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill('2026.annual_summary');
+  await action(page, 'create text file').click();
+  await expect(page.getByRole('heading', { name: '2026.annual_summary.ntw', exact: true })).toBeVisible();
+  await expect.poll(() => repo.content('2026.annual_summary.ntw')).toBe('');
+  await action(page, 'open').click();
+  await expect(editor(page, '2026.annual_summary.ntw')).toBeFocused();
+  await expect(page.getByText('is missing')).toHaveCount(0);
+});
+
 test('a lagging branch read after creating a folder does not remove it from the graph', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('notework:github-poll-seconds', '3600'));
   const repo = await github(page, { 'note.txt': 'Existing note' });

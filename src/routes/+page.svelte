@@ -631,6 +631,16 @@
         }
       }
     }
+    else if (current?.missing) {
+      // A read can fail once. Show the resource again as soon as it can be read.
+      const { id } = current;
+      const live = await workspace.node(id).catch(() => undefined);
+      if (version !== refreshVersion) return;
+      if (live && current?.id === id) {
+        current = live;
+        if (typeof message === 'string' && message.startsWith('this resource is missing.')) message = '';
+      }
+    }
     const id = currentId;
     const reachable = await workspace.reachable(id);
     if (version !== refreshVersion || id !== currentId) return;

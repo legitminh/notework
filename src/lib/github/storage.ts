@@ -58,7 +58,11 @@ export const storeToken = (id: string, token: string) => put(`token:${id}`, toke
 export const readSnapshot = (id: string) => get<GitSnapshot>(`snapshot:${id}`);
 export const storeSnapshot = (id: string, snapshot: GitSnapshot) => put(`snapshot:${id}`, snapshot);
 export const storeDraft = (id: string, path: string, draft: GitHubDraft) => put(`draft:${id}:${path}`, draft);
-export const readBlob = (id: string, sha: string) => get<Blob>(`blob:${id}:${sha}`);
+/** The cached copy, read into memory: a stored blob whose data was lost fails here, and callers fetch the file again. */
+export const readBlob = async (id: string, sha: string) => {
+  const blob = await get<Blob>(`blob:${id}:${sha}`);
+  return blob && new Blob([await blob.arrayBuffer()], { type: blob.type });
+};
 export const storeBlob = (id: string, sha: string, blob: Blob) => put(`blob:${id}:${sha}`, blob);
 
 export async function replaceDraft(id: string, path: string, draftId: string | undefined, draft?: GitHubDraft) {
