@@ -1,5 +1,5 @@
 import { sizeCanvas, rasterPoint, alpha, seedImage, pagePoint, pageStrokes, pagePaints, fileStrokes, drawOnPage } from './raster-helpers';
-import { choiceMenu, chooseMenu, expectChoiceCount } from './menu-helpers';
+import { choiceMenu, chooseMenu, chosenLayerIndex, expectLayerCount, layerTool } from './menu-helpers';
 import { test, expect, type Page } from '@playwright/test';
 // Image codecs share the browser's raster resources; run these cases sequentially.
 test.describe.configure({ mode: 'default', timeout: 90_000 });
@@ -7,7 +7,7 @@ const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.s
 const textTools = (page: Page) => page.getByRole('group', { name: 'editor toolbar' });
 const drawTools = (page: Page) => page.getByRole('group', { name: 'drawing toolbar' });
 async function create(page: Page, name: string, type = 'text file') {
-  await action(page, 'create new file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await action(page, `create ${type}`).click();
   if (type === 'visual document') await sizeCanvas(page);
@@ -43,7 +43,7 @@ test('keyboard defaults, persisted settings, virtual ASCII text and real flick i
   await action(page, 'virtual keyboard: off').click();
   await expect(page.getByRole('region', { name: 'ASCII keyboard', exact: true })).toBeVisible();
   await action(page, 'back to app settings').click(); await action(page, 'close app settings').click();
-  await action(page, 'create new file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('keys.txt');
   await action(page, 'create text file').click();
   await action(page, 'open').click();
@@ -105,7 +105,7 @@ test('mod-4 uses spare space without narrowing editors and alternates gray with 
   await action(page, 'app settings').click(); await action(page, 'text editor').click();
   await action(page, 'line numbers: on').click();
   await action(page, 'back to app settings').click(); await action(page, 'close app settings').click();
-  await action(page, 'create new file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('lines.txt'); await action(page, 'create text file').click();
   await action(page, 'open').click();
   const text = page.getByRole('textbox', { name: 'edit lines.txt' }); await text.fill('zero\none\ntwo\nthree\nfour');
@@ -173,9 +173,9 @@ for (const format of ['png', 'jpeg', 'ora']) {
     await action(page, 'open').click(); await stroke(page);
     if (format === 'ora') {
       await drawTools(page).getByRole('button', { name: 'layer', exact: true }).click();
-      await page.getByRole('button', { name: 'add layer', exact: true }).click();
-      await expect(choiceMenu(page, 'active layer')).toHaveAttribute('data-value', '0');
-      await expectChoiceCount(page, 'active layer', 3);
+      await layerTool(page, '+ layer').click();
+      await expect.poll(() => chosenLayerIndex(page)).toBe(1);
+      await expectLayerCount(page, 3);
       await page.keyboard.press('Escape');
       await stroke(page);
     }
@@ -187,10 +187,33 @@ for (const format of ['png', 'jpeg', 'ora']) {
     if (format === 'ora') expect(data.slice(0, 2)).toEqual([80, 75]);
     await page.reload(); await action(page, `picture.${format}`).click(); await action(page, 'open').click();
     await expect(page.getByRole('img', { name: `drawing canvas for picture.${format}` })).toBeVisible();
-    if (format === 'ora') { await drawTools(page).getByRole('button', { name: 'layer', exact: true }).click(); await expectChoiceCount(page, 'active layer', 3); }
+    if (format === 'ora') { await drawTools(page).getByRole('button', { name: 'layer', exact: true }).click(); await expectLayerCount(page, 3); }
     await expect(page.locator('canvas.visual-canvas')).toBeVisible();
   });
 }
+
+test('clicking a drawing in a note opens the regular drawing editor, and exit returns to the note', async ({ page }) => {
+  await create(page, 'note.txt'); await action(page, 'open').click();
+  await textTools(page).getByRole('button', { name: 'draw…', exact: true }).click();
+  await page.getByRole('dialog', { name: 'choose drawing format' }).getByRole('button', { name: 'SVG', exact: true }).click();
+  const canvas = page.getByRole('img', { name: /^drawing canvas for / });
+  await expect(canvas).toBeVisible();
+  const name = (await canvas.getAttribute('aria-label'))!.slice('drawing canvas for '.length);
+  // The drawing is its own file in the regular editor, not inside the note.
+  await expect(page.getByRole('textbox', { name: 'edit note.txt' })).toHaveCount(0);
+  await stroke(page);
+  await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+  const note = page.getByRole('textbox', { name: 'edit note.txt' });
+  await expect(note).toContainText(`svgpage[${name}]`);
+  await expect.poll(() => bytes(page, name)).not.toBeNull();
+  await note.press('ArrowDown');
+  await page.getByRole('button', { name: `edit drawing ${name}`, exact: true }).click();
+  await expect(page.getByRole('img', { name: `drawing canvas for ${name}`, exact: true })).toBeVisible();
+  expect(await pageStrokes(page.getByRole('img', { name: `drawing canvas for ${name}`, exact: true }))).toHaveLength(1);
+  await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+  await expect(note).toBeVisible();
+  await expect(textTools(page)).toBeVisible();
+});
 
 test('the drawing format choice offers only SVG and visual documents, and inserts the visual page directive', async ({ page }) => {
   await create(page, 'images.txt'); await action(page, 'open').click();
@@ -472,7 +495,7 @@ test('page and inline drawing tools take their font size from the min-box settin
   await action(page, 'app settings').click(); await action(page, 'appearance').click();
   await action(page, 'larger type').click(); await action(page, 'larger type').click();
   await action(page, 'back to app settings').click(); await action(page, 'close app settings').click();
-  await action(page, 'create new file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('sizes.txt'); await action(page, 'create text file').click();
   await action(page, 'open').click();
   await expect(textTools(page)).toBeVisible();
@@ -539,9 +562,9 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   // Saved as standard SVG paint, so the preview and reopened editor keep it.
   // Exiting saves in the background; wait for the file to hold both strokes.
-  await expect.poll(async () => new TextDecoder().decode(new Uint8Array((await bytes(page, 'colors.svg')) ?? []))).toMatch(/fill="#0ca678"/);
+  await expect.poll(async () => new TextDecoder().decode(new Uint8Array((await bytes(page, 'colors.svg')) ?? []))).toMatch(/(?:fill|stroke)="#0ca678"/);
   const saved = new TextDecoder().decode(new Uint8Array((await bytes(page, 'colors.svg'))!));
-  expect(saved).toMatch(/<path id="[^"]+" fill="currentColor" data-brush="[^"]+" data-points="[^"]+" d="M[^"]+"\/>/);
+  expect(saved).toMatch(/<path (?:fill|stroke)="currentColor"[^>]* d="M[^"]+"\/>/);
   await action(page, 'open').click();
   await expect.poll(colors).toEqual(['currentColor', '#0ca678']);
   // The palette and pen color persist for every SVG drawing in this browser.
@@ -837,6 +860,46 @@ test('a click low in a drawing preview opens that drawing point without adding i
   }).toBe(true);
   expect(await pageStrokes(canvas)).toHaveLength(1);
   expect(await page.locator('.page-scroller').evaluate(scroller => scroller.scrollTop)).toBeGreaterThan(500);
+});
+
+test('a drawing saved before strokes were simplified opens however large, and saves small', async ({ page }) => {
+  await create(page, 'heavy.svg', 'svg file');
+  await expect(page.getByRole('button', { name: 'open: heavy.svg', exact: true })).toBeVisible();
+  // The old format: every quarter-pixel sample twice over, as data and as a circle and quad of the outline.
+  const findFile = async (write: boolean) => page.evaluate(async (write) => {
+    const documents = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('notework')).getDirectoryHandle('documents');
+    for await (const bucket of documents.values()) {
+      if (bucket.kind !== 'directory') continue;
+      let file: FileSystemFileHandle;
+      try { file = await bucket.getFileHandle('heavy.svg'); } catch { continue; /* Isolated test buckets only. */ }
+      if (!write) return (await file.getFile()).size;
+      const writer = await file.createWritable();
+      await writer.write('<svg xmlns="http://www.w3.org/2000/svg" data-visual-vector="1" width="1024" height="1000" viewBox="0 0 1024 1000">\n<g fill-rule="nonzero">\n');
+      for (let s = 0; s < 120; s++) {
+        const points: string[] = [], outline: string[] = [];
+        for (let i = 0; i < 2400; i++) {
+          const x = (100 + i * 0.25).toFixed(2), y = (20 + s * 8).toFixed(2);
+          points.push(`${x},${y},1`);
+          outline.push(`M${x} ${y}a1.5 1.5 0 1 1 3 0a1.5 1.5 0 1 1 -3 0ZM${x} ${y}L${x} ${y}L${x} ${y}L${x} ${y}Z`);
+        }
+        await writer.write(`  <path id="s${s}" fill="currentColor" data-brush="size:3;min:1;pressure:0;gamma:1" data-points="${points.join(' ')}" d="${outline.join('')}"/>\n`);
+      }
+      await writer.write('</g>\n</svg>\n'); await writer.close();
+      return (await file.getFile()).size;
+    }
+    throw new Error('Missing test drawing');
+  }, write);
+  expect(await findFile(true)).toBeGreaterThan(16 * 1024 * 1024);
+  await action(page, 'open').click();
+  const canvas = page.getByRole('img', { name: 'drawing canvas for heavy.svg', exact: true });
+  await expect(canvas).toBeVisible({ timeout: 30_000 });
+  // Each straight line keeps only its two ends.
+  await expect.poll(() => pageStrokes(canvas)).toHaveLength(120);
+  expect((await pageStrokes(canvas))[0]).toBe('100,20 700,20');
+  await drawOnPage(page, canvas, [[750, 40], [900, 120]]);
+  await expect.poll(() => pageStrokes(canvas)).toHaveLength(121);
+  await drawTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+  await expect.poll(() => findFile(false), { timeout: 30_000 }).toBeLessThan(20 * 1024);
 });
 
 test('page completion offers text targets and renaming updates the saved page directive', async ({ page }) => {

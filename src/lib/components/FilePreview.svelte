@@ -123,7 +123,7 @@
             extensions: displayExtensions({ workspace, node, wrapLines, prettyFontSize, prettyMargin, showLineNumbers, inheritedPretty,
               ancestors: ancestors ?? [node.id], context, catalog, onOpenReference, pages: pages.field })
           }) });
-          for (const name of new Set(view.state.field(pages.field).pages.map((page) => page.name))) {
+          for (const name of view.state.field(pages.field).names) {
             view.dispatch({ effects: pages.setLoading.of({ name, loading: true }) });
             try {
               const resource = await loadDrawingReference(workspace, node, handle, name, await catalog());

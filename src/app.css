@@ -35,10 +35,25 @@ main { padding: calc(var(--min-box) / 4); padding-bottom: calc(var(--min-box) * 
 .action button { max-width: 100%; vertical-align: top; }
 .action .content { min-width: 0; overflow-wrap: anywhere; }
 .action-icon { display: block; width: .8em; height: .8em; }
+.nav-tools { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: calc(var(--min-box) / 2); max-width: 100%; }
+/* The files outline: tools as one stream, a rule, then the list. The current place is the outline's
+   unseen top, so its entries start flush; deeper levels indent under their folder. */
+nav .keyflow-tree-toolbar { align-items: flex-start; column-gap: calc(var(--min-box) / 2); row-gap: 0; max-width: 100%;
+  padding-bottom: calc(var(--min-box) / 8); margin-bottom: calc(var(--min-box) / 8); border-bottom: 1px solid var(--tertiary); }
+nav .keyflow-tree > li > ul { margin-inline-start: 0; padding-inline-start: 0; border-inline-start: 0; }
 .file-navigation-row { display: flex; align-items: flex-start; gap: calc(var(--min-box) / 2); max-width: 100%; }
 .file-navigation-row > .action:first-child { flex: none; }
 .file-navigation-row > .action:last-child { min-width: 0; }
 .file-navigation-row.selected > .action:last-child span { font-weight: bold; text-decoration: underline; }
+.tool-help-row { display: flex; align-items: flex-start; gap: calc(var(--min-box) / 4); max-width: 100%; }
+.tool-help-toggle { flex: none; font-size: .55em; min-height: var(--min-box); }
+.tool-help-toggle > button { min-width: var(--min-box); }
+.tool-help-tool { min-width: 0; flex: 1; }
+.tool-help { max-width: 36em; margin: 0 0 calc(var(--min-box) / 4) calc(var(--min-box) * 1.25); }
+[data-guide-target] { outline: 2px solid var(--tertiary); outline-offset: 2px; }
+.guide-banner { display: flex; flex-direction: column; gap: calc(var(--min-box) / 8); }
+.guide-banner > p:first-child { font-size: .7em; }
+.guide-controls { display: flex; flex-wrap: wrap; column-gap: calc(var(--min-box) / 2); }
 .missing-resource button { text-decoration: line-through; opacity: .65; }
 .unavailable-resource button { opacity: .45; filter: grayscale(1); }
 .selection-list { margin: 0 0 calc(var(--min-box) / 4); padding-left: 1.2em; overflow-wrap: anywhere; }
@@ -92,11 +107,15 @@ html.editor-locked, html.editor-locked body { overflow: hidden; overscroll-behav
   flex: none; min-width: 0; background: var(--background); z-index: 2;
 }
 /* Toolbars are only as tall as their buttons: one min-box row, wrapping to another row only when the
-   buttons overflow. No margin below; a hairline separates the toolbar from the scrolling content. */
+   buttons overflow. The buttons stand side by side on their own colors, with no lines around them or the toolbar. */
 .editor-toolbar-slot .editor-controls, .drawing-bar .editor-controls {
-  flex-wrap: wrap; align-content: flex-start; margin: 0; row-gap: 2px; padding-bottom: 2px;
+  flex-wrap: wrap; align-content: flex-start; margin: 0; gap: 2px 4px;
 }
-.editor-toolbar-slot, .standalone-drawing-editor > .drawing-bar { border-bottom: 1px solid color-mix(in srgb, var(--tertiary) 50%, transparent); }
+.editor-toolbar-slot .editor-controls button, .drawing-bar .editor-controls button { border: 0; padding: 0; line-height: var(--min-box); }
+/* While the text takes input the toolbar and its key labels stay out of sight, in place so the text
+   does not move. Escape (or the pointer) brings it back. */
+.editor-toolbar-slot > .editor-controls { transition: opacity .12s; }
+.editor-toolbar-slot.typing:not(:hover, :focus-within) > .editor-controls { opacity: 0; }
 .editor-scroll, .standalone-drawing-editor > .drawing-surface {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
@@ -209,55 +228,39 @@ button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-tou
 
 /* Drawing toolbars, shared by SVG drawings and visual documents. Every line of the editor UI is
    one min-box high, as in Keyflow: text, buttons, labels and fields. */
+/* The panes of the tools, and the streams of options in them, are styled by ToolPane in visual.editor. */
 .drawing-bar { position: relative; flex: none; z-index: 4; font-size: calc(var(--min-box) * .8); line-height: var(--min-box); }
 /* Toolbar buttons keep the regular toolbar text size, so the tools fit on one row like the text editor's;
    settings panels use the larger size. */
 .drawing-bar .drawing-menu button { font-size: inherit; }
 .drawing-bar button { line-height: var(--min-box); }
-/* Bordered toolbar buttons subtract their 1px borders so the whole button is one min-box. */
-.drawing-bar .editor-controls button { line-height: var(--tool-line-height); }
+/* With two editors side by side only one shows Escape's keypath; the other's exit would be an empty, zero-wide button. */
+.drawing-bar .editor-controls button[aria-label="finish the transform"]:not(:has(.pending_route, .keyflow-exit-symbol))::before {
+  content: ''; display: inline-block; width: .9em; height: .9em; vertical-align: -.1em; background: currentColor;
+  mask: var(--keyflow-escape-icon) center / contain no-repeat;
+}
 .drawing-tools { flex-wrap: wrap !important; align-items: center; row-gap: 0; }
 .drawing-tools > * { flex: none; }
 .visual-title { font-weight: 600; padding-inline: 4px; display: inline-flex; align-items: center; }
 /* The unsaved dot always keeps its space, so the first stroke does not widen the title and reflow the toolbar under the pen. */
 .visual-title::after { content: '•'; margin-left: 4px; opacity: 0; }
 .visual-title.unsaved::after { opacity: .7; }
-.transform-slider { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; }
-.transform-slider .keyflow-slider { padding: 0 .25rem; gap: .4rem; }
-.transform-slider [role=slider] { min-width: 7rem; }
+.shortcut-sheet { position: fixed; z-index: 20; bottom: 40px; right: 10px; display: flex; flex-direction: column; padding: 8px 14px; border: 1px solid var(--tertiary); border-radius: 10px; background: var(--background); visibility: hidden; }
+.shortcut-sheet.held { visibility: visible; }
 .menu-label { margin: 0; }
-/* Menus cover the toolbar edge to edge, fill each row before wrapping, and grow down as far as there is room.
-   Height is left to Keyflow, which extends the panel down to the usable viewport and only then scrolls. */
-/* Doubled class: Keyflow's scoped `.keyflow-subkeyframe { position: relative }` has equal specificity
-   and can load later, which would put the hidden menus in the toolbar's flow and make it two rows tall. */
-.drawing-bar .drawing-menu.drawing-menu { position: absolute; top: 0; left: 0; right: 0; z-index: 10; }
-.drawing-bar .drawing-menu .subkeyframe-panel { width: 100%; box-sizing: border-box; overflow: auto;
-  background: var(--background); border-bottom: 1px solid var(--tertiary); }
-/* Horizontal component stream: inline items wrap like text; a break item forces a new line. */
-.tool-stream { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .6ch; }
-.tool-stream > * { flex: none; }
-/* The colour panel takes its own full line (wheel left, channel stream wrapping to its right). */
-.tool-stream > .color-wheel-panel.color-wheel-panel { flex: 1 1 100%; min-width: 0; }
-.stream-label { white-space: nowrap; }
-/* A label stays on the same line as its value box. */
-.pair { display: inline-flex; align-items: center; gap: .6ch; white-space: nowrap; }
-.stream-break { flex-basis: 100% !important; height: 0; }
-.tool-stream .keyflow-slider { padding: 0; gap: .3ch; --slider-length: 10rem; }
 .tool-stream .keyflow-subkeyframe { flex-basis: 100% !important; }
-/* Drag frames: press opens, or hold, slide and release on a choice. A drop-down (color schema) lists its choices
-   under the trigger; an inline frame (recent colors, all brush types) replaces its trigger with the choices, in the row. */
-.tool-stream .keyflow-subkeyframe:is(.stream-dropdown, .stream-inline, .brush-config-menu) { flex-basis: auto !important; }
-.tool-stream .keyflow-subkeyframe.brush-config-menu:has(.subkeyframe-panel) { flex-basis: 100% !important; }
-.drawing-bar .drawing-menu .stream-dropdown .subkeyframe-panel { position: absolute; top: 100%; left: 0; z-index: 30; width: max-content; min-width: 100%;
-  max-width: min(24rem, 90vw); border: 1px solid var(--tertiary); }
-/* While a drop-down is open it hangs over the canvas instead of scrolling the panel it opened from. */
-.drawing-bar .drawing-menu :is(.subkeyframe-panel, .subkeyframe-viewport):has(.stream-dropdown .subkeyframe-panel) { overflow: visible; }
-.tool-stream .keyflow-subkeyframe.stream-inline:has(.subkeyframe-panel) { flex: 0 1 auto !important; min-width: 0; }
-.stream-inline:has(.subkeyframe-panel) > .subkeyframe-trigger { display: none; }
-.drawing-bar .drawing-menu .stream-inline .subkeyframe-panel { width: auto; padding: 0; border: 0; background: transparent; overflow: visible; }
-.drawing-bar .stream-inline .subkeyframe-panel .subkeyframe-world,
-.drawing-bar .stream-inline .subkeyframe-panel .subkeyframe-items { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0 .6ch; }
-.stream-inline .subkeyframe-title { display: none; }
+/* Tool panes scroll only down: a stream is never wider than its pane, so what does not fit folds onto new lines. */
+.drawing-bar .drawing-menu > .subkeyframe-panel > .subkeyframe-viewport { overflow-x: hidden; }
+.tool-stream > *, .tool-stream .keyflow-tree-toolbar > * { max-width: 100%; }
+.tool-stream > .keyflow-tree-editor { flex: 1 1 100%; min-width: 0; }
+/* Above an outline, closed menus take only the room they need, like the tools beside them. */
+.tool-stream .keyflow-tree-toolbar { gap: 0 .6ch; }
+.tool-stream .keyflow-tree-toolbar > * { flex: none; }
+.tool-stream .keyflow-tree-toolbar .keyflow-subkeyframe:not(:has(.subkeyframe-panel)) { flex-basis: auto !important; }
+.tool-stream .keyflow-tree button { max-width: 100%; }
+.tool-stream .keyflow-tree .content { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.tool-stream .stream-label { white-space: normal; overflow-wrap: anywhere; }
+.tool-stream .pair { flex-wrap: wrap; }
 /* Each creation button shares its line with the paths it creates. */
 .creation-option { display: flex; flex-wrap: wrap; align-items: center; column-gap: calc(var(--min-box) / 2); max-width: 100%; }
 .creation-option > .action { flex: none; }

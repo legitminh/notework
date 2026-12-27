@@ -4,6 +4,10 @@
     <meta charset="utf-8" />
     <link rel="icon" type="image/svg+xml" href="%sveltekit.assets%/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script>
+      // A tab frame inside the desktop app reaches the app's commands through its window.
+      try { if (window.top !== window && !window.__TAURI_INTERNALS__ && window.parent.__TAURI_INTERNALS__) window.__TAURI_INTERNALS__ = window.parent.__TAURI_INTERNALS__; } catch {}
+    </script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

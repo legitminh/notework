@@ -1,5 +1,5 @@
 import { rasterPoint, pixel as rasterPixel, pageStrokes } from './raster-helpers';
-import { expectChoiceCount } from './menu-helpers';
+import { expectLayerCount, layerOutline, layerTool } from './menu-helpers';
 import { createHash } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { lineStroke, serializeDrawing } from '../src/lib/drawing';
@@ -66,7 +66,22 @@ async function github(page: Page, initial: FixtureFiles) {
     expect(request.headers().authorization).toMatch(/^Bearer test-token/);
     if (request.headers().authorization !== `Bearer ${token}`) return respond({}, 401);
     if (method === 'GET' && !path) return respond({ default_branch: 'main', permissions: { push: true } });
-    if (method === 'GET' && path === '/commits') return respond([{ commit: { committer: { date: '2026-01-01T00:00:00Z' } } }]);
+    if (method === 'GET' && path === '/commits') {
+      const query = new URL(request.url()).searchParams;
+      const file = query.get('path')!, size = Number(query.get('per_page')), page = Number(query.get('page') ?? 1);
+      const at = (id?: string) => id ? trees.get(commits.get(id)!.tree)!.get(file) : undefined;
+      const changed: unknown[] = [];
+      for (let id: string | undefined = query.get('sha')!; id; id = commits.get(id)!.parent) {
+        const { parent, message } = commits.get(id)!;
+        if (at(id) !== at(parent)) changed.push({ sha: id, author: { login: 'octocat' }, commit: { message, committer: { date: '2026-01-01T00:00:00Z' } } });
+      }
+      return respond(changed.slice((page - 1) * size, page * size));
+    }
+    if (method === 'GET' && path.startsWith('/contents/')) {
+      const commit = commits.get(new URL(request.url()).searchParams.get('ref')!)!;
+      const value = trees.get(commit.tree)!.get(decodeURIComponent(path.slice('/contents/'.length)));
+      return value ? respond({ type: 'file', sha: value }) : respond({}, 404);
+    }
     if (method === 'GET' && path === '/git/ref/heads/main') {
       let observedHead = head;
       if (lagging && lagging.reads-- > 0) observedHead = lagging.head;
@@ -193,6 +208,39 @@ async function openNote(page: Page, name = 'note.txt') {
   await action(page, name).click();
   await action(page, 'open').click();
 }
+
+test('file history lists and shows the published versions of a file', async ({ page }) => {
+  const repo = await github(page, { 'my notes/a #1.txt': 'first', 'other.txt': 'Other', 'dot.png': binaryImage });
+  repo.upstream({ 'my notes/a #1.txt': null });
+  repo.upstream({ 'my notes/a #1.txt': 'second' });
+  repo.upstream({ 'other.txt': 'unrelated' });
+  for (let i = 0; i < 30; i++) repo.upstream({ 'my notes/a #1.txt': `edit ${i}` });
+  await connect(page);
+  await expect(action(page, 'file history')).toHaveCount(0);
+  await action(page, 'my notes/').click();
+  await expect(action(page, 'file history')).toHaveCount(0);
+  await action(page, 'a #1.txt').click();
+  await action(page, 'file history').click();
+  const history = page.getByRole('region', { name: 'file history', exact: true }).last();
+  const versions = history.getByRole('list', { name: 'versions' }).getByRole('listitem');
+  const shown = history.getByRole('region', { name: 'chosen version' });
+  await expect(versions).toHaveCount(30);
+  await expect(versions.first()).toContainText('external edit'); await expect(versions.first()).toContainText('octocat');
+  await versions.nth(1).getByRole('button').click();
+  await expect(versions.nth(1).locator('pre')).toHaveText('edit 28');
+  await action(page, 'older versions').click();
+  await expect(versions).toHaveCount(33);
+  await expect(action(page, 'older versions')).toHaveCount(0);
+  await versions.nth(30).getByRole('button').click(); await expect(shown.locator('pre')).toHaveText('second');
+  await versions.nth(31).getByRole('button').click(); await expect(shown).toContainText('this version deleted the file.');
+  await versions.nth(32).getByRole('button').click(); await expect(shown.locator('pre')).toHaveText('first');
+  await versions.nth(32).getByRole('button').click(); await expect(shown).toHaveCount(0);
+  // Escape leaves the history, and reading it published nothing.
+  await page.keyboard.press('Escape');
+  await expect(versions).toHaveCount(0);
+  await expect(action(page, 'configure file')).toBeVisible();
+  expect(repo.messages).toEqual([]);
+});
 
 test('setup instructions fit a narrow screen and GitHub form actions have keyboard shortcuts', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -450,12 +498,12 @@ for (const format of ['png', 'jpeg', 'ora']) {
     }
     if (format === 'ora') {
       await remote.getByRole('button', { name: 'layer', exact: true }).click();
-      await remote.getByRole('button', { name: 'add layer', exact: true }).click();
-      // Each list starts with the root folder.
-      await expectChoiceCount(remote, 'active layer', 3);
+      await layerTool(remote, '+ layer').click();
+      // Each outline starts with the root folder.
+      await expectLayerCount(remote, 3);
       await page.keyboard.press('Escape');
       await local.getByRole('button', { name: 'layer', exact: true }).click();
-      await expectChoiceCount(local, 'active layer', 2);
+      await expectLayerCount(local, 2);
       await page.keyboard.press('Escape');
     }
     await remote.getByRole('button', { name: 'brush 1', exact: true }).click();
@@ -475,6 +523,13 @@ for (const format of ['png', 'jpeg', 'ora']) {
     await expect.poll(pixel).toEqual(before);
     await remoteCanvas.press('ControlOrMeta+Shift+z');
     await expect.poll(pixel).toEqual([32,39,51,255]);
+    // Both versions can be transformed at once: the fixed keys go to the one used last, and Escape leaves only its tool.
+    await local.getByRole('button', { name: 'transform', exact: true }).click(); await remote.getByRole('button', { name: 'transform', exact: true }).click();
+    const turned = (part: Locator) => expect(part.getByRole('slider', { name: 'rotate', exact: true }));
+    await page.keyboard.press('l'); await turned(remote).toHaveAttribute('aria-valuenow', '45'); await turned(local).toHaveAttribute('aria-valuenow', '0');
+    await page.keyboard.press('h'); await page.keyboard.press('Escape'); await turned(remote).toHaveCount(0); await expect(dialog).toBeVisible(); await turned(local).toHaveCount(1);
+    await local.getByRole('button', { name: 'finish the transform', exact: true }).click(); await turned(local).toHaveCount(0);
+    await expect.poll(pixel).toEqual([32,39,51,255]);
     // Keeping a version must flush the unsaved strokes without an extra Save action.
     await remote.getByRole('button', { name: 'keep GitHub version', exact: true }).click();
     await expect(dialog).toHaveCount(0);
@@ -482,7 +537,7 @@ for (const format of ['png', 'jpeg', 'ora']) {
     expect(repo.bytes(name)).not.toEqual(upstream);
     await action(page, 'open').click();
     await expect(page.getByRole('img', { name: `drawing canvas for ${name}` })).toBeVisible();
-    if (format === 'ora') { await page.getByRole('button', { name: 'layer', exact: true }).click(); await expectChoiceCount(page, 'active layer', 3); }
+    if (format === 'ora') { await page.getByRole('button', { name: 'layer', exact: true }).click(); await expectLayerCount(page, 3); }
   });
 }
 
@@ -529,7 +584,7 @@ test('SVG drawing conflicts use drawing editors and keep the selected edited str
   await local.getByRole('button', { name: 'keep your version', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => repo.messages).toEqual([`edit: ${name}`]);
-  expect(repo.content(name)?.match(/data-points=/g)).toHaveLength(2);
+  expect(repo.content(name)?.match(/<path /g)).toHaveLength(2);
 });
 
 test('repeated saves keep a recoverable draft; Exit shows progress and publishes it once', async ({ page }) => {
@@ -647,7 +702,7 @@ test('drawing saves stay local until Exit publishes all strokes in one commit', 
   await expect(action(page, 'open')).toBeVisible();
   await expect(syncProgress(page)).toHaveCount(0);
   await expect.poll(() => repo.messages).toEqual(['edit: ink.svg']);
-  await expect.poll(() => repo.content('ink.svg')?.match(/data-points=/g)).toHaveLength(2);
+  await expect.poll(() => repo.content('ink.svg')?.match(/<path /g)).toHaveLength(2);
 });
 
 test('entering an inline drawing syncs the changed note and exiting publishes the asset in the background', async ({ page }) => {
@@ -672,7 +727,7 @@ test('entering an inline drawing syncs the changed note and exiting publishes th
   await exit(page, 'drawing toolbar').click();
   await expect(note).toBeEditable();
   await expect.poll(() => repo.messages).toEqual(['edit: note.txt', 'edit: ink.svg']);
-  await expect.poll(() => repo.content('ink.svg')).toContain('data-points=');
+  await expect.poll(() => repo.content('ink.svg')).toContain('<path ');
   await expect(syncProgress(page)).toHaveCount(0);
   // The note caches this drawing resource across separate edits. Its earlier
   // publication must become the base for another edit on this same device.
@@ -684,7 +739,7 @@ test('entering an inline drawing syncs the changed note and exiting publishes th
   await page.mouse.move(second.x + 25, second.y + 100); await page.mouse.down();
   await page.mouse.move(second.x + 90, second.y + 130, { steps: 4 }); await page.mouse.up();
   await exit(page, 'drawing toolbar').click();
-  await expect.poll(() => repo.content('ink.svg')?.match(/data-points=/g)).toHaveLength(2);
+  await expect.poll(() => repo.content('ink.svg')?.match(/<path /g)).toHaveLength(2);
   await expect(syncProgress(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'review GitHub conflict', exact: true })).toHaveCount(0);
   await exit(page).click();
@@ -716,7 +771,7 @@ test('a new drawing in an unsynced note exits immediately while both sync silent
     await expect(note).toBeEditable();
     await expect(syncProgress(page)).toHaveCount(0);
   } finally { held.resume(); }
-  await expect.poll(() => repo.content('fresh.svg')).toContain('data-points=');
+  await expect.poll(() => repo.content('fresh.svg')).toContain('<path ');
   await expect.poll(() => repo.content('note.txt')).toBe('Start\n\\svgpage[fresh.svg]\n');
   await expect(page.getByRole('button', { name: 'review GitHub conflict', exact: true })).toHaveCount(0);
   await exit(page).click();
@@ -800,7 +855,7 @@ test('converting a GitHub folder to .ntw renames each file in its own commit and
 test('page folder creation publishes its main text file to GitHub in one commit', async ({ page }) => {
   const repo = await github(page, { 'note.txt': 'Existing note' });
   await connect(page);
-  await action(page, 'create new file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('math.2999');
   await action(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'math.2999/', exact: true })).toBeVisible();
@@ -817,7 +872,7 @@ test('a lagging branch read after creating a folder does not remove it from the 
   const repo = await github(page, { 'note.txt': 'Existing note' });
   await connect(page);
   repo.lagReadsAfterPush(3);
-  await action(page, 'create new file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('lagging');
   await action(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'lagging/', exact: true })).toBeVisible();
@@ -832,11 +887,11 @@ test('a lagging branch read after creating a folder does not remove it from the 
 test('normal folder actions and drawing editing publish to GitHub', async ({ page }) => {
   const repo = await github(page, { 'ink.svg': serializeDrawing([]) });
   await connect(page);
-  await action(page, 'create new file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('Sketches');
   await action(page, 'create folder').click();
   await expect(page.getByRole('heading', { name: 'Sketches/', exact: true })).toBeVisible();
-  await action(page, 'create new file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('idea.txt');
   await action(page, 'create text file').click();
   await action(page, 'configure file').click();
@@ -861,8 +916,41 @@ test('normal folder actions and drawing editing publish to GitHub', async ({ pag
   await page.mouse.move(box.x + 90, box.y + 75, { steps: 6 }); await page.mouse.up();
   await exit(page, 'drawing toolbar').click();
   await expect(action(page, 'open')).toBeVisible();
-  await expect.poll(() => repo.content('ink.svg')).toContain('data-points=');
+  await expect.poll(() => repo.content('ink.svg')).toContain('<path ');
   await expect.poll(() => repo.messages.at(-1)).toBe('edit: ink.svg');
+});
+
+test('deleting a layer of a GitHub drawing deletes its published file after the drawing', async ({ page }) => {
+  const layer = await (async () => {
+    await page.goto('/');
+    return Buffer.from(await page.evaluate(async () => {
+      const canvas = document.createElement('canvas'); canvas.width = canvas.height = 20;
+      canvas.getContext('2d')!.fillRect(0, 0, 20, 20);
+      const blob = await new Promise<Blob>((resolve) => canvas.toBlob((value) => resolve(value!), 'image/png'));
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }));
+  })();
+  const repo = await github(page, {
+    'art/art.visual': '\\image_editor_config[width=400, height=200]\n\\image_editor_raster[photo.png, 0, 0, name=photo]\n\\image_editor_raster[art.one.png, 0, 0, name=one]\n\\image_editor_raster[art.two.png, 0, 0, name=two]\n',
+    'art/art.one.png': layer, 'art/art.two.png': layer, 'art/photo.png': layer
+  });
+  await connect(page);
+  await action(page, 'art/').click(); await openNote(page, 'art.visual');
+  await expect(page.getByRole('img', { name: 'drawing canvas for art.visual' }).locator('canvas.visual-canvas')).toBeVisible();
+  const remove = async (name: string) => {
+    await page.getByRole('button', { name: 'layer', exact: true }).click();
+    await layerOutline(page).getByRole('button', { name }).click();
+    await layerTool(page, '- layer').click();
+    await page.keyboard.press('Escape');
+  };
+  await remove('two'); await remove('photo');
+  await exit(page, 'drawing toolbar').click();
+  await expect.poll(() => repo.messages).toEqual(['edit: art.visual', 'delete: art.two.png']);
+  expect(repo.content('art/art.visual')).not.toContain('art.two.png');
+  expect(repo.bytes('art/art.two.png')).toBeUndefined();
+  expect(repo.bytes('art/art.one.png')).toEqual(layer);
+  // An image added by hand, not named after the drawing, is kept.
+  expect(repo.bytes('art/photo.png')).toEqual(layer);
 });
 
 test('a note and the new files it references publish in one commit', async ({ page }) => {
@@ -885,10 +973,11 @@ test('relocating a GitHub note to Home preserves the file before deleting the re
   const repo = await github(page, { 'note.txt': 'Keep this content' });
   await connect(page);
   await action(page, 'note.txt').click();
-  await action(page, 'configure file').click();
-  await action(page, 'relocate this file').click();
+  const fileTool = (label: string) => page.getByRole('toolbar', { name: 'files tools' }).getByRole('button', { name: new RegExp(`^(\\S+ )?${label}$`) });
+  await fileTool('move').click();
+  await fileTool('relocate…').click();
   await action(page, 'home').click();
-  await page.getByRole('region', { name: 'current state' }).locator('[data-action="choose"] button').click();
+  await fileTool('move here').click();
   const confirm = page.getByRole('dialog', { name: 'relocate file to native storage?' });
   await confirm.getByRole('button', { name: 'yes', exact: true }).click();
   await expect(action(page, 'open')).toBeVisible();
@@ -1030,7 +1119,7 @@ test('a conflict on one file does not hold back syncing other files', async ({ p
   await page.mouse.move(box.x + 90, box.y + 75, { steps: 4 }); await page.mouse.up();
   await exit(page, 'drawing toolbar').click();
   await expect(action(page, 'open')).toBeVisible();
-  await expect.poll(() => repo.content('ink.svg')).toContain('data-points=');
+  await expect.poll(() => repo.content('ink.svg')).toContain('<path ');
   expect(repo.content('note.txt')).toBe('Upstream edit');
   await expect(page.getByRole('button', { name: 'review GitHub conflict', exact: true })).toBeVisible();
 });
@@ -1264,7 +1353,7 @@ test('text and svg files created one after another in a subfolder survive laggin
   await action(page, 'art/').click();
   for (const [name, label] of [['one.txt', 'create text file'], ['two.svg', 'create svg file'], ['three.txt', 'create text file']]) {
     repo.lagReadsAfterPush(3);
-    await action(page, 'create new file/folder').click();
+    await action(page, '+ file/folder').click();
     await page.getByLabel('name', { exact: true }).fill(name);
     await action(page, label).click();
     await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();

@@ -32,6 +32,14 @@ export const setNativeVimAtextual = (active: boolean, entry = 0) =>
 
 /** Open another Notework window (Windows and Linux; macOS uses its Window menu). */
 export const openNativeWindow = () => call<void>('new_window');
+/** The system clipboard, without WebKit's paste prompt. */
+export const readNativeClipboard = () => call<string>('clipboard_read');
+export const writeNativeClipboard = (text: string) => call<void>('clipboard_write', { text });
+/** macOS sends this from its Window menu's new tab (Cmd+T): a tab in this window. */
+export function onNativeNewTab(listener: () => void) {
+  document.addEventListener('notework-new-tab', listener);
+  return () => document.removeEventListener('notework-new-tab', listener);
+}
 
 export interface NativePlace { name: string; path: string }
 export interface NativeEntry { name: string; path: string; kind: 'file' | 'directory'; text: boolean }

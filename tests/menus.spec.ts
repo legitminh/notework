@@ -1,13 +1,13 @@
 import { rasterPoint, alpha, seedImage } from './raster-helpers';
 import { test, expect, type Page } from '@playwright/test';
-import { choiceMenu } from './menu-helpers';
+import { choiceMenu, chosenLayerIndex, layerOutline, layerTool } from './menu-helpers';
 // Nav entries for direct children are labeled "child: <name>".
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
 const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 
 async function create(page: Page, name: string, kind = 'text file') {
-  await button(page, 'create new file/folder').click();
+  await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await button(page, `create ${kind}`).click();
 }
@@ -26,7 +26,7 @@ test('settings screens support shortcuts, categories, Escape and focus restorati
   await expect(button(page, 'close app settings')).toBeFocused();
   // Settings replace the home screen rather than layering over it.
   await expect(page.getByRole('navigation', { name: 'state navigation' })).toHaveCount(0);
-  await expect(button(page, 'create new file/folder')).toHaveCount(0);
+  await expect(button(page, '+ file/folder')).toHaveCount(0);
   await expect(button(page, 'link resource')).toBeVisible();
   await expect(button(page, 'add existing folder/file')).toHaveCount(0);
   await expect(choiceMenu(page, 'color theme')).toHaveCount(0);
@@ -34,7 +34,7 @@ test('settings screens support shortcuts, categories, Escape and focus restorati
   await button(page, 'appearance').click();
   await expect(page.getByRole('heading', { name: 'appearance', exact: true })).toBeVisible();
   await expect(button(page, 'back to app settings')).toBeFocused();
-  await expect(button(page, 'create new file/folder')).toHaveCount(0);
+  await expect(button(page, '+ file/folder')).toHaveCount(0);
   const theme = choiceMenu(page, 'color theme').locator('.subkeyframe-trigger');
   await theme.focus(); await theme.press('Enter');
   await expect(button(page, 'dark')).toBeFocused();
@@ -86,11 +86,16 @@ for (const kind of ['file', 'folder']) {
       if (!await button(page, `close configure ${kind}`).count()) { await config.focus(); await config.press('Enter'); }
       await expect(button(page, `close configure ${kind}`)).toBeFocused({ timeout: 1000 });
     }).toPass();
+    // Each tool follows the ? that explains it.
     await page.keyboard.press('ArrowDown');
     if (kind === 'folder') {
+      await expect(page.getByRole('button', { name: 'what refresh folder does' })).toBeFocused();
+      await page.keyboard.press('ArrowDown');
       await expect(button(page, 'refresh folder')).toBeFocused();
       await page.keyboard.press('ArrowDown');
     }
+    await expect(page.getByRole('button', { name: 'what rename does' })).toBeFocused();
+    await page.keyboard.press('ArrowDown');
     await expect(button(page, 'rename')).toBeFocused();
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog');
@@ -143,7 +148,8 @@ test('search and drawing format choosers provide Keyflow arrow navigation and Ba
   await expect(button(page, 'SVG')).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(button(page, 'visual document')).toBeFocused();
-  await page.keyboard.press('End');
+  // The exit is on top.
+  await page.keyboard.press('Home');
   await expect(button(page, 'cancel')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog', { name: 'choose drawing format', exact: true })).not.toBeVisible();
@@ -154,21 +160,18 @@ test('image-layer menu owns Escape and keyboard selection while the drawing edit
   await seedImage(page, 'layers.ora', 400, 200);
   await page.locator('[data-action="open"] button').click();
   await button(page, 'layer').click();
-  await button(page, 'add layer').click();
-  await expect(button(page, 'add layer')).toBeEnabled();
-  const layer = choiceMenu(page, 'active layer');
-  const trigger = layer.locator('.subkeyframe-trigger');
-  await trigger.focus(); await trigger.press('Enter');
-  await expect(layer.locator('[data-choice-option]')).toHaveCount(3);
+  await layerTool(page, '+ layer').click();
+  await expect(layerTool(page, '+ layer')).toBeEnabled();
+  // The outline starts with the root folder, then the layers from the top; a row's keypath chooses it.
+  const rows = layerOutline(page).getByRole('button');
+  await expect(rows).toHaveCount(3);
+  for (const key of await rows.nth(2).locator('.pending_route').innerText()) await page.keyboard.press(key);
+  await expect.poll(() => chosenLayerIndex(page)).toBe(2);
+  await expect(layerTool(page, '+ layer')).toBeEnabled();
+  // Escape belongs to the layer pane, not the drawing editor behind it.
   await page.keyboard.press('Escape');
-  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
-  await expect(trigger).toBeFocused();
-  await trigger.press('Enter');
-  // The list starts with the root folder, then the layers from the top.
-  await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
-  await expect(layer).toHaveAttribute('data-value', '1');
-  await expect(button(page, 'add layer')).toBeEnabled();
-  await expect(trigger).toBeFocused();
+  await expect(layerOutline(page)).toHaveCount(0);
+  await expect(page.locator('canvas.visual-canvas')).toBeVisible();
 });
 
 test('settings use the page scroll as their only scroll area, above the virtual keyboard', async ({ page }) => {

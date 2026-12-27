@@ -3,6 +3,7 @@
 // hashes of the profile tokens are kept, and only those reach the native app.
 import { ROOT, nodeId } from './workspace';
 import { isNativeApp } from './native-fs';
+import { diary, diaryToolSchemas } from './diary-config.svelte';
 
 export const AGENT_ACTIONS = [
   { id: 'read', label: 'read files and folders' },
@@ -12,7 +13,9 @@ export const AGENT_ACTIONS = [
   { id: 'rename', label: 'rename' },
   { id: 'move', label: 'move' },
   { id: 'link', label: 'manage links' },
-  { id: 'delete', label: 'delete' }
+  { id: 'delete', label: 'delete' },
+  { id: 'diary-log', label: 'log to the diary' },
+  { id: 'diary-query', label: 'query the diary' }
 ] as const;
 export type AgentAction = (typeof AGENT_ACTIONS)[number]['id'];
 export type ActionRule = 'allow' | 'ask' | 'never';
@@ -68,7 +71,9 @@ export async function configureGateway(settings = readAgentSettings()): Promise<
   if (!isNativeApp()) return undefined;
   return window.__TAURI_INTERNALS__!.invoke<GatewayStatus>('agent_gateway_configure', { config: {
     enabled: settings.enabled, port: settings.port,
-    profiles: settings.profiles.map(({ id, tokenHash, paused }) => ({ id, tokenHash, paused }))
+    profiles: settings.profiles.map(({ id, tokenHash, paused }) => ({ id, tokenHash, paused })),
+    // Extension tools are listed only while their extension is added.
+    extraTools: diary.config.installed ? diaryToolSchemas : []
   } });
 }
 

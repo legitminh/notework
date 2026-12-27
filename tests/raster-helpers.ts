@@ -1,5 +1,6 @@
 import { expect, type Page, type Locator } from '@playwright/test';
 import { zipSync, strToU8 } from 'fflate';
+import { parseVector } from 'visual.editor';
 export async function sizeCanvas(page: Page, width=1024, height=512) {
   await page.getByLabel('width in pixels').fill(String(width)); await page.getByLabel('height in pixels').fill(String(height));
   await page.getByRole('button',{name:'create canvas',exact:true}).click();
@@ -28,7 +29,7 @@ export async function expectInk(canvas:Locator, rows:number[], count:number) {
  */
 export async function seedImage(page: Page, name: string, width = 1024, height = 512, layers = 1, stack?: string) {
   const action = (label: string) => page.locator(`[data-action=${JSON.stringify(label)}] button, [data-action=${JSON.stringify('child: ' + label)}] button, button[data-action=${JSON.stringify(label)}]`);
-  await action('create new file/folder').click();
+  await action('+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await action('create text file').click();
   await expect(action('open')).toBeVisible();
@@ -89,9 +90,10 @@ export async function pageStrokes(canvas: Locator) {
 export async function pagePaints(canvas: Locator) {
   return canvas.evaluate((node) => ((node as PageHooked).visualEditor.layers[0]?.vector?.strokes ?? []).map(({ color, size, opacity }) => ({ color, size, opacity })));
 }
-/** Points of each stroke saved in an SVG drawing file's text (`data-points`, pressure dropped). */
+/** Points of each stroke saved in an SVG drawing file's text, pressure dropped. */
 export function fileStrokes(svg: string) {
-  return [...svg.matchAll(/data-points="([^"]*)"/g)].map((match) => match[1].trim().split(/\s+/).map((triple) => triple.split(',').slice(0, 2).join(',')).join(' '));
+  return parseVector(svg).strokes.map(({ points }) => points.flatMap((value, index) => index % 3 === 2 ? [] : [value]).reduce<string[]>(
+    (pairs, value, index) => index % 2 ? (pairs[pairs.length - 1] += `,${value}`, pairs) : [...pairs, String(value)], []).join(' '));
 }
 /** Draw a stroke through page points with the mouse. */
 export async function drawOnPage(page: Page, canvas: Locator, points: [number, number][]) {

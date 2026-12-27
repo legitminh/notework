@@ -12,7 +12,7 @@ export const MAIN_FILE = '.main.ntw';
 // dot is part of a Notework name (`cs2112.01.intro`, `python.uvicorn.hat`).
 const KNOWN = new Set(`ntw md markdown mdx txt text rst adoc org tex bib typ csv tsv json jsonc json5 yaml yml toml ini cfg conf env properties xml html htm xhtml css scss sass less
 js mjs cjs jsx ts mts cts tsx vue svelte astro py pyi ipynb r rmd jl java kt kts scala groovy gradle c h cc cpp cxx hpp hh m mm cs fs go rs rb php pl pm lua swift dart
-sh bash zsh fish ps1 bat cmd sql graphql gql proto dockerfile makefile mk cmake lock log diff patch gitignore gitattributes gitkeep gitmodules editorconfig npmrc nvmrc
+sh bash zsh fish ps1 bat cmd sql graphql gql proto dockerfile makefile mk cmake lock log jsonl ndjson diff patch gitignore gitattributes gitkeep gitmodules editorconfig npmrc nvmrc
 prettierrc eslintrc babelrc srt vtt ics vcf svg visual vbrush`.split(/\s+/));
 
 const extension = (name: string) => { const index = name.lastIndexOf('.'); return index < 0 ? '' : name.slice(index + 1).toLowerCase(); };

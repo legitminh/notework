@@ -60,6 +60,7 @@ test.beforeEach(async ({ page }) => {
           case 'fs_mkdir': need(path); fs[path] = { kind: 'directory' }; save(fs); return null;
           case 'fs_remove': need(path); for (const item of Object.keys(fs)) if (item === path || item.startsWith(path + '/')) delete fs[item]; save(fs); return null;
           case 'update_status': return { installed: null };
+          case 'extension_list': return [];
         }
         fail('NotSupportedError', command);
       }
@@ -202,7 +203,7 @@ test('agents are told the live document syntax, their profile, and the person’
   expect(told.text).toContain('- asks the person first: delete.');
   expect(told.text).toContain('- creating and linking at home: allowed.');
   expect(told.text).toMatch(/- rules\.md \(native:\/\/\S+\/rules\.md\): read\+write/);
-  for (const directive of ['\\tag[CS, math]: add searchable topic tags', '\\index[exclude]', '\\svgpage[file or URL]: insert an SVG page', '\\Gamma Γ', '\\page[file or URL]: embed a read-only file', '\\pretty: format the following lines (applies to the lines after it)', '\\alpha α'])
+  for (const directive of ['\\tag[CS, math]: add searchable topic tags', '\\index[exclude]', '\\svgpage[file or URL]: insert an SVG page', '\\Gamma Γ', '\\page[file or URL]: embed a read-only file', '\\pretty: format the following lines (applies to the lines after it)', '\\alpha α', '\\visual[file or URL]', '\\minbox[n], \\px[n], \\em[n], \\cm[n], \\inch[n]', '\\inline[\\visual[…]]', 'notework.commands.ntw', '\\func[name param1 param2 …][body]', '-name: a dash right before a function'])
     expect(told.text).toContain(directive);
   expect(told.text).not.toContain('the person\'s instructions');
 
@@ -313,7 +314,8 @@ test('export_svelte returns a page folder as Keyflow components with its embedde
   await button(page, 'create and link at home: off').click();
   const course = (await agent(page, profile, 'create', { name: 'cs2112', kind: 'folder' })).json.created.uri as string;
   await agent(page, profile, 'create', { parent: course, name: 'figure.png', content_base64: png });
-  await agent(page, profile, 'create', { parent: course, name: 'cs2112.01.intro.ntw', content: '\\pretty\nintroduction\n  objects have {state} & <identity>\n\\pngpage[figure.png]\n' });
+  await agent(page, profile, 'create', { parent: course, name: 'cs2112.01.intro.ntw', content: '\\pretty\nintroduction\n  objects have {state} & <identity>\n\\pngpage[figure.png]\n'
+      + '\\func[fig w][\\width[\\visual[figure.png], \\px[w]]]\nfig 80\nsee \\inline[\\height[\\visual[figure.png], \\em[2]]] here, \\\\func kept\n' });
   await agent(page, profile, 'create', { parent: course, name: '.main.ntw',
     content: '\\pretty\n\\tag[java, oop]\ncs 2112\n  start with [[cs2112.01.intro]] \\alpha\n  \\page[cs2112.01.intro]\n' });
 
@@ -338,6 +340,12 @@ test('export_svelte returns a page folder as Keyflow components with its embedde
   expect(chapter).toContain('import asset0 from "./assets/figure.png";');
   expect(chapter).toContain('<Image href={asset0} alt={"figure.png"}');
   expect(chapter).toContain('objects have &#123;state&#125; &amp; &lt;identity&gt;');
+  // Like a compiled Typst file: functions are applied, and visuals become sized images of the bundled asset.
+  expect(chapter).toContain('<LineText><Image class="notework-visual" href={asset0} alt={"figure.png"} width="80px" maxWidth="100%" maxHeight="none" /></LineText>');
+  expect(chapter).toContain('see <Image class="notework-visual-inline" href={asset0} alt={"figure.png"} height="2em" maxWidth="100%" maxHeight="none" /> here, \\func kept');
+  expect(chapter).not.toContain('\\func[');
+  expect(chapter).not.toContain('\\visual');
+  expect(chapter.match(/import asset\d/g)).toHaveLength(1);
   expect(files.find((file) => file.path === 'assets/figure.png')!.content_base64).toBe(png);
   // Keep the folder with the test output, to open in a Keyflow site.
   for (const file of files) {
@@ -461,4 +469,51 @@ test('the PWA explains that the gateway runs in the desktop app', async ({ page 
   await openAgents(page);
   await expect(page.getByText('the agent gateway runs in the Notework desktop app.', { exact: false })).toBeVisible();
   await expect(button(page, 'agent gateway: off')).toBeDisabled();
+});
+
+test('agents log to and query the diary only while it is added and their profile allows it', async ({ page }) => {
+  await openAgents(page);
+  await button(page, 'agent gateway: off').click();
+  const profile = await createProfile(page, 'claude code');
+  // Without the diary there are no diary tools or rules.
+  expect(await page.evaluate(() => (window as unknown as { gatewayConfig: { extraTools: unknown[] } }).gatewayConfig.extraTools)).toEqual([]);
+  await expect(page.locator('[data-choice="log to the diary"]')).toHaveCount(0);
+  expect((await agent(page, profile, 'diary_log', { text: 'x' })).text).toContain('may not log to the diary');
+
+  await button(page, 'back to app settings').click();
+  await button(page, 'extensions').click();
+  await page.getByRole('button', { name: 'add diary', exact: true }).click();
+  await page.getByRole('button', { name: 'add diary', exact: true }).click();
+  await expect(page.getByText('diary · official · added', { exact: true })).toBeVisible();
+  const tools = await page.evaluate(() => (window as unknown as { gatewayConfig: { extraTools: { name: string }[] } }).gatewayConfig.extraTools.map(({ name }) => name));
+  expect(tools).toEqual(['diary_log', 'diary_query']);
+
+  await button(page, 'back to app settings').click();
+  await button(page, 'agent access').click();
+  await button(page, 'claude code').click();
+  await choose(page, 'log to the diary', 'allow');
+  await choose(page, 'query the diary', 'allow');
+  expect((await agent(page, profile, 'diary_log', { text: 'deployed the build', time: 'tomorrow' })).text).toContain('is not a diary time');
+  const logged = await agent(page, profile, 'diary_log', { text: 'deployed the build', time: '2026-12-19 14:05..14:30' });
+  expect(logged.json.logged).toMatchObject({ time: '2026-12-19 14:05..14:30', text: 'deployed the build', by: 'claude code' });
+  expect(logged.json.file.path).toMatch(/^extension\/diary\/botlog\/\d{4}-\d{2}\.jsonl$/);
+
+  // A tagged document the profile may not read stays out of its results.
+  const fs = await page.evaluate(() => JSON.parse(localStorage.getItem('native-fs')!) as Record<string, unknown>);
+  const longform = Object.keys(fs).find((path) => path.endsWith('/extension/diary/longformlog'))!;
+  await page.evaluate(({ path }) => {
+    const fs = JSON.parse(localStorage.getItem('native-fs')!);
+    fs[`${path}/private.ntw`] = { kind: 'file', content: '\\extension diary[2026-12-19] a private day' };
+    localStorage.setItem('native-fs', JSON.stringify(fs));
+  }, { path: longform });
+  const query = await agent(page, profile, 'diary_query', { from: '2026-12-19', to: '2026-12-19' });
+  expect(query.json.entries).toEqual([expect.objectContaining({ time: '2026-12-19 14:05..14:30', text: 'deployed the build', source: 'botlog', by: 'claude code' })]);
+  expect((await agent(page, profile, 'instructions')).text).toContain('the diary extension is added');
+
+  // Removing the diary takes its tools away; its logs are kept.
+  await button(page, 'back to app settings').click();
+  await button(page, 'extensions').click();
+  await page.getByRole('button', { name: 'remove diary', exact: true }).click();
+  expect((await agent(page, profile, 'diary_query', {})).text).toContain('the diary extension is not added');
+  expect(await page.evaluate(() => (window as unknown as { gatewayConfig: { extraTools: unknown[] } }).gatewayConfig.extraTools)).toEqual([]);
 });

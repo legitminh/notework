@@ -131,6 +131,6 @@
   <div class="editor-controls">
     <Control disabled={!file || sharing} onclick={deliver}>{canShare ? `share ${label()}` : `download ${label()}`}</Control>
     {#if canShare}<Control disabled={!file || sharing} onclick={() => { downloadExport(file!); close(); }}>download {label()}</Control>{/if}
-    <Control onclick={close} disabled={sharing}>cancel</Control>
+    <Control exit aria-label="cancel" onclick={close} disabled={sharing} />
   </div>
 </dialog>

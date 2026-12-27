@@ -19,6 +19,8 @@ import { requireWrite, prepareWikiSave, resolveFileReference, wikiCatalog, wikiT
 import { prepareSvgPages } from './drawing-files';
 import { svgPageNames, svgPagePattern } from './drawing';
 import { pageReferencePattern } from './page-pattern';
+import { lineVisuals, visualNames } from './visual-embeds';
+import { COMMANDS_FILE, commandReferenceLines } from './command-reference';
 import { onlineUrl } from './online-resources';
 import { withGitHubRepositories } from './github/repository';
 import { isNativeApp } from './native-fs';
@@ -28,8 +30,7 @@ import { retrieveKnowledge } from './knowledge-retrieval';
 import { imageFormat } from './images';
 import { mediaKind, mediaType } from './media';
 import { findMainFile } from './notework-files';
-import { directiveReference } from './command-completion';
-import { symbolShorthands } from './symbol-shorthand';
+import { diary, forgetDiaryFolder } from './diary-config.svelte';
 
 export interface AgentApproval { profile: string; action: string; summary: string }
 export interface AgentHost {
@@ -247,13 +248,14 @@ class Call {
    */
   async saveLinks(node: StateNode, handle: LocalFile, text: string) {
     const lines = text.split('\n');
-    const tokens = wikiTokens(lines), pages = svgPageNames(lines);
-    if (!tokens.size && !pages.size && !Object.keys(this.workspace.data.wiki?.[node.id] ?? {}).length) return;
+    const tokens = wikiTokens(lines), pages = svgPageNames(lines), visuals = visualNames(lines, (name) => !!onlineUrl(name));
+    if (!tokens.size && !pages.size && !visuals.size && !Object.keys(this.workspace.data.wiki?.[node.id] ?? {}).length) return;
     const catalog = await this.catalog();
     const wiki = await prepareWikiSave(this.workspace, node, handle, tokens, catalog, () => false, false, true);
     const drawings = await prepareSvgPages(this.workspace, node, handle, pages, () => false, false, catalog, true);
-    const targets = { ...wiki.targets, ...drawings.targets };
-    for (const token of [...tokens, ...pages]) if (!targets[token]) this.unresolved.add(token);
+    const shown = await prepareSvgPages(this.workspace, node, handle, visuals, () => false, false, catalog, true);
+    const targets = { ...wiki.targets, ...shown.targets, ...drawings.targets };
+    for (const token of [...tokens, ...pages, ...visuals]) if (!targets[token]) this.unresolved.add(token);
     this.workspace.replaceWikiLinks(node.id, targets);
     await saveWorkspace(this.workspace.data);
   }
@@ -267,13 +269,14 @@ class Call {
   /** A document's outgoing links and embeds, resolved; targets this profile may not read stay unnamed. */
   async outgoingLinks(node: StateNode, text: string) {
     const catalog = await this.catalog();
-    const found: { text: string; type: 'link' | 'page' | 'image page' }[] = [];
+    const found: { text: string; type: 'link' | 'page' | 'image page' | 'visual' }[] = [];
     for (const line of text.split('\n')) {
       for (const match of line.matchAll(new RegExp(wikiPattern))) found.push({ text: match[1].trim(), type: 'link' });
       const page = pageReferencePattern.exec(line);
       if (page) found.push({ text: page[2].trim(), type: 'page' });
       const image = svgPagePattern.exec(line);
       if (image) found.push({ text: image[1], type: 'image page' });
+      else for (const visual of lineVisuals(line)) found.push({ text: visual.name, type: 'visual' });
     }
     const results = [];
     for (const link of found) {
@@ -281,7 +284,7 @@ class Call {
       if (url) { results.push({ ...link, online: url.href }); continue; }
       let target: StateNode | undefined;
       try { target = await resolveFileReference(this.workspace, node, link.text, catalog); } catch { target = undefined; }
-      if (!target && link.type === 'image page') {
+      if (!target && (link.type === 'image page' || link.type === 'visual')) {
         const id = this.workspace.data.wiki?.[node.id]?.[link.text];
         target = id ? await this.workspace.node(id).catch(() => undefined) : undefined;
       }
@@ -609,21 +612,55 @@ const tools: Record<string, { mutates: boolean; target: (args: Record<string, un
     await deleteResource(call.workspace, node);
     call.workspace.forget(node.id);
     forgetAgentAccess(node.id);
+    forgetDiaryFolder(node.id);
     return { deleted: { uri: node.uri, name: node.name, path: call.workspace.label(node) }, removed: node };
+  } },
+
+  // The diary extension's tools. The diary's own logs are reached through its action rules;
+  // tagged documents only when this profile may read them.
+  diary_log: { mutates: true, target: (args) => String(args.time ?? 'now'), async run(call) {
+    call.action('diary-log');
+    const { config } = diaryAvailable();
+    if (!config.botlog) throw new Refusal('the diary has no botlog folder. the person can choose one in the diary\'s setup.');
+    const { newRecord, writeRecord } = await import('./diary/store');
+    let record;
+    try { record = newRecord(string(call.args, 'text')!, string(call.args, 'time', false), call.profile.name); }
+    catch (error) { throw new Refusal(error instanceof Error ? error.message : String(error)); }
+    await call.approve('diary-log', `log “${record.text.slice(0, 120)}” at ${record.time}`);
+    const node = await writeRecord(call.workspace, config.botlog, record);
+    return { logged: record, file: { uri: node.uri, path: call.workspace.label(node) } };
+  } },
+  diary_query: { mutates: false, target: (args) => `${String(args.from ?? '')}..${String(args.to ?? '')} ${String(args.text ?? '')}`.trim(), async run(call) {
+    call.action('diary-query');
+    const { config } = diaryAvailable();
+    await call.approve('diary-query', 'read the diary timeline');
+    const { filterEntries, loadTimeline } = await import('./diary/store');
+    const sources = strings(call.args, 'sources') as ('autolog' | 'longform' | 'botlog' | 'legacy')[];
+    const { entries, errors } = await loadTimeline(call.workspace, config, { signal: AbortSignal.timeout(SEARCH_TIME),
+      readable: (node) => { try { return call.resolve(node.uri) === node.id && call.access(node.id) !== 'off'; } catch { return false; } } });
+    let found;
+    try { found = filterEntries(entries, { from: string(call.args, 'from', false), to: string(call.args, 'to', false), text: string(call.args, 'text', false), sources }); }
+    catch (error) { throw new Refusal(error instanceof Error ? error.message : String(error)); }
+    const limit = integer(call.args, 'limit', 100, 500);
+    return {
+      entries: found.slice(-limit).map((entry) => ({ time: entry.stamp, text: entry.text, source: entry.source,
+        ...(entry.title ? { document: entry.title } : {}), ...(entry.by ? { by: entry.by } : {}), ...(entry.logged ? { logged: entry.logged } : {}),
+        ...(entry.source === 'longform' && entry.node ? { uri: entry.node.uri, line: entry.line } : {}) })),
+      total: found.length, ...(found.length > limit ? { note: `showing the latest ${limit}. narrow from/to or raise limit.` } : {}),
+      ...(errors.length ? { errors } : {})
+    };
   } }
 };
+
+function diaryAvailable() {
+  if (!diary.config.installed) throw new Refusal('the diary extension is not added in Notework. the person can add it in app settings → extensions.');
+  return diary;
+}
 
 const INSTRUCTIONS_DOCUMENT_LIMIT = 20_000;
 const SHARED_LIMIT = 40;
 
 /** The symbol shorthands, listing a capitalized name only when it is not simply the capital letter. */
-function shorthands() {
-  const capital = ([name, symbol]: [string, string]) => name[0] !== name[0].toLowerCase() &&
-    symbolShorthands.get(name[0].toLowerCase() + name.slice(1))?.toUpperCase() === symbol;
-  const entries = [...symbolShorthands];
-  const listed = entries.filter((entry) => !capital(entry)).map(([name, symbol]) => `\\${name} ${symbol}`).join(', ');
-  return entries.some(capital) ? `${listed} (capitalize a Greek name for its capital: \\Gamma Γ)` : listed;
-}
 
 /**
  * What an agent is told when it connects, built from this profile's settings and the editor's
@@ -649,7 +686,7 @@ export async function agentInstructions(workspace: Workspace, profile: AgentProf
     '- use retrieve for compact ranked knowledge, search to find resources, and read for a whole document.',
     '- prefer edit for small changes: write replaces a whole document. text always uses \\n line endings.',
     '- use the metadata tool for tags, aliases, summaries, and retrieval inclusion instead of editing those lines.',
-    '- export_svelte turns a .ntw file or page folder into Keyflow Svelte components (LineText, Indent, Heading, Image, Link), one per embedded page, with its images, ready for a website.',
+    '- export_svelte turns a .ntw file or page folder into Keyflow Svelte components (LineText, Indent, Heading, Image, Link), one per embedded page, with its images, ready for a website. it applies \\func first, like compiling, and turns \\visual into sized images of bundled files.',
     '- text documents and media files (images, video, audio, PDF) are visible. read returns PNG, JPEG, GIF, and WebP images as images, and other media as details, with base64 bytes on request.',
     '- to add or replace a media file, give its bytes as content_base64 (up to 25 MB) and name it with its extension. other binary files and .git folders are hidden.',
     '- a document open in Notework\'s editor cannot be changed until the person closes it. some actions wait for the person to approve them.',
@@ -660,16 +697,13 @@ export async function agentInstructions(workspace: Workspace, profile: AgentProf
     `- asks the person first: ${rules('ask')}.`,
     `- not allowed: ${rules('never')}.`,
     `- creating and linking at home: ${profile.access[ROOT] === 'write' ? 'allowed' : 'not allowed'}.`,
+    ...(diary.config.installed ? ['- the diary extension is added: diary_log writes a time-stamped log for the person to read in their diary, and diary_query reads their timeline. log events when they happen or with the time they happened, as precisely as known.'] : []),
     ...(shared.length ? ['- shared resources:', ...shared] : ['- no resources are shared yet.']),
     '',
     'document syntax',
-    'these directives go on their own line in a text document:',
-    ...directiveReference.map(({ usage, detail, nextLine }) => `- ${usage}: ${detail}${nextLine ? ' (applies to the lines after it)' : ''}`),
-    '- a URL (https://…) in place of a file shows an online page, image, video, or audio. online resources are read-only: they cannot be edited, and they are not resources you can read with these tools.',
-    '- [[a file name]] anywhere in a line links to another document.',
-    '- links and embeds you write are recorded like an editor save, so they follow renames and moves. targets that match nothing are listed as unresolved_links and are not created: create them yourself. read with include_links: true to get a document\'s links resolved.',
-    `- symbol shorthands anywhere in a line show as symbols: ${shorthands()}. a doubled backslash keeps the text literal.`,
-    '- markdown (.md) documents use ordinary markdown.'
+    `these are all the commands a document can use. people read the same list in Notework as ${COMMANDS_FILE} in notework.introduction.`,
+    ...commandReferenceLines(),
+    '- links and embeds you write are recorded like an editor save, so they follow renames and moves. targets that match nothing are listed as unresolved_links and are not created: create them yourself. read with include_links: true to get a document\'s links resolved.'
   ];
   if (profile.instructions) {
     let section: string[];

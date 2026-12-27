@@ -23,6 +23,22 @@ test.describe('a fresh app', () => {
     await expect(action(page, 'notework.work.with.agent.ntw')).toBeVisible();
     await action(page, 'notework.work.with.agent.ntw').click();
     await expect(page.getByRole('document', { name: 'preview of notework.work.with.agent.ntw' })).toContainText('claude mcp add --transport http notework');
+    // Every command is documented in a file people can read; agents receive the same list.
+    await action(page, '..').click();
+    await action(page, 'notework.commands.ntw').click();
+    const commands = page.getByRole('document', { name: 'preview of notework.commands.ntw' });
+    await expect(commands).toContainText('\\page[file or URL]: embed a read-only file');
+    // The preview draws lines as they scroll into view.
+    const sizes = commands.locator('.cm-line', { hasText: '\\minbox[n], \\px[n], \\em[n], \\cm[n], \\inch[n]' });
+    for (let tries = 0; tries < 20 && !await sizes.count(); tries++) await page.mouse.wheel(0, 400);
+    await expect(sizes).toHaveCount(1);
+    await expect(commands).toContainText('\\inline[\\visual[…]]');
+    const functions = commands.locator('.cm-line', { hasText: '\\func[name param1 param2 …][body]' });
+    for (let tries = 0; tries < 20 && !await functions.count(); tries++) await page.mouse.wheel(0, 400);
+    await expect(functions).toHaveCount(1);
+    const example = commands.locator('.cm-line', { hasText: 'shows as hi, minh read3 , read3' });
+    for (let tries = 0; tries < 20 && !await example.count(); tries++) await page.mouse.wheel(0, 400);
+    await expect(example).toHaveCount(1);
     await action(page, '..').click();
     await action(page, 'notework.tutorial/').click();
     await action(page, 'notework.tutorial.navigation.ntw').click();
@@ -59,11 +75,75 @@ test.describe('a fresh app', () => {
     await action(page, 'notework.introduction/').click();
     await expect(action(page, 'notework.tutorial/')).toBeVisible();
   });
+
+  test('a new app starts the guide, which follows the person or shows them each place', async ({ page }) => {
+    await page.goto('/');
+    const guide = page.getByRole('complementary', { name: 'guide' });
+    await expect(guide).toContainText('1 of 22 · welcome');
+    await expect(guide).toContainText('the ? beside each option');
+    await guide.getByRole('button', { name: 'next' }).click();
+
+    // Following it: the next button to press is highlighted, and arriving explains the place.
+    await expect(guide).toContainText('open notework.introduction/ at home.');
+    await expect(page.locator('[data-action="child: notework.introduction/"]')).toHaveAttribute('data-guide-target', '');
+    await action(page, 'notework.introduction/').click();
+    await expect(guide).toContainText('every app starts with this folder.');
+    await expect(guide.getByRole('button', { name: 'show me' })).toHaveCount(0);
+
+    // Show me goes there instead, then the editing step waits for the editor to exit.
+    await guide.getByRole('button', { name: 'next' }).click();
+    await guide.getByRole('button', { name: 'next' }).click();
+    await guide.getByRole('button', { name: 'show me' }).click();
+    await expect(page.getByRole('heading', { name: 'notework.tutorial.navigation.ntw' })).toBeVisible();
+    await expect(guide).toContainText('selecting a file shows a read-only preview.');
+    await guide.getByRole('button', { name: 'next' }).click();
+    await expect(page.locator('.state-display [data-action="open"]')).toHaveAttribute('data-guide-target', '');
+    await guide.getByRole('button', { name: 'show me' }).click();
+    await expect(guide).toHaveCount(0);
+    await textTools(page).getByRole('button', { name: 'exit', exact: true }).click();
+    await expect(guide).toContainText('files save on their own while you type');
+
+    // Settings steps open each settings screen.
+    for (let index = 0; index < 7; index++) await guide.getByRole('button', { name: 'next' }).click();
+    await expect(guide).toContainText('· link resource');
+    await guide.getByRole('button', { name: 'show me' }).click();
+    await expect(page.getByRole('heading', { name: 'link resource' })).toBeVisible();
+    await expect(guide).toContainText('root transitions choose what home shows');
+
+    // The guide resumes after a reload, and ending it leaves start guide in app settings.
+    await page.reload();
+    await expect(guide).toContainText('· link resource');
+    await guide.getByRole('button', { name: 'end guide' }).click();
+    await expect(guide).toHaveCount(0);
+    await expect(action(page, 'start guide')).toHaveCount(0);
+    await action(page, 'app settings').click();
+    await action(page, 'start guide').click();
+    await expect(guide).toContainText('1 of 22 · welcome');
+  });
+});
+
+test('the ? explains each option in config, and the navigation tools have none', async ({ page }) => {
+  await page.goto('/');
+  // Existing apps do not start the guide on their own.
+  await expect(action(page, 'app settings')).toBeEnabled();
+  await expect(page.getByRole('complementary', { name: 'guide' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^what .* does$/ })).toHaveCount(0);
+
+  await action(page, '+ file/folder').click();
+  await page.getByLabel('name', { exact: true }).fill('notes');
+  await action(page, 'create folder').click();
+  await expect(page.getByRole('heading', { name: 'notes/' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'what configure folder does' })).toHaveCount(0);
+  await action(page, 'configure folder').click();
+  await page.getByRole('button', { name: 'what delete this folder does' }).click();
+  await expect(page.getByRole('note', { name: 'what delete this folder does' })).toContainText('everything inside it');
+  await page.getByRole('button', { name: 'what delete this folder does' }).click();
+  await expect(page.getByRole('note', { name: 'what delete this folder does' })).toHaveCount(0);
 });
 
 test('markdown files show headings, emphasis, code and links formatted', async ({ page }) => {
   await page.goto('/');
-  await action(page, 'create new file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('notes');
   await action(page, 'create markdown file').click();
   await expect(page.getByRole('heading', { name: 'notes.md' })).toBeVisible();

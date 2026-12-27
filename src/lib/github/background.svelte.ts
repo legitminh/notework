@@ -4,6 +4,8 @@ import { readSyncJobs, updateSyncJobs, type GitHubSyncJob } from './storage';
 import { saveWorkspace } from '../persistence';
 import { wikiCatalog, wikiTokens, prepareWikiSave } from '../wiki';
 import { svgPageNames } from '../drawing';
+import { visualNames } from '../visual-embeds';
+import { onlineUrl } from '../online-resources';
 import { prepareSvgPages } from '../drawing-files';
 import type { StateNode, Workspace } from '../workspace';
 
@@ -42,11 +44,21 @@ export class BackgroundSync {
     const draft = file.repository.draft(file.path);
     if (!draft) return;
     const job: GitHubSyncJob = { id: crypto.randomUUID(), nodeId: node.id, path: file.path, name: file.name, draft, text, createTokens, createPages };
+    await this.queue(file, job);
+  }
+  /** Delete a published file in the background, after any queued edit of it. */
+  async enqueueRemoval(node: StateNode, file: GitHubFile) {
+    const base = file.repository.editBase(file.path);
+    if (base === null && !file.repository.queuedPaths.has(file.path)) return;
+    await this.queue(file, { id: crypto.randomUUID(), nodeId: node.id, path: file.path, name: file.name, remove: true,
+      draft: { id: crypto.randomUUID(), base, content: new Blob(), modified: Date.now() }, text: false, createTokens: [], createPages: [] });
+  }
+  private async queue(file: GitHubFile, job: GitHubSyncJob) {
     // Serialize persistence so concurrent drawing/text exits cannot lose a job.
     const next = this.saving.then(async () => {
       if (this.repository(file.repository.id) !== file.repository) return;
       const queue = await updateSyncJobs(file.repository.id, (jobs) =>
-        jobs.some((job) => job.draft.id === draft.id) ? jobs : [...jobs, job]);
+        jobs.some((item) => item.draft.id === job.draft.id) ? jobs : [...jobs, job]);
       this.jobs.set(file.repository.id, queue); this.count();
     });
     this.saving = next.catch(() => {});
@@ -134,13 +146,37 @@ export class BackgroundSync {
       this.retryAt = this.conflict ? Infinity : Date.now() + 30_000;
     } finally { this.running = false; }
   }
+  private async publishRemoval(repository: GitHubRepository, job: GitHubSyncJob) {
+    await repository.sync();
+    const base = repository.editBase(job.path);
+    // Already gone, or changed on GitHub since: a newer version is not ours to delete.
+    if (base === null || base !== job.draft.base) return false;
+    const checkpoint = repository.checkpoint();
+    try {
+      repository.remove(job.path, false);
+      await repository.commit(checkpoint, `delete: ${job.name}`);
+    } catch (error) {
+      repository.restore(checkpoint);
+      if (error instanceof GitHubChanged) return false;
+      throw error;
+    }
+    // Undo may have brought the layer back meanwhile: its draft now creates the file.
+    await repository.acknowledgeDraft(job.path, job.draft);
+    if (!repository.draft(job.path)) {
+      const workspace = this.workspace();
+      workspace.forget(job.nodeId);
+      await saveWorkspace(workspace.data);
+    }
+    return true;
+  }
   private async publish(repository: GitHubRepository, job: GitHubSyncJob, review: boolean) {
     const workspace = this.workspace();
+    if (job.remove) return this.publishRemoval(repository, job);
     for (let attempt = 0; attempt < 3; attempt++) {
       const chosen = await repository.reconcile(job.path, job.draft, review ? this.resolve : async () => { throw new ConflictPending(); });
       const checkpoint = repository.checkpoint();
       let wiki: Awaited<ReturnType<typeof prepareWikiSave>> | undefined;
-      let pages: Awaited<ReturnType<typeof prepareSvgPages>> | undefined;
+      let pages: Awaited<ReturnType<typeof prepareSvgPages>> | undefined, shown: typeof pages;
       try {
         if (!chosen.unchanged) repository.stage(job.path, chosen.content);
         if (chosen.content && job.text) {
@@ -158,6 +194,7 @@ export class BackgroundSync {
               (token) => !chosen.unchanged && job.createTokens.includes(token), false, chosen.unchanged);
             pages = await prepareSvgPages(workspace, node, file, svgPageNames(lines),
               (name) => !chosen.unchanged && job.createPages.includes(name), false, files, chosen.unchanged);
+            shown = await prepareSvgPages(workspace, node, file, visualNames(lines, (name) => !!onlineUrl(name)), () => false, false, files, true);
           }
         }
         await repository.commit(checkpoint, `edit: ${job.name}`, chosen.head);
@@ -169,7 +206,7 @@ export class BackgroundSync {
       // Acknowledgement is conditional: never erase a newer autosave.
       const rebase = chosen.content === job.draft.content;
       await repository.acknowledgeDraft(job.path, job.draft, rebase);
-      if (job.text && wiki) workspace.replaceWikiLinks(job.nodeId, { ...wiki?.targets, ...pages?.targets });
+      if (job.text && wiki) workspace.replaceWikiLinks(job.nodeId, { ...wiki?.targets, ...shown?.targets, ...pages?.targets });
       await saveWorkspace(workspace.data);
       return rebase;
     }

@@ -38,10 +38,14 @@ pub struct ProfileKey {
 }
 
 #[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Config {
     enabled: bool,
     port: u16,
     profiles: Vec<ProfileKey>,
+    /// Tools an added extension (the diary) contributes; the page runs them like the others.
+    #[serde(default)]
+    extra_tools: Vec<Value>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -130,6 +134,21 @@ impl Gateway {
 }
 
 impl Inner {
+    /// The built-in tools, then any an added extension contributes under a new name.
+    fn tools(&self) -> Value {
+        let mut list = tools();
+        let extra = lock(&self.config).as_ref().map(|config| config.extra_tools.clone()).unwrap_or_default();
+        if let Some(items) = list.as_array_mut() {
+            for tool in extra {
+                let Some(name) = tool.get("name").and_then(Value::as_str) else { continue };
+                if tool.get("inputSchema").is_some_and(Value::is_object) && !items.iter().any(|item| item["name"] == name) {
+                    items.push(tool);
+                }
+            }
+        }
+        list
+    }
+
     /// The profile a bearer token belongs to, if the gateway is on.
     fn profile(&self, authorization: Option<&str>) -> Result<String, (u16, &'static str)> {
         let token = authorization
@@ -279,11 +298,11 @@ fn handle(inner: &Inner, mut request: tiny_http::Request, port: u16) {
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/list" => Ok(json!({ "tools": inner.tools() })),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            if !tools().as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name)) {
+            if !inner.tools().as_array().is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name)) {
                 Err((-32602, format!("unknown tool: {name}")))
             } else if !inner.within_rate(&profile) {
                 Ok(tool_result("too many calls. wait a minute, then try again.", true))
@@ -511,6 +530,7 @@ mod tests {
                 ProfileKey { id: "a".into(), token_hash: sha256_hex("secret-a"), paused: false },
                 ProfileKey { id: "b".into(), token_hash: sha256_hex("secret-b"), paused: true },
             ],
+            extra_tools: vec![],
         });
         assert_eq!(inner.profile(Some("Bearer secret-a")).ok().as_deref(), Some("a"));
         assert_eq!(inner.profile(Some("Bearer secret-b")).err().map(|(status, _)| status), Some(403));
@@ -547,6 +567,10 @@ mod tests {
             enabled: true,
             port,
             profiles: vec![ProfileKey { id: "a".into(), token_hash: sha256_hex("secret"), paused: false }],
+            extra_tools: vec![
+                json!({ "name": "diary_log", "inputSchema": { "type": "object" } }),
+                json!({ "name": "list", "inputSchema": { "type": "object" } }),
+            ],
         });
         assert!(status.running, "{:?}", status.error);
         let url = format!("http://127.0.0.1:{port}/mcp");
@@ -567,7 +591,8 @@ mod tests {
         let (_, body) = post(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), "secret");
         let names: Vec<String> = serde_json::from_str::<Value>(&body).unwrap()["result"]["tools"]
             .as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["list", "read", "export_svelte", "search", "retrieve", "metadata", "create", "write", "edit", "rename", "move", "link", "unlink", "delete"]);
+        // An extension's tool is added after the built-in ones; it cannot replace one.
+        assert_eq!(names, ["list", "read", "export_svelte", "search", "retrieve", "metadata", "create", "write", "edit", "rename", "move", "link", "unlink", "delete", "diary_log"]);
         let (_, body) = post(json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "read", "arguments": { "uri": "native://x" } } }), "secret");
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["result"], json!({ "content": [{ "type": "text", "text": "read native://x" }, { "type": "image", "data": "AA==", "mimeType": "image/png" }], "isError": false }));
@@ -575,7 +600,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"]["code"], -32602);
         assert_eq!(post(json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }), "wrong").0, 401);
         // Turning the gateway off closes the port.
-        assert!(!gateway.configure(Config { enabled: false, port, profiles: vec![] }).running);
+        assert!(!gateway.configure(Config { enabled: false, port, profiles: vec![], extra_tools: vec![] }).running);
         std::thread::sleep(Duration::from_millis(200));
         assert!(ureq::post(&url).send_json(json!({})).is_err_and(|error| matches!(error, ureq::Error::Transport(_))));
     }

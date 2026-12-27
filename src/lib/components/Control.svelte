@@ -1,9 +1,9 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte';
-  import { Button, ButtonPositional, StaticButton, type Shortcut } from '@legitminh/keyflow';
+  import { Button, ButtonPositional, ExitButton, Interactable, StaticButton, type Shortcut } from '@legitminh/keyflow';
   import { shortcutScope } from '../shortcut-scope.svelte';
 
-  let { children, onclick, disabled = false, keys, registered = true, persistent = false, glide = false, terminal = false, class: className = '', 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed, title }: {
+  let { children, onclick, disabled = false, keys, registered = true, persistent = false, glide = false, terminal = false, bare = false, exit = false, class: className = '', 'aria-label': ariaLabel, 'aria-keyshortcuts': ariaKeys, 'aria-pressed': ariaPressed, title }: {
     children?: Snippet;
     onclick: () => void;
     disabled?: boolean;
@@ -15,6 +15,10 @@
     glide?: boolean;
     /** Keyflow menu terminal: releasing a glide on it triggers it and closes the menu. */
     terminal?: boolean;
+    /** Only for the pointer: no key of its own and none shown, for what has a well-known shortcut elsewhere. */
+    bare?: boolean;
+    /** Leaves a dialog that handles Escape itself: Keyflow's ⎋, only for the pointer. Name it with aria-label. */
+    exit?: boolean;
     class?: string;
     'aria-label'?: string;
     'aria-keyshortcuts'?: string;
@@ -64,7 +68,11 @@
 </script>
 
 <span class={`control ${className}`} bind:this={host}>
-  {#if keys}
+  {#if exit}
+    <ExitButton keys={null} label={ariaLabel} disabled={disabled || !available} on_close={onclick} />
+  {:else if bare}
+    <Interactable registered={false} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</Interactable>
+  {:else if keys}
     <StaticButton {keys} {registered} {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</StaticButton>
   {:else if host?.closest('dialog')}
     <Button {registered} {glide} {terminal} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</Button>

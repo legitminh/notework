@@ -4,6 +4,7 @@ import { appBucket } from './create-asset';
 import { writeResourceContent } from './resource-content';
 import type { LocalDirectory, LocalFile } from './filesystem';
 import { ROOT, type StateNode, type Workspace } from './workspace';
+import { COMMANDS_FILE, commandReferenceDocument } from './command-reference';
 
 export const INTRODUCTION = 'notework.introduction';
 const ADDED = 'notework:introduction';
@@ -53,8 +54,9 @@ work with agents
 const navigation = `\\pretty
 navigation
   every button shows a key path: press its letters to use it, or click it.
-  the buttons above the line are tools: search, app settings, and create new file/folder.
+  the buttons above the line are tools: search, app settings, and + file/folder.
   the buttons below the line move through your notes.
+  in a folder or file's config, the ? beside each option explains what it does. app settings → start guide tours these files and app settings.
 
   home and folders
     home is the folder you start in. it holds the folders and files you added or created.
@@ -77,7 +79,7 @@ navigation
     \\page[https://…] shows an online page, image, video, or audio instead, and \\pngpage[https://…] shows an online image as a page. online resources are read-only: you can view them but not edit them.
 
   more
-    Cmd/Ctrl+Shift+T opens another window.
+    Cmd/Ctrl+T opens a new tab showing what this one shows. Cmd/Ctrl+Shift+T opens another window at home.
     in a terminal, notework [path] opens a file or folder in the app.
 
 next: [[notework.tutorial.filetypes.ntw]]
@@ -90,6 +92,8 @@ file types
     a new text file gets .ntw unless its name already has a type, such as notes.md.
     \\pretty on its own line turns indented lines into an outline: a line becomes a heading when the next line is more indented. \\unpretty turns it off.
     \\alpha and other shorthands show as symbols, and [[links]] connect files.
+    \\visual[a file] shows an image or drawing inside the text, sized with \\width and \\height, or placed inline with \\inline.
+    every command is listed in [[notework.commands.ntw]] at the top of notework.introduction.
 
   markdown files (.md)
     headings (#), bold, italic, code, quotes, lists, and links show formatted while you write.
@@ -156,6 +160,7 @@ the built-in assistant
 
 /** The introduction folder's files: names below the folder, then their text. */
 const contents: [string[], string][] = [
+  [[COMMANDS_FILE], commandReferenceDocument()],
   [['notework.work.with.agent.ntw'], agents],
   [['notework.tutorial', 'notework.tutorial.navigation.ntw'], navigation],
   [['notework.tutorial', 'notework.tutorial.filetypes.ntw'], filetypes],

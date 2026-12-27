@@ -53,7 +53,7 @@
     {#if error}<p class="notice" role="alert">{error}</p>{/if}
     <div class="editor-controls">
       <Control onclick={() => form.requestSubmit()} disabled={busy}>save token</Control>
-      <Control onclick={() => close()} disabled={busy}>cancel</Control>
+      <Control exit aria-label="cancel" onclick={() => close()} disabled={busy} />
     </div>
   </form>
 </dialog>

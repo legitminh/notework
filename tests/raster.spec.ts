@@ -1,11 +1,12 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
+import { layerTool } from './menu-helpers';
 import { rasterPoint, alpha, seedImage } from './raster-helpers';
 import { unzipSync, strFromU8 } from 'fflate';
 // Nav entries for direct children are labeled "child: <name>".
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const button = (page:Page,name:string) => page.getByRole('button',{ name: entryName(name) });
 async function create(page:Page,name:string) {
-  await page.goto('/'); await button(page,'create new file/folder').click();
+  await page.goto('/'); await button(page,'+ file/folder').click();
   await page.getByLabel('name',{exact:true}).fill(name); await button(page,'create visual document').click();
 }
 async function openVisual(page:Page,name:string) {
@@ -16,7 +17,7 @@ async function drag(page:Page,canvas:Locator,points:number[][]) {
   for (const [i,p] of points.entries()) { const at=await rasterPoint(canvas,p[0],p[1]);await page.mouse.move(at.x,at.y,{steps:i?5:1});if(!i)await page.mouse.down(); } await page.mouse.up();
 }
 async function imported(page:Page) {
-  await page.goto('/');await button(page,'create new file/folder').click();
+  await page.goto('/');await button(page,'+ file/folder').click();
   await page.getByLabel('name',{exact:true}).fill('pixels.txt');await button(page,'create text file').click();await page.locator('[data-action="open"] button').click();
   const data=await page.evaluate(async()=>{const c=document.createElement('canvas');c.width=400;c.height=200;const ctx=c.getContext('2d')!;ctx.fillStyle='red';ctx.fillRect(0,0,400,200);return [...new Uint8Array(await(await new Promise<Blob>(r=>c.toBlob(b=>r(b!)))).arrayBuffer())]});
   await page.getByLabel('image file to insert').setInputFiles({name:'pixels.png',mimeType:'image/png',buffer:Buffer.from(data)});
@@ -37,6 +38,69 @@ test('new canvas dimensions use viewport initially, validate, remember, and keep
   expect(await canvas.evaluate(node=>{const view=(node as unknown as {visualView:{toScreen(x:number,y:number):[number,number]}}).visualView,a=node.getBoundingClientRect(),[l,t]=view.toScreen(0,0),[r,b]=view.toScreen(400,200);return a.left+r>a.left&&a.left+l<a.right&&a.top+b>a.top&&a.top+t<a.bottom})).toBe(true);
   await button(page,'exit').click();await button(page,'home').click();await create(page,'remember');
   await expect(page.getByLabel('width in pixels')).toHaveValue('400');await expect(page.getByLabel('height in pixels')).toHaveValue('200');
+});
+test('line and shape tools draw on a raster layer',async({page})=>{
+  await create(page,'figures');
+  await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
+  const canvas=await openVisual(page,'figures');
+  await button(page,'line').click();
+  expect(await canvas.evaluate(node=>{const editor=(node as unknown as {visualEditor:{state:{tool:string};activeLayer:{entry:{kind:string}}}}).visualEditor;return [editor.state.tool,editor.activeLayer.entry.kind];})).toEqual(['line','raster']);
+  await drag(page,canvas,[[40,50],[160,50]]);
+  await expect.poll(()=>alpha(canvas,100,50)).toBeGreaterThan(0);
+  await button(page,'shape (rectangle)').click();await drag(page,canvas,[[220,40],[340,140]]);
+  await expect.poll(()=>alpha(canvas,220,90)).toBeGreaterThan(0);
+  await expect.poll(()=>alpha(canvas,280,40)).toBeGreaterThan(0);
+});
+test('eyedropper is a momentary brush ability: hollow until it samples, it previews in a ring while held, gives the color to the brush on release, and samples where the brush settings say',async({page})=>{
+  await create(page,'eyedropper');
+  await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
+  const canvas=await openVisual(page,'eyedropper');
+  await canvas.evaluate(node=>{
+    const editor=(node as unknown as {visualEditor:{state:{color:string};activeLayer:{id:string};setState(patch:object):void;beginStroke(x:number,y:number,p:number,tool:string):boolean;strokeTo(x:number,y:number,p:number):void;endStroke():void;addLayer(kind:string):void;updateLayer(id:string,patch:object):void}}).visualEditor;
+    editor.setState({color:'#e03131'});editor.beginStroke(80,100,1,'brush');editor.strokeTo(120,100,1);editor.endStroke();
+    editor.setState({color:'#2f9e44'});editor.beginStroke(280,100,1,'brush');editor.strokeTo(320,100,1);editor.endStroke();
+    editor.addLayer('raster');editor.setState({color:'#1c7ed6'});editor.beginStroke(80,100,1,'brush');editor.strokeTo(120,100,1);editor.endStroke();editor.updateLayer(editor.activeLayer.id,{opacity:.5});
+  });
+  const sample=(x:number,y:number)=>canvas.evaluate((node,[x,y])=>(node as unknown as {visualEditor:{sampleColor(x:number,y:number):string}}).visualEditor.sampleColor(x,y),[x,y]);
+  const expectedAll=await sample(100,100),green=await sample(300,100);
+  const state=()=>canvas.evaluate(node=>{const {tool,color}=(node as unknown as {visualEditor:{state:{tool:string;color:string}}}).visualEditor.state;return {tool,color};});
+  const rgb=(hex:string)=>page.evaluate((hex)=>{const node=document.createElement('span');node.style.color=hex;document.body.append(node);const rgb=getComputedStyle(node).color;node.remove();return rgb;},hex);
+  const eyedropper=button(page,'eyedropper'),glass=eyedropper.locator('svg[data-icon="eyedropper"] .eyedropper-glass');
+  const glassColor=()=>glass.evaluate(node=>getComputedStyle(node).fill);
+  await expect(eyedropper.locator('svg[data-icon="eyedropper"]')).toBeVisible();
+  // Not sampling, the glass is hollow whatever the current tool's color.
+  await expect.poll(glassColor).toBe('none');
+  await eyedropper.click();await expect(eyedropper).toHaveAttribute('aria-pressed','true');
+  await expect.poll(glassColor).toBe('none');
+  const ring=page.locator('.eyedropper-ring');await expect(ring).toHaveCount(0);
+  // Held on the canvas, the eyedropper follows the color under the pointer and cannot be pressed.
+  const at=await rasterPoint(canvas,100,100),other=await rasterPoint(canvas,300,100);
+  await page.mouse.move(at.x,at.y);await page.mouse.down();
+  await expect.poll(glassColor).toBe(await rgb(expectedAll));await expect(eyedropper).toBeDisabled();
+  // A ring 6 min-box wide around the pointer shows the sampled color.
+  const minBox=await ring.evaluate(node=>parseFloat(getComputedStyle(node).getPropertyValue('--min-box'))||0);
+  const center=async()=>{const box=(await ring.boundingBox())!;return [Math.round(box.x+box.width/2),Math.round(box.y+box.height/2),Math.round(box.width)];};
+  await expect.poll(center).toEqual([Math.round(at.x),Math.round(at.y),Math.round(minBox*6)]);
+  await page.mouse.move(other.x,other.y,{steps:5});
+  await expect.poll(glassColor).toBe(await rgb(green));
+  await expect.poll(center).toEqual([Math.round(other.x),Math.round(other.y),Math.round(minBox*6)]);
+  expect((await state()).color).toBe('#1c7ed6');
+  await page.mouse.up();
+  // Lifted, the brush has the color and is active again; the eyedropper is put away.
+  await expect.poll(state).toEqual({tool:'brush',color:green});
+  await expect(eyedropper).toHaveAttribute('aria-pressed','false');await expect(eyedropper).toBeEnabled();
+  await expect(ring).toHaveCount(0);await expect.poll(glassColor).toBe('none');
+  await page.mouse.click(at.x,at.y);await expect.poll(()=>alpha(canvas,100,100)).toBeGreaterThan(0);
+  expect((await state()).color).toBe(green);
+  // Pressing the eyedropper again puts it away without picking.
+  await eyedropper.click();await eyedropper.click();await expect(eyedropper).toHaveAttribute('aria-pressed','false');
+  // Where it samples is a setting of the brush.
+  await canvas.evaluate(node=>(node as unknown as {visualEditor:{undo():void}}).visualEditor.undo());
+  await button(page,'brush 1').click();
+  await expect(button(page,'all layers')).toHaveAttribute('aria-pressed','true');
+  await button(page,'active layer').click();await page.keyboard.press('Escape');
+  await eyedropper.click();await page.mouse.click(at.x,at.y);
+  await expect.poll(state).toEqual({tool:'brush',color:'#1c7ed6'});
 });
 test('lasso deletes only enclosed imported pixels; undo and redo restore the operation',async({page})=>{
   const canvas=await imported(page);await button(page,'lasso').click();
@@ -60,7 +124,7 @@ test('ORA uses pixel layers with undo across layer switches and layer operations
   await page.goto('/');await seedImage(page,'layered.ora',400,200);await page.locator('[data-action="open"] button').click();
   const canvas=page.getByRole('img',{name:'drawing canvas for layered.ora'});await expect(canvas.locator('canvas')).toBeVisible();
   await drag(page,canvas,[[50,50],[150,50]]);expect(await alpha(canvas,100,50)).toBe(255);
-  await button(page,'layer').click();await button(page,'add layer').click();await page.keyboard.press('Escape');expect(await alpha(canvas,100,50)).toBe(0);await drag(page,canvas,[[50,100],[150,100]]);
+  await button(page,'layer').click();await layerTool(page, '+ layer').click();await page.keyboard.press('Escape');expect(await alpha(canvas,100,50)).toBe(0);await drag(page,canvas,[[50,100],[150,100]]);
   await button(page,'undo').click();expect(await alpha(canvas,100,100)).toBe(0);await button(page,'undo').click();await expect(canvas.locator('canvas.visual-canvas')).toBeVisible();expect(await canvas.evaluate(node=>(node as unknown as {visualEditor:{layers:unknown[]}}).visualEditor.layers.length)).toBe(1);expect(await alpha(canvas,100,50)).toBe(255);
   await button(page,'undo').click();expect(await alpha(canvas,100,50)).toBe(0);await button(page,'redo').click();expect(await alpha(canvas,100,50)).toBe(255);
 });

@@ -236,6 +236,32 @@ export class GitHubRepository {
     return date;
   }
 
+  /** Published versions of a file, newest first. Git follows the path, so versions before a rename are not included. */
+  async history(path: string, page = 1) {
+    const size = 30;
+    const { head } = this.current();
+    const commits = await this.api.request<{ sha: string; author?: { login: string } | null;
+      commit: { message: string; author?: { name?: string; date?: string } | null; committer?: { date?: string } | null } }[]>(
+      `/commits?path=${encodeURIComponent(path)}&sha=${encodeURIComponent(head)}&per_page=${size}&page=${page}`, 'read the file history');
+    return { more: commits.length === size, versions: commits.map(({ sha, author, commit }) => ({
+      id: sha, message: commit.message.split('\n')[0], author: author?.login ?? commit.author?.name ?? '',
+      date: Date.parse(commit.committer?.date ?? commit.author?.date ?? '') || 0
+    })) };
+  }
+
+  /** A file's bytes in a commit, or null when the commit does not have the file. */
+  async contentAt(path: string, commit: string): Promise<Blob | null> {
+    try {
+      const entry = await this.api.request<{ type?: string; sha: string }>(
+        `/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(commit)}`, 'read this version');
+      if (entry.type !== 'file') throw new Error('this version is not a regular file.');
+      return await this.blob(entry.sha);
+    } catch (error) {
+      if (error instanceof GitHubApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
   async file(path: string) {
     const change = this.pending.get(path);
     const entry = this.entries.get(path);

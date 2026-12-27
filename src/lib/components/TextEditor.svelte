@@ -2,6 +2,10 @@
   import { getCM, vim, Vim } from '@replit/codemirror-vim';
   import type { EditorView as VimEditorView } from '@codemirror/view';
   import { foldLine, indentFolding, type FoldAction } from '../indent-folding';
+  import { wikiPattern } from '../wiki';
+  import { pageReferencePattern } from '../page-pattern';
+  import { onlineUrl } from '../online-resources';
+  import { readClipboard, writeClipboard } from '../system-clipboard';
 
   const vimSaves = new WeakMap<VimEditorView, () => void>();
   Vim.defineEx('write', 'w', (cm) => vimSaves.get(cm.cm6)?.());
@@ -18,10 +22,52 @@
     return anchor;
   });
   Vim.mapCommand('zf', 'operator', 'notework-fold', {}, {});
+
+  // gf follows the [[link]] under the cursor, or the next one on its line, or the line's \page.
+  const vimLinks = new WeakMap<VimEditorView, (token: string) => void>();
+  Vim.defineAction('notework-follow-link', (cm) => {
+    const view = cm.cm6, head = view.state.selection.main.head, line = view.state.doc.lineAt(head);
+    const at = head - line.from;
+    const links = [...line.text.matchAll(wikiPattern)].map((match) => ({ from: match.index, to: match.index + match[0].length, token: match[1].trim() }));
+    const page = pageReferencePattern.exec(line.text)?.[2].trim();
+    const token = (links.find((link) => link.from <= at && at < link.to) ?? links.find((link) => link.from >= at))?.token
+      ?? (page && !onlineUrl(page) ? page : undefined);
+    if (token) vimLinks.get(view)?.(token);
+  });
+  Vim.mapCommand('gf', 'action', 'notework-follow-link', {}, { context: 'normal' });
+
+  // Like Neovim's clipboard=unnamedplus: yanks and deletes to the unnamed register (or "+ and "*)
+  // also go to the system clipboard, and p and P put from it.
+  const registers = Vim.getRegisterController();
+  const pushText = registers.pushText.bind(registers);
+  const clipboardRegister = (name: string | null | undefined) => !name || name === '"' || name === '*' || name === '+';
+  registers.pushText = (name, operator, text, linewise, blockwise) => {
+    pushText(name, operator, text, linewise, blockwise);
+    if (clipboardRegister(name)) void writeClipboard(registers.unnamedRegister.toString());
+  };
+  /** Before p or P from the unnamed register, take the clipboard into it. */
+  function putFromClipboard(event: KeyboardEvent, view: VimEditorView) {
+    if ((event.key !== 'p' && event.key !== 'P') || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return false;
+    const cm = getCM(view), vim = cm?.state.vim;
+    if (!cm || !vim || vim.insertMode || vim.inputState.operator || !clipboardRegister(vim.inputState.registerName) ||
+        vim.inputState.registerName === '+' || !/^\d*[\[\]g]?$/.test(vim.inputState.keyBuffer.join(''))) return false;
+    event.preventDefault();
+    const key = event.key;
+    void readClipboard().then((text) => {
+      // Text Vim put there itself keeps its register, so linewise and blockwise puts still work.
+      if (text && text !== registers.unnamedRegister.toString()) registers.unnamedRegister.setText(text, text.endsWith('\n'));
+      Vim.handleKey(cm, key, 'user');
+    });
+    return true;
+  }
 </script>
 
 <script lang="ts">
   import Control from './Control.svelte';
+  import { Icon } from '@legitminh/keyflow';
+  import { paneTab, windowPanes } from '../window-panes.svelte';
+  import { HOST_TAB } from '../window-layout';
+  import { remoteChange, textHash, textSync } from '../text-sync';
   import ImageEditor from './ImageEditor.svelte';
   import VisualDocumentEditor from './VisualDocumentEditor.svelte';
   import { createVisualDocument } from '../visual-documents';
@@ -65,8 +111,10 @@
   import { svgPages, type SvgPage } from '../svg-pages';
   import type { PreviewLocation } from '../preview-location';
   import { DRAWING_PAGE_HEIGHT, DRAWING_WIDTH, svgPageNames, type Point, type Drawing } from '../drawing';
-  import { onlineImageBlob, onlineImageSize, onlineUrl } from '../online-resources';
-  import { canCreateSiblingDrawing, hasDrawingDraft, loadDrawingReference, prepareSvgPages, saveDrawing, saveSiblingDrawing, type DrawingResource } from '../drawing-files';
+  import { functionDisplay } from '../function-display';
+  import { visualNames } from '../visual-embeds';
+  import { onlineImageBlob, onlineImageSize } from '../online-resources';
+  import { canCreateSiblingDrawing, hasDrawingDraft, loadDrawingReference, prepareSvgPages, resolveDrawingReference, saveDrawing, saveSiblingDrawing, type DrawingResource } from '../drawing-files';
   import { wikiDisplay } from '../wiki-display';
   import { containingFolder, findWikiTarget, prepareWikiSave, requireWrite, validFilename, wikiCatalog, wikiScore, wikiToken, wikiTokens, WritePermissionRequired } from '../wiki';
   import { commandCompletion, opensCommandArguments } from '../command-completion';
@@ -81,7 +129,9 @@
   import ChoiceMenu from './ChoiceMenu.svelte';
   import { activateExtensionFor, type TypstRuntime } from '../extensions';
 
-  let { workspace, node, wrapLines, prettyFontSize, prettyMargin, vimMode, vimNavigatePhysical, stylusOnly, showLineNumbers, showLineIndex, pdfMargins, autosaveMs, onExit, onMissing, onOpenLink, initialLocation, onVisualEditor }: {
+  let { workspace, node, wrapLines, prettyFontSize, prettyMargin, vimMode, vimNavigatePhysical, stylusOnly, showLineNumbers, showLineIndex, pdfMargins, autosaveMs, onExit, onMissing, onOpenLink, initialLocation, onVisualEditor, onOpenDrawing }: {
+    /** Open a page command's drawing in the regular drawing editor; its exit returns to `position` in this note. */
+    onOpenDrawing?: (id: string, reference: string, position: number, point?: Point) => Promise<void>;
     /** Shown for a visual document's plaintext main file: save and return to the visual editor. */
     onVisualEditor?: () => void;
     workspace: Workspace; node: StateNode; initialLocation?: PreviewLocation;
@@ -137,6 +187,8 @@
   let format: TextFormat;
   let loading = $state(true);
   let dirty = $state(false);
+  /** The same file open in other tabs: edits pass between them as they are typed. */
+  let textLink: ReturnType<typeof textSync> | undefined;
   let saving = $state(false);
   let error = $state.raw<unknown>();
   let waitingForPermission = $state(false);
@@ -241,6 +293,7 @@
     const saved = await handle.getFile();
     format = { ...format, size: saved.size, modified: saved.lastModified };
     workspace.setFormat(node.id, format);
+    textLink?.saved(format.size, format.modified, snapshot);
   }
 
   function catalog() {
@@ -325,7 +378,7 @@
     if (!view || saving || githubPublishing || inlineDrawing) return;
     error = '';
     try {
-      if (node.storage === 'github') throw new Error('create visual documents in GitHub folders with “create new file/folder”, then link them with \\visualpage.');
+      if (node.storage === 'github') throw new Error('create visual documents in GitHub folders with “+ file/folder”, then link them with \\visualpage.');
       const folder = await containingFolder(workspace, node, handle);
       if (node.storage === 'local') await requireWrite(folder, true);
       const name = `visual-${crypto.randomUUID().slice(0, 8)}`;
@@ -348,7 +401,7 @@
 
   function refreshDrawingPreviews() {
     if (!view || !active) return;
-    for (const { name } of view.state.field(pageWidgets.field).pages) {
+    for (const name of view.state.field(pageWidgets.field).names) {
       if (newDrawings.has(name) || previews.has(name) || onlineImages.has(name)) continue;
       const url = onlineUrl(name);
       if (url) {
@@ -396,6 +449,7 @@
           console.warn('notework: could not save the note draft before drawing.', cause);
         });
       }
+      if (onOpenDrawing && await openRegularDrawing(page, resource, point)) return;
       const host = document.createElement('div');
       host.className = 'inline-drawing-host';
       view.dispatch({ effects: [
@@ -409,6 +463,24 @@
       view.requestMeasure();
     } catch (cause) { error = cause; }
     finally { openingDrawing = false; }
+  }
+
+  /** Open the drawing as its own file in the regular editor, when it is a workspace resource. */
+  async function openRegularDrawing(page: SvgPage, resource: DrawingResource | undefined, point?: Point) {
+    if (!resource) {
+      // A new drawing needs its file before the regular editor can open it.
+      try { resource = await saveSiblingDrawing(workspace, node, handle, page.name, [], false); }
+      catch { return false; }
+      newDrawings.delete(page.name);
+      previews.set(page.name, Promise.resolve(resource));
+      catalogRequest = undefined;
+    }
+    const target = (await resolveDrawingReference(workspace, node, handle, page.name, await catalog()))?.node;
+    if (!target || !active) return false;
+    followingLink = true;
+    try { if (await saveForNavigation()) await onOpenDrawing!(target.id, page.name, page.to, point); }
+    finally { followingLink = false; }
+    return true;
   }
 
   async function saveInlineDrawing(strokes: Drawing, requestWrite: boolean) {
@@ -521,6 +593,7 @@
       const tokens = wikiTokens(snapshot);
       const creatable = wikiTokens(snapshot, false);
       const pages = svgPageNames(snapshot);
+      const visuals = visualNames(snapshot, (name) => !!onlineUrl(name));
       if (node.storage === 'local') {
         // Start every permission request before the first await so an explicit
         // Exit/Ctrl+S gesture remains eligible to open the browser prompt.
@@ -532,20 +605,22 @@
         if (mayCreateSibling && cached?.kind === 'directory') permissions.push(requireWrite(cached, requestWrite));
         await Promise.all(permissions);
       }
-      if (tokens.size || pages.size || Object.keys(workspace.data.wiki?.[node.id] ?? {}).length) {
+      if (tokens.size || pages.size || visuals.size || Object.keys(workspace.data.wiki?.[node.id] ?? {}).length) {
         const prepared = await prepareWikiSave(workspace, node, handle, tokens, tokens.size ? await catalog() : [],
           (token) => creatable.has(token) && (!savedTokens.has(token) || requestedCreates.has(token)), requestWrite);
-        let svg: Awaited<ReturnType<typeof prepareSvgPages>> | undefined;
+        let svg: Awaited<ReturnType<typeof prepareSvgPages>> | undefined, shown: typeof svg;
         try {
           svg = await prepareSvgPages(workspace, node, handle, pages,
             (name) => !savedPages.has(name) || newDrawings.has(name), requestWrite, await catalog());
+          // Visuals follow renames like image pages, but never create a missing file.
+          shown = await prepareSvgPages(workspace, node, handle, visuals, () => false, requestWrite, await catalog(), true);
           await write(snapshot);
         } catch (cause) {
           await svg?.rollback(); await prepared.rollback(); throw cause;
         }
-        workspace.replaceWikiLinks(node.id, { ...prepared.targets, ...svg.targets });
+        workspace.replaceWikiLinks(node.id, { ...prepared.targets, ...shown?.targets, ...svg.targets });
         await saveWorkspace(workspace.data);
-        for (const name of pages) {
+        for (const name of [...pages, ...visuals]) {
           newDrawings.delete(name);
           previews.delete(name);
         }
@@ -732,6 +807,7 @@
     const width = parseFloat(view.dom.style.getPropertyValue('--drawing-page-width')) || content.clientWidth;
     const style = exportStyle(content, width, wrapLines, pdfMargins);
     style.background = getComputedStyle(view.dom).backgroundColor;
+    const imagePages = svgPageNames(snapshot);
     exportSource = {
       kind: 'text', name: node.name, style,
       display: { workspace, node, text: snapshot.toString(), wrapLines, prettyFontSize, prettyMargin, context: pageContext, catalog, drawing: async (name) => {
@@ -741,7 +817,7 @@
         const resource = await loadDrawingReference(workspace, node, handle, name, await catalog());
         if (resource?.image) return { blob: await canvasBlob(await composite(resource.image)), width: resource.image.width, height: resource.image.height };
         if (resource) return resource.strokes;
-        if (newDrawings.has(name) || !savedPages.has(name)) return [];
+        if (newDrawings.has(name) || (!savedPages.has(name) && imagePages.has(name))) return [];
         throw new Error(`drawing “${name}” is unavailable. restore it before exporting.`);
       } }
     };
@@ -858,7 +934,8 @@
             })))),
             vimMode ? vim() : [],
             vimMode && vimNavigatePhysical ? vimPhysicalNavigation() : [],
-            indentFolding, wikiDisplay(leaveEditor), symbolDisplay(), pageWidgets.field, prettyDisplay(prettyFontSize, prettyMargin), typstColors,
+            vimMode ? Prec.highest(EditorView.domEventHandlers({ keydown: putFromClipboard })) : [],
+            indentFolding, wikiDisplay(leaveEditor), symbolDisplay(), functionDisplay(), pageWidgets.field, prettyDisplay(prettyFontSize, prettyMargin), typstColors,
             isMarkdownName(node.name) ? markdownDisplay() : [],
             pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, catalog, ancestors: [node.id], context: pageContext,
               onOpen: (id, location) => { void followPage(id, location); } }), textLock.of([]),
@@ -876,8 +953,11 @@
             EditorView.updateListener.of((update) => {
               if (isTypst && (update.docChanged || update.selectionSet)) scheduleTypstRender();
               if (!update.docChanged) return;
-              revision++; dirty = true; waitingForPermission = false;
               queueMicrotask(refreshDrawingPreviews);
+              // The tab where the person typed saves; here the text only follows it.
+              if (update.transactions.some((transaction) => transaction.annotation(remoteChange))) return;
+              revision++; dirty = true; waitingForPermission = false;
+              textLink?.changed(update.changes, update.startState.doc.length);
             }),
             EditorView.theme({
               '&': { color: 'var(--primary)', backgroundColor: 'var(--background)', fontSize: 'clamp(12px, calc(var(--min-box) * .4), 28px)' },
@@ -914,13 +994,31 @@
         const gutter = view.dom.querySelector('.cm-gutters');
         if (gutter) pageResize.observe(gutter);
         measurePage();
-        if (vimMode) vimSaves.set(view, () => { void save(false, true); });
+        textLink = textSync(node.id, () => view, (size, modified, hash) => {
+          // Another tab saved this file: take its size and time, and its save if it holds this text.
+          format = { ...format, size, modified };
+          workspace.setFormat(node.id, format);
+          if (view && textHash(view.state.doc) === hash) { savedRevision = revision; dirty = false; }
+        });
+        if (vimMode) {
+          vimSaves.set(view, () => { void save(false, true); });
+          vimLinks.set(view, (token) => leaveEditor(token));
+        }
         loading = false;
         refreshDrawingPreviews();
         view.focus();
         if (initialLocation?.kind === 'text') {
-          const position = Math.max(0, Math.min(doc.length, initialLocation.position));
+          let position = Math.max(0, Math.min(doc.length, initialLocation.position));
+          const removed = initialLocation.removePage !== undefined && view.state.field(pageWidgets.field).pages
+            .find((page) => page.to === position && page.name === initialLocation.removePage);
+          if (removed) {
+            const { from, to } = removed;
+            newDrawings.delete(removed.name); previews.delete(removed.name); catalogRequest = undefined;
+            view.dispatch({ changes: { from, to: to < view.state.doc.length ? to + 1 : to, insert: '' } });
+            position = from;
+          }
           view.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: 'center', x: 'nearest' }) });
+          if (removed) scheduleAutosave();
         } else if (initialLocation?.kind === 'inline-drawing') {
           const page = view.state.field(pageWidgets.field).pages.find((page) => page.from === initialLocation.from);
           if (page) await openDrawing(page, initialLocation.point);
@@ -944,6 +1042,8 @@
       window.removeEventListener('beforeunload', beforeUnload);
       if (view) {
         vimSaves.delete(view);
+        vimLinks.delete(view);
+        textLink?.close();
         view.destroy();
       }
     };
@@ -951,11 +1051,12 @@
 </script>
 
 <div class="document-editor">
-  <div class="editor-toolbar-slot">
+  <div class="editor-toolbar-slot" class:typing={!usingTools && !inlineDrawing}>
     {#if !inlineDrawing}
     <div class="editor-controls" role="group" aria-label="editor toolbar" tabindex="-1" bind:this={toolbar}
       use:preserveContentFocus={() => !usingTools && !!view?.hasFocus}>
       <Control persistent onclick={requestExit} disabled={saving || githubPublishing}>exit</Control>
+      <Control persistent onclick={() => windowPanes.manage(paneTab ?? HOST_TAB)} aria-label="window management"><Icon name="window-split" /></Control>
       {#if onVisualEditor}<Control onclick={() => { void saveForNavigation().then((saved) => { if (saved) onVisualEditor?.(); }); }} disabled={saving || githubPublishing}>visual editor</Control>{/if}
       <Control aria-keyshortcuts={vimMode ? undefined : 'Control+F'} onclick={find} disabled={loading || githubPublishing}><span class="visually-hidden">find and replace</span><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m14.5 14.5 5 5" /></svg>{#if !vimMode}<span class="shortcut-hint" aria-hidden="true">Ctrl+F</span>{/if}</Control>
       <Control onclick={() => { choseDrawingFormat = false; rasterFormat = undefined; choosingDrawing = true; formatDialog.showModal(); }} disabled={loading || saving || githubPublishing}>draw…<span class="shortcut-hint" aria-hidden="true">Command+B · SVG</span></Control>

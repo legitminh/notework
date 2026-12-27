@@ -2,16 +2,19 @@
   import { onMount, tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Keyflow, Document, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
+  import { Keyflow, Document, Icon, TreeEditor, TREE_BUDGET, tree_parent, type TreeMove, type TreeNode, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
   import { MovedResources, NavigationHistory } from '../lib/navigation-history';
   import FilePreview from '../lib/components/FilePreview.svelte';
   import type { PreviewLocation } from '../lib/preview-location';
+  import type { Point } from '../lib/drawing';
   import AppKeyboard from '../lib/components/AppKeyboard.svelte';
   import GlobalSearch from '../lib/components/GlobalSearch.svelte';
   import SearchMenu, { type SearchMode } from '../lib/components/SearchMenu.svelte';
   import ContentSearchDialog from '../lib/components/ContentSearch.svelte';
   import TagSearch from '../lib/components/TagSearch.svelte';
   import { ContentSearch } from '../lib/content-search';
+  import FileHistory from '../lib/components/FileHistory.svelte';
+  import { githubHistory } from '../lib/file-history';
   import GitHubSyncProgress from '../lib/components/GitHubSyncProgress.svelte';
   import { DEFAULT_GITHUB_POLL_SECONDS, GITHUB_POLL_SECONDS_KEY, readGitHubPollSeconds } from '../lib/github/poll-preferences';
   import { BackgroundSync, setBackgroundSync } from '../lib/github/background.svelte';
@@ -22,6 +25,9 @@
   import { dialogShortcuts, shortcutScope } from '../lib/shortcut-scope.svelte';
   import { brushSlotSettings, setBrushSlotCount, MAX_BRUSH_SLOTS, DEFAULT_BRUSH_SLOTS } from '../lib/brush-slots.svelte';
   import Action from '../lib/components/Action.svelte';
+  import WindowStage from '../lib/components/WindowStage.svelte';
+  import { paneTab, windowPanes } from '../lib/window-panes.svelte';
+  import { HOST_TAB, type Route } from '../lib/window-layout';
   import CreateAsset from '../lib/components/CreateAsset.svelte';
   import GitHubSettings from '../lib/components/GitHubSettings.svelte';
   import CloudSettings from '../lib/components/CloudSettings.svelte';
@@ -49,8 +55,8 @@
   import { relocateResource } from '../lib/relocate-resource';
   import LocalPicker from '../lib/components/LocalPicker.svelte';
   import NativeFolderBrowser from '../lib/components/NativeFolderBrowser.svelte';
-  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, type NativeEntry, takeNativeOpens, allowNativeOpen, releaseNativeOpen, onNativeOpen, nativeHandle, nativeParent, type NativeOpen } from '../lib/native-fs';
-  import { importDropped } from '../lib/import-files';
+  import { isNativeApp, focusApp, nativeUpdateInstalled, restartNativeUpdate, onNativeDrop, type NativeDrop, takeNativeOpens, allowNativeOpen, onNativeNewTab, releaseNativeOpen, onNativeOpen, nativeHandle, nativeParent, type NativeOpen } from '../lib/native-fs';
+  import { droppedItem, importItems, pickedItems, type ImportItem } from '../lib/import-files';
   import { Workspace, ROOT, nodeId, parentId, storageLabel, appOwned, type StateNode, type Storage } from '../lib/workspace';
   import { GitHubDirectory, GitHubRepository, type GitHubConflict, type ResolveGitHubConflict } from '../lib/github/repository';
   import { GitHubApiError, type GitHubConnection } from '../lib/github/api';
@@ -70,6 +76,11 @@
   import AssistantDialog from '../lib/components/AssistantDialog.svelte';
   import { startAgentGateway, type AgentApproval } from '../lib/agent-gateway';
   import { forgetAgentAccess } from '../lib/agent-settings';
+  import { diary, forgetDiaryFolder } from '../lib/diary-config.svelte';
+  import ToolHelp from '../lib/components/ToolHelp.svelte';
+  import GuideBanner from '../lib/components/GuideBanner.svelte';
+  import { toolHelp } from '../lib/tool-help';
+  import { guideSteps, type GuidePlace } from '../lib/guide';
 
   let workspace = $state.raw(new Workspace());
   let current = $state.raw<StateNode | null>(null);
@@ -98,7 +109,7 @@
   let mainFiles = $state.raw(new Map<string, StateNode>());
   let rootIds = $state.raw<string[]>([]);
   let permissions = $state<Record<string, PermissionState>>({});
-  let panel = $state<'settings' | 'configure' | 'selection' | 'github' | 'cloud' | null>(null);
+  let panel = $state<'settings' | 'configure' | 'selection' | 'github' | 'cloud' | 'history' | null>(null);
   let cloudProvider = $state<CloudProvider>('google');
   let cloudError = $state.raw<unknown>();
   let loading = $state(true);
@@ -284,9 +295,11 @@
   /** The folder a link is being created from (null is home); undefined when not linking. */
   let linkOrigin = $state.raw<StateNode | null | undefined>(undefined);
   const linking = $derived(linkOrigin !== undefined);
-  let assistantPick = $state<'scope' | 'biography' | null>(null);
-  /** Relocating, linking, and assistant folder selection use nav mode instead of opening files. */
-  const choosing = $derived(!!relocateTarget || linking || !!assistantPick);
+  let assistantPick = $state<'scope' | null>(null);
+  /** A folder chosen for a setting, such as the diary's folders; settings reopen afterwards. */
+  let folderPick = $state<{ prompt: string; allowHome: boolean; resolve: (node: StateNode | null | undefined) => void } | null>(null);
+  /** Relocating, linking, and folder selection use nav mode instead of opening files. */
+  const choosing = $derived(!!relocateTarget || linking || !!assistantPick || !!folderPick);
   /** Items chosen in multiselect; null when not multiselecting. */
   let selection = $state.raw<StateNode[] | null>(null);
   const selecting = $derived(selection !== null);
@@ -311,14 +324,42 @@
   let assistantOpen = $state(false);
   let assistantMounted = $state(false);
   let assistantScope = $state.raw<StateNode | null>(null);
-  let assistantBiography = $state.raw<StateNode | null>(null);
   function openAssistant() { assistantMounted = true; assistantOpen = true; panel = null; state_viewport.viewport?.scrollTo({ top: 0 }); }
-  function pickAssistantFolder(kind: 'scope' | 'biography') { assistantPick = kind; assistantOpen = false; panel = null; }
+  function pickAssistantFolder(kind: 'scope') { assistantPick = kind; assistantOpen = false; panel = null; }
+
+  // The diary extension's pane, loaded the first time it opens.
+  let diaryOpen = $state(false);
+  let diaryMounted = $state(false);
+  function openDiary() { diaryMounted = true; diaryOpen = true; panel = null; state_viewport.viewport?.scrollTo({ top: 0 }); }
+  async function closeDiary() {
+    diaryOpen = false; await tick();
+    document.querySelector<HTMLButtonElement>('nav [data-action="diary"] button')?.focus({ preventScroll: true });
+  }
+  $effect(() => { if (!diary.config.installed) { diaryOpen = false; diaryMounted = false; } });
+  async function openDiarySetup() {
+    const { diarySetup } = await import('../lib/diary/setup.svelte');
+    await diarySetup.load(workspace, diary.config); diarySetup.open = true;
+    if (current) await navigate(ROOT);
+    await showSettings('extensions');
+  }
+  function pickFolder(prompt: string, allowHome: boolean) {
+    folderPick?.resolve(undefined);
+    return new Promise<StateNode | null | undefined>((resolve) => {
+      folderPick = { prompt, allowHome, resolve };
+      panel = null; settingsSection = null;
+    });
+  }
+  async function finishFolderPick(node: StateNode | null | undefined) {
+    const pick = folderPick;
+    if (!pick || (node && node.kind !== 'directory')) return;
+    folderPick = null; pick.resolve(node);
+    if (current) await navigate(ROOT);
+    await showSettings('extensions');
+  }
   async function cancelAssistantPick() { assistantPick = null; assistantOpen = true; await tick(); state_viewport.viewport?.scrollTo({ top: 0 }); }
   function chooseAssistantFolder(node: StateNode | null) {
     if (!assistantPick || (node && node.kind !== 'directory')) return;
-    if (assistantPick === 'scope') assistantScope = node;
-    else if (node) assistantBiography = node;
+    assistantScope = node;
     assistantPick = null; assistantOpen = true;
     state_viewport.viewport?.scrollTo({ top: 0 });
   }
@@ -354,6 +395,13 @@
   const source = $derived(workspace.data.sources.find((item) => item.id === current?.sourceId));
   const connectedSources = $derived.by(() => { graphRevision; return [...workspace.data.sources]; });
   const githubSources = $derived(connectedSources.filter((item) => item.storage === 'github'));
+  /** Versions of the current file, when the storage it syncs with keeps them. */
+  const fileHistory = $derived.by(() => {
+    if (current?.kind !== 'file' || current.missing || unavailableGitHub.has(current.sourceId)) return undefined;
+    if (current.storage !== 'github') return undefined;
+    const repository = workspace.github(current.sourceId);
+    return repository && githubHistory(repository, current.path.join('/'));
+  });
   const githubRoot = $derived(current?.storage === 'github' && !current.path.length);
   const cloudSources = $derived(connectedSources.filter((item) => item.storage === providerStorage(cloudProvider)));
   const cloudRoot = $derived(isCloudStorage(current?.storage) && !current.path.length);
@@ -424,6 +472,9 @@
       // Returning from GitHub's login page: start finishing the login before the address loses its code.
       // GitHub's app install page also returns here (setup URL) after repositories are allowed.
       const githubInstalled = new URLSearchParams(location.search).has('setup_action');
+      // A copy of another window (Cmd/Ctrl+T) starts on what that window showed.
+      const startParams = new URLSearchParams(location.search);
+      const startId = startParams.get('open'), startEditing = startParams.has('edit');
       // A Google Drive or OneDrive login returns the same way. It claims only a login this tab started.
       const cloudReturnProvider = sessionProvider();
       const cloudClaim = isNativeApp() ? undefined : claimCloudRedirect();
@@ -440,16 +491,25 @@
       void syncCloudDrives();
       await workspace.pruneMissing();
       // Every app starts with the introduction at home, once; app settings can restore it.
-      if (appStorage && !introductionAdded()) {
+      const newApp = appStorage && !introductionAdded();
+      if (newApp) {
         try { await addIntroduction(workspace); await saveWorkspace(workspace.data); }
         catch { /* Home stays as it is; the introduction can be restored from app settings. */ }
       }
+      // A new app starts with the guide; an unfinished guide resumes where it was.
+      try {
+        const saved = localStorage.getItem(GUIDE_KEY);
+        if (saved === null && newApp) goToGuideStep(0);
+        else if (saved && /^\d+$/.test(saved) && Number(saved) < guideSteps.length) guideIndex = Number(saved);
+      } catch { /* Start guide at home still runs it. */ }
       await Promise.all(workspace.data.sources.map(async (source) => {
         permissions[source.id] = source.storage !== 'local' ? 'granted' : await source.handle.queryPermission({ mode: 'read' }).catch(() => 'prompt' as const);
       }));
       await refresh();
-      await goto(location.pathname, { state: { notework: ROOT }, shallow: true, replace: true, reset: false });
+      if (startId && startId !== ROOT) await navigate(startId, false);
+      await goto(location.pathname, { state: { notework: currentId }, shallow: true, replace: true, reset: false });
       loading = false;
+      if (startEditing && startId && current?.id === startId) await openFile();
       void takeOpens();
       // Show the repositories to link after a GitHub login, or why it failed.
       const returned = await githubReturn;
@@ -473,6 +533,9 @@
     const pruneInterval = setInterval(poll, 5000);
     const online = () => { sync.retry(); };
     window.addEventListener('online', online);
+    // Another window added, removed, or set up the diary.
+    const diaryStorage = (event: StorageEvent) => { if (event.key === 'notework:extension:diary') diary.reload(); };
+    window.addEventListener('storage', diaryStorage);
     window.addEventListener('focus', poll);
     document.addEventListener('visibilitychange', poll);
     const cancelOnEscape = (event: KeyboardEvent) => {
@@ -481,7 +544,7 @@
       // while typing, where the library intentionally leaves keys untouched.
       if (!(event.target instanceof HTMLElement) || !event.target.closest('input, textarea, select, [contenteditable]')) return;
       event.preventDefault(); event.stopImmediatePropagation();
-      void (relocateTarget ? cancelRelocate() : assistantPick ? cancelAssistantPick() : cancelLink());
+      void (relocateTarget ? cancelRelocate() : folderPick ? finishFolderPick(undefined) : assistantPick ? cancelAssistantPick() : cancelLink());
     };
     const modifierDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.altKey) return;
@@ -504,6 +567,15 @@
         }
         return;
       }
+      // Cmd/Ctrl+T opens a tab in this window showing the same place; Shift opens a new window at home.
+      // In the macOS app both come from its Window menu, and the Windows and Linux app takes Shift itself.
+      if ((/Mac|iPhone|iPad/.test(navigator.userAgent) ? event.metaKey : event.ctrlKey) && event.code === 'KeyT' && !(event.shiftKey && isNativeApp())) {
+        event.preventDefault(); event.stopImmediatePropagation(); heldModifier = false;
+        if (event.repeat) return;
+        if (event.shiftKey) window.open(location.pathname, '_blank');
+        else void openTab();
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && ['[', ']'].includes(event.key) &&
           !document.querySelector('dialog[open]') && (!editing || document.activeElement?.closest('.editor-controls'))) {
         event.preventDefault(); event.stopImmediatePropagation();
@@ -517,7 +589,7 @@
     window.addEventListener('keyup', modifierUp, true);
     window.addEventListener('blur', resetModifier);
     window.addEventListener('keydown', cancelOnEscape, true);
-    return () => { appearance.removeEventListener('change', followSystem); document.removeEventListener('notework-native-update', updateReady); sync.stop(); contentIndex?.destroy(); clearInterval(pruneInterval); window.removeEventListener('online', online); window.removeEventListener('keydown', modifierDown, true); window.removeEventListener('keyup', modifierUp, true); window.removeEventListener('blur', resetModifier); window.removeEventListener('keydown', cancelOnEscape, true); navigationVersion++; refreshVersion++; clearInterval(interval); window.removeEventListener('focus', poll); document.removeEventListener('visibilitychange', poll); };
+    return () => { appearance.removeEventListener('change', followSystem); document.removeEventListener('notework-native-update', updateReady); sync.stop(); contentIndex?.destroy(); clearInterval(pruneInterval); window.removeEventListener('online', online); window.removeEventListener('storage', diaryStorage); window.removeEventListener('keydown', modifierDown, true); window.removeEventListener('keyup', modifierUp, true); window.removeEventListener('blur', resetModifier); window.removeEventListener('keydown', cancelOnEscape, true); navigationVersion++; refreshVersion++; clearInterval(interval); window.removeEventListener('focus', poll); document.removeEventListener('visibilitychange', poll); };
   });
 
   $effect(() => {
@@ -567,6 +639,7 @@
     children = direct;
     rootIds = [...workspace.data.rootIds];
     void findMainFiles(current ? direct : reachable.nodes.filter((node) => rootIds.includes(node.id)), version);
+    void loadDeeper(version);
     // Persist pruning so missing nodes/edges do not reappear after reload.
     try { await saveWorkspaceChanges(workspace.data); } catch { /* Explicit saves report storage failures. */ }
     if (reachable.errors.length && !(message instanceof GitHubApiError)) message = `${reachable.errors.length} connection(s) could not be read. Reconnect the source in app settings, or remove its shortcut. ${reachable.errors[0]}`;
@@ -735,13 +808,50 @@
     if (current?.id === node.id) await openFile(location);
   }
 
+  /** A note's drawing opened in the regular editor: its exit returns to the note at the drawing. */
+  let drawingReturn = $state.raw<{ drawingId: string; noteId: string; position: number; reference: string }>();
+  $effect(() => { if (!editing || (drawingReturn && current?.id !== drawingReturn.drawingId)) drawingReturn = undefined; });
+
+  async function openNoteDrawing(noteId: string, drawingId: string, reference: string, position: number, point?: Point) {
+    await openLinkedFile(drawingId, point ? { kind: 'drawing', point } : undefined);
+    drawingReturn = { drawingId, noteId, position, reference };
+  }
+
+  async function exitDrawing() {
+    const back = drawingReturn;
+    drawingReturn = undefined;
+    if (!back || back.drawingId !== currentId) return exitEditor();
+    try { await openLinkedFile(back.noteId, { kind: 'text', position: back.position }); }
+    catch { await exitEditor(); }
+  }
+
+  async function deleteNoteDrawing() {
+    const back = drawingReturn;
+    if (!back || back.drawingId !== currentId || !current) return;
+    const drawing = current;
+    if (!confirm(`delete ${drawing.name} and its drawing file? other links to this file will stop working.`)) return;
+    try {
+      // A visual document owns its page folder (main file plus layer assets).
+      const owner = isVisualName(drawing.name) && drawing.path.length > 1
+        ? await workspace.node(parentId(drawing)).catch(() => drawing) : drawing;
+      await workspace.handle(owner.id);
+      await deleteResource(workspace, owner);
+      workspace.forget(owner.id);
+      forgetAgentAccess(owner.id); forgetDiaryFolder(owner.id);
+      forgetVisits((id) => isWithin(id, owner.id), back.noteId);
+      await saveWorkspace(workspace.data);
+    } catch (error) { message = error; return; }
+    drawingReturn = undefined;
+    await openLinkedFile(back.noteId, { kind: 'text', position: back.position, removePage: back.reference });
+  }
+
   async function openLinkedFile(id: string, location?: PreviewLocation) {
     await navigate(id, true, true, location);
     if (currentId !== id) throw message instanceof Error ? message : new Error(typeof message === 'string' && message || 'the linked file could not be opened.');
   }
 
   function askRename() {
-    if (!current || busy || githubRoot) return;
+    if (!current || busy || githubRoot || cloudRoot) return;
     renameTarget = current;
     renameName = current.name;
     renameError = '';
@@ -768,11 +878,83 @@
   }
 
   function startRelocate() {
-    if (!current || busy || choosing || githubRoot) return;
+    if (!current || busy || choosing || githubRoot || cloudRoot) return;
     relocateTargets = [current]; relocateOrigin = current.id;
     panel = null; message = '';
     state_viewport.viewport?.scrollTo({ top: 0 });
   }
+
+  // ---- the nav outline: Keyflow's tree editor, the same pattern as layers and window tabs
+  interface NavNode extends TreeNode { node?: StateNode; children?: NavNode[] }
+  /** Filesystem children of folders below this one, loaded while the outline fits its budget. Directed links never open. */
+  let deeper = $state.raw(new Map<string, StateNode[]>());
+  /** The folder each deeper entry was listed in, to name it apart from entries with the same name elsewhere. */
+  const deeperParent = $derived(new Map([...deeper].flatMap(([id, list]) => list.map((child) => [child.id, workspace.known.get(id)] as const))));
+  async function loadDeeper(version: number) {
+    const found = new Map<string, StateNode[]>();
+    let shown = edges.length;
+    // GitHub folders are listed over the network, so they open only when chosen.
+    const opens = (node: StateNode) => node.kind === 'directory' && !node.missing && node.storage !== 'github';
+    let level = edges.filter((node) => opens(node) && directChildIds.has(node.id));
+    while (level.length && shown < TREE_BUDGET) {
+      const lists = await Promise.all(level.map((node) => workspace.reachable(node.id).then((result) => result.direct, () => [] as StateNode[])));
+      if (version !== refreshVersion) return;
+      const count = lists.reduce((sum, list) => sum + list.length, 0);
+      if (shown + count > TREE_BUDGET) break;
+      level.forEach((node, index) => found.set(node.id, lists[index]));
+      shown += count;
+      level = lists.flat().filter(opens);
+    }
+    deeper = found;
+  }
+  const navNode = (node: StateNode, opens: boolean): NavNode => node.kind !== 'directory' ? { id: node.id, node }
+    : opens && deeper.has(node.id) ? { id: node.id, node, children: deeper.get(node.id)!.map((child) => navNode(child, true)) }
+    : { id: node.id, node, branch: true };
+  /** Home down to the current place, each holding only the next one, then everything reachable from here. */
+  const navTree = $derived.by((): NavNode => {
+    const top: NavNode = { id: currentId, node: current ?? undefined, children: edges.map((node) => navNode(node, directChildIds.has(node.id))) };
+    if (!current) return top;
+    const above = [ROOT, ...current.path.map((_, index) => nodeId(current!.sourceId, current!.path.slice(0, index)))];
+    return above.reduceRight<NavNode>((child, id) => ({ id, children: [child] }), top);
+  });
+  let navEditor = $state<{ relocate: (id: string, label?: string) => void }>();
+  let navMoving = $state(false), navRelocating = $state<string>(), navRelocatingName = $state('');
+  /** A folder, or home, that does not lie inside what is being moved. */
+  function navCanEnter(id: string, target: string) {
+    const moved = relocateTargets.length ? relocateTargets.map((node) => node.id) : [id];
+    if (moved.some((node) => isWithin(target, node))) return false;
+    if (target === ROOT) return true;
+    const node = target === currentId ? current : workspace.known.get(target);
+    return node?.kind === 'directory' && !node.missing;
+  }
+  /** Moves go through relocation, which asks before crossing storage. */
+  async function moveNav(id: string, move: TreeMove) {
+    if (busy || move === 'up' || move === 'down') return;
+    if (!relocateTargets.length) {
+      const node = id === current?.id ? current : workspace.known.get(id);
+      if (!node) return;
+      relocateTargets = [node]; relocateOrigin = node.id;
+    }
+    const target = move === 'out' ? tree_parent(navTree, tree_parent(navTree, id)?.id ?? ROOT)?.id : move.into;
+    if (!target) return;
+    try { chooseLocation(target === ROOT ? null : target === currentId ? current : await workspace.node(target)); }
+    catch (error) { message = error; }
+  }
+  // The tree editor's relocate and Notework's relocation are one state: either side starting or ending it ends both.
+  let seenRelocating: string | undefined, seenTarget: string | undefined;
+  $effect(() => {
+    const relocating = navRelocating, target = relocateTarget?.id;
+    untrack(() => {
+      if (relocating !== seenRelocating) {
+        if (relocating && !target) startRelocate();
+        else if (!relocating && target && !busy && !relocateDialog?.open) void cancelRelocate();
+      } else if (target !== seenTarget) {
+        if (target && !relocating) navEditor?.relocate(target, relocateTargets.length === 1 ? relocateTarget!.name : itemCount(relocateTargets.length));
+        else if (!target && relocating) navRelocating = undefined;
+      }
+      seenRelocating = navRelocating; seenTarget = relocateTarget?.id;
+    });
+  });
 
   async function cancelRelocate() {
     if (!relocateTarget || busy) return;
@@ -872,7 +1054,7 @@
   }
 
   const canDeleteSelection = $derived(!!selection?.length && selection.every((node) => canDeleteResource(workspace, node)));
-  const canRelocateSelection = $derived(!!selection?.length && selection.every((node) => !(node.storage === 'github' && !node.path.length)));
+  const canRelocateSelection = $derived(!!selection?.length && selection.every((node) => !((node.storage === 'github' || isCloudStorage(node.storage)) && !node.path.length)));
 
   function relocateSelection() {
     if (!selection?.length || busy || choosing || !canRelocateSelection) return;
@@ -897,7 +1079,7 @@
         try {
           await deleteResource(workspace, node);
           workspace.forget(node.id);
-          forgetAgentAccess(node.id);
+          forgetAgentAccess(node.id); forgetDiaryFolder(node.id);
           forgetVisits((id) => isWithin(id, node.id), parentId(node));
           deleted++;
         } catch (error) { failure = error; break; }
@@ -1074,6 +1256,89 @@
     void updateStorage();
   }
 
+  // The new-user guide (lib/guide.ts): the current step, kept on this device so it resumes after a reload.
+  const GUIDE_KEY = 'notework:guide';
+  let guideIndex = $state<number | null>(null);
+  /** Whether the current step's file was opened in the editor (an edit step is done once the editor exits). */
+  let guideEdited = $state(false);
+  const guideStep = $derived(guideIndex === null ? undefined : guideSteps[guideIndex]);
+  /** The introduction's source while notework.introduction is at home. */
+  const introductionSource = $derived.by(() => {
+    const ids = rootIds;
+    return workspace.data.sources.find((item) => item.handle.name.toLowerCase() === INTRODUCTION && ids.includes(nodeId(item.id)))?.id;
+  });
+  const guidePlaceId = (place: GuidePlace) => place.kind === 'introduction' && introductionSource ? nodeId(introductionSource, place.path) : undefined;
+  const guideUnavailable = $derived(guideStep?.place.kind === 'introduction' && !introductionSource);
+  const guideArrived = $derived.by(() => {
+    const place = guideStep?.place;
+    if (!place || creating || assistantOpen || diaryOpen) return false;
+    if (place.kind === 'home') return !current && panel !== 'settings' && panel !== 'github' && panel !== 'cloud';
+    if (place.kind === 'settings') return !current && panel === 'settings' && settingsSection === place.section;
+    return !editing && !!current && current.id === guidePlaceId(place) && (!place.edit || guideEdited);
+  });
+  $effect(() => {
+    const place = guideStep?.place;
+    if (place?.kind === 'introduction' && place.edit && editing && current?.id === guidePlaceId(place)) guideEdited = true;
+  });
+  /** The action to press next, highlighted until the step's place is reached. */
+  const guideTarget = $derived.by((): string | undefined => {
+    const place = guideStep?.place;
+    if (!place || guideArrived || editing || assistantOpen || diaryOpen) return undefined;
+    if (creating) return 'cancel creation';
+    if (place.kind === 'home') return current ? 'home' : 'close app settings';
+    if (place.kind === 'settings') {
+      if (current) return 'home';
+      if (panel !== 'settings') return panel === 'github' || panel === 'cloud' ? 'back to link resource' : 'app settings';
+      if (settingsSection !== null) return 'back to app settings';
+      return settingsSections.find((section) => section.id === place.section)?.label;
+    }
+    const target = guidePlaceId(place);
+    if (!target) return undefined;
+    if (panel === 'settings' || panel === 'github' || panel === 'cloud') return 'close app settings';
+    if (current?.id === target) return 'open';
+    if (!current) return INTRODUCTION + '/';
+    if (current.sourceId !== introductionSource) return 'home';
+    if (!isWithin(target, current.id)) return '..';
+    const name = place.path[current.path.length];
+    return name + (current.path.length < place.path.length - 1 || !name.endsWith('.ntw') ? '/' : '');
+  });
+  $effect(() => {
+    const label = guideTarget;
+    void edges; void panel; void settingsSection; void current; void loading;
+    if (!label) return;
+    let marked: Element[] = [];
+    void tick().then(() => {
+      const names = [label, 'child: ' + label].map((name) => JSON.stringify(name));
+      const scope = label === 'open' ? '.state-display' : 'main';
+      marked = [...document.querySelectorAll(names.map((name) => `${scope} [data-action=${name}]`).join(', '))];
+      for (const element of marked) element.setAttribute('data-guide-target', '');
+    });
+    return () => { for (const element of marked) element.removeAttribute('data-guide-target'); };
+  });
+
+  function goToGuideStep(index: number | null) {
+    guideIndex = index; guideEdited = false;
+    try { localStorage.setItem(GUIDE_KEY, index === null ? 'done' : String(index)); } catch { /* The guide still works in this session. */ }
+  }
+
+  /** Show me: take the app to the step's place. */
+  async function showGuidePlace() {
+    const place = guideStep?.place;
+    if (!place || busy || loading) return;
+    creating = false; assistantOpen = false; diaryOpen = false;
+    if (place.kind === 'introduction') {
+      const id = guidePlaceId(place);
+      if (!id) return;
+      if (panel === 'settings' || panel === 'github' || panel === 'cloud') { panel = null; settingsSection = null; }
+      await navigate(id);
+      if (place.edit && current?.id === id) await openFile();
+      return;
+    }
+    if (current) await navigate(ROOT);
+    if (place.kind === 'settings') await showSettings(place.section as SettingsSection | null);
+    else if (panel === 'settings' || panel === 'github' || panel === 'cloud') await closeSettings();
+  }
+
   async function unavailableCurrent(id: string, reason: 'missing' | 'unreadable') {
     if (current?.id !== id) return;
     if (reason === 'missing') current = workspace.markMissing(id);
@@ -1135,7 +1400,7 @@
   /** The folder a drag from the system file manager would copy into, while one is over the window. */
   let dropHover = $state<string>();
   let dropDialog: HTMLDialogElement;
-  let pendingDrop = $state.raw<{ target: StateNode; items: NativeEntry[] }>();
+  let pendingDrop = $state.raw<{ target: StateNode; items: ImportItem[] }>();
   const dropFallback = $derived(current?.kind === 'file' ? parentId(current) : currentId);
   const dropsAllowed = () => !editing && !loading && !picking && !searchMenu && !globalSearch && !contentSearch && !tagSearch &&
     !document.querySelector('dialog[open]');
@@ -1168,19 +1433,41 @@
         const handle = workspace.cachedHandle(target.id);
         if (!handle) throw new Error('reopen this folder before copying files into it.');
         if (await handle.queryPermission({ mode: 'readwrite' }) !== 'granted') {
-          pendingDrop = { target, items: drop.items };
+          pendingDrop = { target, items: drop.items.map(droppedItem) };
           dropDialog.showModal();
           return;
         }
       }
-      await copyDropped(target, drop.items);
+      await copyDropped(target, drop.items.map(droppedItem));
     } catch (error) { message = explainError(error); }
   }
 
-  async function copyDropped(target: StateNode | null, items: NativeEntry[]) {
+  /** Copy files or a folder picked in the system file dialog into the folder being added to. */
+  async function importPicked(files: File[]) {
+    if (busy || !files.length) return;
+    message = '';
+    try {
+      const target = current?.kind === 'directory' ? current : null;
+      const items = await pickedItems(files);
+      creating = false;
+      if (target?.storage === 'local') {
+        const handle = workspace.cachedHandle(target.id);
+        if (!handle) throw new Error('reopen this folder before copying files into it.');
+        // The pick ended the click's permission to ask, so ask from a click of its own.
+        if (await handle.queryPermission({ mode: 'readwrite' }) !== 'granted') {
+          pendingDrop = { target, items };
+          dropDialog.showModal();
+          return;
+        }
+      }
+      await copyDropped(target, items);
+    } catch (error) { message = explainError(error); }
+  }
+
+  async function copyDropped(target: StateNode | null, items: ImportItem[]) {
     busy = true; message = '';
     try {
-      const result = await importDropped(workspace, target, items);
+      const result = await importItems(workspace, target, items);
       const where = target ? `${target.name}/` : 'home';
       const parts = [];
       if (result.copied.length) parts.push(result.copied.length === 1 ? `copied “${result.copied[0]}” into ${where}.` : `copied ${result.copied.length} items into ${where}.`);
@@ -1302,6 +1589,52 @@
   }
 
   onMount(() => isNativeApp() ? onNativeOpen(() => { void takeOpens(); }) : undefined);
+  // The macOS Window menu's new tab (Cmd+T) reaches the window's page; a tab frame with focus answers it.
+  onMount(() => isNativeApp() ? onNativeNewTab(() => {
+    const tab = windowPanes.focusedTab();
+    if (tab === HOST_TAB || paneTab) void openTab();
+    else windowPanes.frame(tab)?.contentDocument?.dispatchEvent(new CustomEvent('notework-new-tab'));
+  }) : undefined);
+  // The desktop app sends native keys and drops to the window's page; pass them to the tab with focus.
+  onMount(() => {
+    if (!isNativeApp() || paneTab) return;
+    const forward = (event: Event) => {
+      const tab = windowPanes.focusedTab(), frame = tab === HOST_TAB ? undefined : windowPanes.frame(tab);
+      const inner = frame?.contentWindow as (Window & typeof globalThis) | null | undefined;
+      if (!frame || !inner) return;
+      let detail = (event as CustomEvent).detail;
+      if (event.type === 'notework-native-drop' && detail && typeof detail.x === 'number') {
+        const box = frame.getBoundingClientRect();
+        detail = { ...detail, x: detail.x - box.left, y: detail.y - box.top };
+      }
+      inner.document.dispatchEvent(new inner.CustomEvent(event.type, { detail }));
+    };
+    for (const type of ['notework-native-keydown', 'notework-native-drop']) document.addEventListener(type, forward);
+    return () => { for (const type of ['notework-native-keydown', 'notework-native-drop']) document.removeEventListener(type, forward); };
+  });
+
+  /** Where this page is, for a new tab or a restored window. */
+  const here = (): Route => ({ open: currentId === ROOT ? undefined : currentId, edit: editing && current?.kind === 'file' ? true : undefined });
+  windowPanes.host = {
+    route: here,
+    save: async () => !editing || (await activeEditor?.saveForNavigation()) !== false,
+    describe: (route) => {
+      if (!route.open) return 'home';
+      const known = workspace.known.get(route.open);
+      const label = known?.name ?? (() => { try { return (JSON.parse(route.open!) as string[]).at(-1) ?? 'home'; } catch { return 'home'; } })();
+      return route.edit ? `editing ${label}` : label;
+    }
+  };
+  $effect(() => { if (!loading) windowPanes.report(here()); });
+
+  /** Cmd/Ctrl+T: a tab in this window showing the same folder or file, in its editor if that is open. */
+  async function openTab() {
+    if (loading) return;
+    const route = here();
+    // The new tab reads the file, so it should find what this editor has typed.
+    if (route.edit && !await activeEditor?.saveForNavigation()) { message = 'the open file could not be saved, so the new tab was not opened.'; return; }
+    windowPanes.addTab(route, paneTab ?? HOST_TAB);
+  }
 
   /** Agent actions set to ask, waiting for the person, oldest first. */
   let approvals = $state.raw<{ request: AgentApproval; answer: (allowed: boolean) => void }[]>([]);
@@ -1386,7 +1719,7 @@
     try {
       if (!node.missing) await deleteResource(workspace, node);
       workspace.forget(node.id);
-      forgetAgentAccess(node.id);
+      forgetAgentAccess(node.id); forgetDiaryFolder(node.id);
       forgetVisits((id) => isWithin(id, node.id), parentId(node));
       if (relocateTargets.length) relocateTargets = await liveSelection(relocateTargets);
       if (selection) selection = await liveSelection(selection);
@@ -1417,7 +1750,7 @@
     const sources = [...workspace.data.sources];
     workspace.unlink(from, to);
     // An item removed from home is no longer shared with agents, even if it is reconnected later.
-    if (from === ROOT) forgetAgentAccess(to);
+    if (from === ROOT) { forgetAgentAccess(to); forgetDiaryFolder(to); }
     const removed = sources.filter((source) => !workspace.data.sources.includes(source));
     const repositories = removed.flatMap((source) => source.handle instanceof GitHubDirectory ? [source.handle.repository] : []);
     const disconnecting = repositories.map((repository) => repository.disconnect());
@@ -1577,40 +1910,55 @@
   <meta name="description" content="A local-first network of files, folders, and notes. Navigate your information with Keyflow." />
 </svelte:head>
 
-<Keyflow options={{ storagePrefix: 'notework:keyflow:', minBox: 40, lockstep: false, keys: key_presets.alphanumeric, keypathVisible: 'auto' }}>
+<Keyflow options={{ storagePrefix: 'notework:keyflow:', minBox: 40, lockstep: false, language: 'en', keys: key_presets.alphanumeric, keypathVisible: 'auto' }}>
+  <WindowStage>
   <Document scrollKeys={editing && current ? false : {}}>
     <main class="app" class:editing-view={editing && !!current} aria-label="notework" aria-busy={loading}>
-      {#if relocateTarget}
-        <aside class="relocate-banner" aria-label="relocate" aria-live="polite">
-          <p>choose location for {relocateTargets.length === 1 ? relocateTarget.name : itemCount(relocateTargets.length)}</p>
-          <Control class="cancel-relocate" onclick={cancelRelocate} disabled={busy || loading} keys="esc">cancel relocate</Control>
-        </aside>
-      {:else if linking}
+      <!-- Relocating is the files outline's move tool, so it has no banner of its own. -->
+      {#if linking}
         <aside class="relocate-banner" aria-label="create link" aria-live="polite">
           <p>choose a resource to link from {linkOrigin ? linkOrigin.name + '/' : 'home'}</p>
           <Control class="cancel-relocate" onclick={cancelLink} disabled={busy || loading} keys="esc">cancel link</Control>
         </aside>
+      {:else if folderPick}
+        <aside class="relocate-banner" aria-label="choose folder" aria-live="polite">
+          <p>{folderPick.prompt}</p>
+          <Control class="cancel-relocate" onclick={() => finishFolderPick(undefined)} disabled={busy || loading} keys="esc">cancel choosing</Control>
+        </aside>
       {:else if assistantPick}
-        <aside class="relocate-banner" aria-label={`choose assistant ${assistantPick}`} aria-live="polite">
-          <p>choose {assistantPick === 'scope' ? 'the assistant scope' : 'your biography folder'}</p>
+        <aside class="relocate-banner" aria-label="choose assistant scope" aria-live="polite">
+          <p>choose the assistant scope</p>
           <Control class="cancel-relocate" onclick={() => { void cancelAssistantPick(); }} disabled={busy || loading} keys="esc">cancel choosing</Control>
         </aside>
-      {:else if selection && !editing && !creating}
+      {:else if selection && !editing && !creating && !relocateTarget}
         <aside class="relocate-banner" aria-label="multiselect" aria-live="polite">
           <p>multiselect · {itemCount(selection.length)} selected</p>
           <Control class="cancel-relocate" onclick={endMultiselect} disabled={busy || loading} keys="esc">end multiselect</Control>
         </aside>
       {/if}
+      {#if guideStep && guideIndex !== null && !editing && !choosing && !selection}
+        <GuideBanner step={guideStep} index={guideIndex} total={guideSteps.length} arrived={guideArrived} unavailable={guideUnavailable} disabled={busy || loading}
+          onShow={() => { void showGuidePlace(); }} onRestore={() => { void restoreIntroduction(); }}
+          onBack={() => goToGuideStep(guideIndex! - 1)} onNext={() => goToGuideStep(guideIndex! + 1)} onEnd={() => goToGuideStep(null)} />
+      {/if}
       {#if assistantMounted}
-        <div hidden={!assistantOpen} class="assistant-screen"><AssistantDialog {workspace} active={assistantOpen} bind:scope={assistantScope} bind:biography={assistantBiography}
-          onPickScope={() => pickAssistantFolder('scope')} onPickBiography={() => pickAssistantFolder('biography')}
+        <div hidden={!assistantOpen} class="assistant-screen"><AssistantDialog {workspace} active={assistantOpen} bind:scope={assistantScope}
+          onPickScope={() => pickAssistantFolder('scope')}
           onOpen={(node) => { assistantOpen = false; void navigate(node.id); }}
           onSettings={() => { assistantOpen = false; void showSettings('models'); }} onClose={() => { assistantOpen = false; }} /></div>
       {/if}
-      {#if !assistantOpen}
+      {#if diaryMounted}
+        <div hidden={!diaryOpen} class="assistant-screen">
+          {#await import('../lib/diary/DiaryPane.svelte') then { default: DiaryPane }}
+            <DiaryPane {workspace} active={diaryOpen} onOpen={(node) => { diaryOpen = false; void navigate(node.id); }}
+              onSetup={() => { diaryOpen = false; void openDiarySetup(); }} onClose={closeDiary} />
+          {/await}
+        </div>
+      {/if}
+      {#if !assistantOpen && !diaryOpen}
       {#if creating && (!current || current.kind === 'directory')}
         <CreateAsset path={current ? workspace.label(current) : 'home'} machineFolder={current?.storage === 'local'} githubFolder={current?.storage === 'github'}
-          {busy} supported={canCreateHere} error={message} onCreate={createAtFolder} onLink={startLink}
+          {busy} supported={canCreateHere} error={message} onCreate={createAtFolder} onLink={startLink} onImport={(files) => { void importPicked(files); }}
           onCancel={() => { creating = false; message = ''; }} />
       {:else if editing && current}
         {@const id = current.id}
@@ -1618,11 +1966,12 @@
           {#if current.media}
             <MediaViewer bind:this={activeEditor} {workspace} node={current} onExit={exitEditor} />
           {:else if current.drawing && rawTextId !== id}
-            <StandaloneDrawing initialPoint={previewLocation?.id === id && previewLocation.location.kind === 'drawing' ? previewLocation.location.point : undefined} bind:this={activeEditor} {pdfMargins} {stylusOnly} autosaveMs={autosaveSeconds * 1000} {workspace} node={current} onExit={exitEditor} onMissing={() => { void unavailableCurrent(id, 'missing'); }}
+            <StandaloneDrawing initialPoint={previewLocation?.id === id && previewLocation.location.kind === 'drawing' ? previewLocation.location.point : undefined} bind:this={activeEditor} {pdfMargins} {stylusOnly} autosaveMs={autosaveSeconds * 1000} {workspace} node={current} onExit={exitDrawing} onDelete={drawingReturn?.drawingId === id ? deleteNoteDrawing : undefined} onMissing={() => { void unavailableCurrent(id, 'missing'); }}
               onRawText={isVisualName(current.name) ? () => { rawTextId = id; } : undefined} />
           {:else}
             <TextEditor initialLocation={previewLocation?.id === id ? previewLocation.location : undefined} bind:this={activeEditor} {showLineNumbers} {showLineIndex} {workspace} node={current} {wrapLines} {prettyFontSize} {prettyMargin} {vimMode} {vimNavigatePhysical} {stylusOnly} {pdfMargins} autosaveMs={autosaveSeconds * 1000} onExit={exitEditor}
               onMissing={() => { void unavailableCurrent(id, 'missing'); }} onOpenLink={openLinkedFile}
+              onOpenDrawing={(drawingId, reference, position, point) => openNoteDrawing(id, drawingId, reference, position, point)}
               onVisualEditor={rawTextId === id ? () => { rawTextId = undefined; } : undefined} />
           {/if}
         {/key}
@@ -1649,22 +1998,21 @@
               <Action label={`reconnect ${current.name}`} onSelect={() => { void reconnectGitHub(current!.sourceId); }} disabled={busy || loading} />
             {/if}
             {#if current.kind === 'directory' && !current.missing}
-              <Action label="refresh folder" onSelect={refreshFolder} disabled={busy || loading} />
+              <ToolHelp label="refresh folder" text={toolHelp.refresh}><Action label="refresh folder" onSelect={refreshFolder} disabled={busy || loading} /></ToolHelp>
             {/if}
             {#if needsPermission}
-              <Action label={`reconnect ${source!.handle.name}`} onSelect={() => reconnect(source!.id)} disabled={busy || loading} />
+              <ToolHelp label={`reconnect ${source!.handle.name}`} text={toolHelp.reconnect}><Action label={`reconnect ${source!.handle.name}`} onSelect={() => reconnect(source!.id)} disabled={busy || loading} /></ToolHelp>
             {/if}
             {#if githubRoot}
-              <Action label="GitHub repositories" onSelect={() => togglePanel('github')} disabled={busy || loading} />
+              <ToolHelp label="GitHub repositories" text={toolHelp.github}><Action label="GitHub repositories" onSelect={() => togglePanel('github')} disabled={busy || loading} /></ToolHelp>
             {:else if cloudRoot}
               <Action label={`${storageLabel(current.storage)} settings`} onSelect={() => { cloudProvider = current!.storage === 'gdrive' ? 'google' : 'microsoft'; void togglePanel('cloud'); }} disabled={busy || loading} />
             {:else}
-              <Action label="rename" onSelect={askRename} disabled={busy || loading || current.missing} />
-              <Action label={`relocate this ${resourceType}`} onSelect={startRelocate} disabled={busy || !!relocateTarget || current.missing} />
-              <Action label={`delete this ${resourceType}`} onSelect={confirmDelete} disabled={busy || !canDeleteCurrent} />
+              <ToolHelp label="rename" text={toolHelp.rename(resourceType)}><Action label="rename" onSelect={askRename} disabled={busy || loading || current.missing} /></ToolHelp>
+              <ToolHelp label={`delete this ${resourceType}`} text={toolHelp.delete(resourceType)}><Action label={`delete this ${resourceType}`} onSelect={confirmDelete} disabled={busy || !canDeleteCurrent} /></ToolHelp>
             {/if}
             {#if current.kind === 'directory'}
-              <Action label="start multiselect" onSelect={startMultiselect} disabled={busy || loading || choosing} />
+              <ToolHelp label="start multiselect" text={toolHelp.multiselect}><Action label="start multiselect" onSelect={startMultiselect} disabled={busy || loading || choosing} /></ToolHelp>
             {/if}
             {#if !githubRoot && !cloudRoot && !canDeleteCurrent && !current.missing}
               <p class="muted">reconnect this {resourceType} through its containing folder to delete it from Notework.</p>
@@ -1680,10 +2028,10 @@
             {:else}
               <p class="muted">choose select beside files and folders to add them.</p>
             {/if}
-            <Action label={`relocate ${itemCount(selection.length)}`} onSelect={relocateSelection} disabled={busy || choosing || !canRelocateSelection} />
-            <Action label={`delete ${itemCount(selection.length)}`} onSelect={confirmDeleteSelection} disabled={busy || !canDeleteSelection} />
-            <Action label="clear selection" onSelect={() => { selection = []; }} disabled={busy || !selection.length} />
-            <Action label="end multiselect" onSelect={endMultiselect} disabled={busy} />
+            <ToolHelp label={`relocate ${itemCount(selection.length)}`} text={toolHelp.relocateSelection}><Action label={`relocate ${itemCount(selection.length)}`} onSelect={relocateSelection} disabled={busy || choosing || !canRelocateSelection} /></ToolHelp>
+            <ToolHelp label={`delete ${itemCount(selection.length)}`} text={toolHelp.deleteSelection}><Action label={`delete ${itemCount(selection.length)}`} onSelect={confirmDeleteSelection} disabled={busy || !canDeleteSelection} /></ToolHelp>
+            <ToolHelp label="clear selection" text={toolHelp.clearSelection}><Action label="clear selection" onSelect={() => { selection = []; }} disabled={busy || !selection.length} /></ToolHelp>
+            <ToolHelp label="end multiselect" text={toolHelp.endMultiselect}><Action label="end multiselect" onSelect={endMultiselect} disabled={busy} /></ToolHelp>
             {#if selection.length && !canDeleteSelection}
               <p class="muted">some selected items must be reconnected through their containing folder before they can be deleted.</p>
             {/if}
@@ -1696,52 +2044,81 @@
       </div>
       {/snippet}
       <nav aria-label="state navigation">
-        <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
-        {#if selection}
-          <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
-            onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
-            {#snippet children()}{@render panelContents()}{/snippet}
-          </Menu>
-        {:else if current}
-          <Menu label={`configure ${resourceType}`} open={panel !== null} disabled={(busy || loading) && panel === null}
-            onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
-            {#snippet children()}{@render panelContents()}{/snippet}
-          </Menu>
-          {#if current.kind === 'directory'}
-            <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
-          {/if}
-        {:else}
-          <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
-          <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
-          <Action label="create new file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
-        {/if}
-        <hr />
-        {#if current}
-          <Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading} dropFolder={ROOT} dropActive={dropHover === ROOT}>
-            <svg class="action-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="m3 11 9-8 9 8" /><path d="M5 10v11h14V10" /><path d="M9 21v-7h6v7" />
-            </svg>
-          </Action>
-          <Action label=".." onSelect={() => navigate(parentId(current!))} disabled={busy || loading}
-            dropFolder={parentId(current)} dropActive={dropHover === parentId(current)} />
-        {/if}
-        {#each edges as node (node.id)}
+        <!-- Tools read as one horizontal stream; the outline of files and folders stays a vertical list below. -->
+        <TreeEditor bind:this={navEditor} root={navTree} selected={currentId} view={currentId} reroot ordered={false} label="files" bind:moving={navMoving} bind:relocating={navRelocating} bind:relocating_name={navRelocatingName}
+          move_tool={!!current && !current.missing && !githubRoot && !cloudRoot && !selection && !choosing} disabled={busy || loading} can_enter={navCanEnter}
+          name={(item) => item.node ? item.node.name + (item.node.kind === 'directory' ? '/' : '') : 'home'}
+          onselect={(id) => { void navigate(id); }} onmove={moveNav}>
+          {#snippet tools()}
+            <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
+            <Action label="window management" iconOnly onSelect={() => windowPanes.manage(paneTab ?? HOST_TAB)} disabled={loading}><Icon name="window-split" /></Action>
+            {#if selection}
+              <Menu label={`config ${itemCount(selection.length)}`} open={panel !== null} disabled={(busy || loading || choosing) && panel === null}
+                onopen={() => { void togglePanel('selection'); }} onclose={() => { panel = null; }}>
+                {#snippet children()}{@render panelContents()}{/snippet}
+              </Menu>
+            {:else if current}
+              <Menu label={`configure ${resourceType}`} open={panel !== null && panel !== 'history'} disabled={(busy || loading) && panel === null}
+                onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
+                {#snippet children()}{@render panelContents()}{/snippet}
+              </Menu>
+              {#if fileHistory && !choosing}
+                <Menu label="file history" open={panel === 'history'} disabled={(busy || loading) && panel === null}
+                  onopen={() => { panel = 'history'; }} onclose={() => { if (panel === 'history') panel = null; }}>
+                  {#snippet children()}{#key current!.uri}<FileHistory history={fileHistory!} name={current!.name} {wrapLines} />{/key}{/snippet}
+                </Menu>
+              {/if}
+              {#if current.kind === 'directory'}
+                <Action label="+ file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+              {/if}
+            {:else}
+              <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
+              {#if diary.config.installed}<Action label="diary" onSelect={openDiary} disabled={busy || loading || choosing} />{/if}
+              <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
+              <Action label="+ file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+            {/if}
+          {/snippet}
+          {#snippet up()}
+            <Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading} dropFolder={ROOT} dropActive={dropHover === ROOT}>
+              <svg class="action-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="m3 11 9-8 9 8" /><path d="M5 10v11h14V10" /><path d="M9 21v-7h6v7" />
+              </svg>
+            </Action>
+            <Action label=".." onSelect={() => navigate(parentId(current!))} disabled={busy || loading}
+              dropFolder={parentId(current!)} dropActive={dropHover === parentId(current!)} />
+          {/snippet}
+          {#snippet find()}
+            <!-- While relocating: find the destination, or make one. -->
+            <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
+            {#if !current || current.kind === 'directory'}<Action label="+ file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />{/if}
+          {/snippet}
+          {#snippet row(item, info)}
+            <!-- The outline's top is the current place, which the page shows below. -->
+            {#if item.node && info.depth > 1}
+              {@const node = item.node}
+              {@const folder = deeperParent.get(node.id)}
+              {@const label = node.name + (node.kind === 'directory' ? '/' : '')}
+              <!-- Deeper entries show their name; their action names the folder they are in. -->
+              <div class="action" class:missing-resource={node.missing} data-action={folder ? `${label} in ${folder.name}/` : label}>
+                <Control onclick={() => { void navigate(node.id); }} disabled={busy || loading}>{label}{#if folder}<span class="visually-hidden"> in {folder.name}/</span>{/if}</Control>
+              </div>
+            {:else if item.node && info.depth > 0}
+            {@const node = item.node}
           {#if linking}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseLinkTarget(node)} disabled={busy || loading || node.id === (linkOrigin?.id ?? ROOT)} />
               <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
                 dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
             </div>
+          {:else if folderPick && node.kind === 'directory'}
+            <div class="file-navigation-row">
+              <Action label="choose" onSelect={() => finishFolderPick(node)} disabled={busy || loading} />
+              <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading} />
+            </div>
           {:else if assistantPick && node.kind === 'directory'}
             <div class="file-navigation-row">
               <Action label="choose" onSelect={() => chooseAssistantFolder(node)} disabled={busy || loading} />
               <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading} />
-            </div>
-          {:else if relocateTarget && node.kind === 'directory'}
-            <div class="file-navigation-row">
-              <Action label="choose" onSelect={() => chooseLocation(node)} disabled={busy || loading} />
-              <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
-                dropFolder={node.id} dropActive={dropHover === node.id} />
             </div>
           {:else if !choosing && selection}
             <div class="file-navigation-row" class:selected={selectedIds.has(node.id)}>
@@ -1765,7 +2142,9 @@
             <Action label={entryLabel(node)} missing={node.missing} unavailable={unavailableGitHub.has(node.sourceId)} onSelect={() => navigate(node.id)} disabled={busy || loading}
               dropFolder={node.kind === 'directory' ? node.id : undefined} dropActive={node.kind === 'directory' && dropHover === node.id} />
           {/if}
-        {/each}
+            {/if}
+          {/snippet}
+        </TreeEditor>
       </nav>
 
       {#if loading}<p class="muted" role="status">opening workspace…</p>{/if}
@@ -1791,9 +2170,7 @@
             {:else}{current.name}{current.kind === 'directory' ? '/' : ''}{/if}
           </h1>
           <p class="path">{workspace.label(current)} · {current.storage === 'local' ? 'computer' : storageLabel(current.storage)} · {current.kind === 'directory' ? 'folder' : 'file'}</p>
-          {#if relocateTarget && current.kind === 'directory'}
-            <Action label="choose" onSelect={() => chooseLocation(current)} disabled={busy || loading} />
-          {:else if linking && current.id !== linkOrigin?.id}
+          {#if linking && current.id !== linkOrigin?.id}
             <Action label="choose" onSelect={() => chooseLinkTarget(current!)} disabled={busy || loading} />
           {/if}
           {#if current.missing}
@@ -1810,8 +2187,8 @@
           {/if}
         {:else}
           <h1>home</h1>
-          {#if relocateTarget}<Action label="choose" onSelect={() => chooseLocation(null)} disabled={busy || loading} />
-          {:else if assistantPick === 'scope'}<Action label="choose home" onSelect={() => chooseAssistantFolder(null)} disabled={busy || loading} />{/if}
+          {#if assistantPick === 'scope'}<Action label="choose home" onSelect={() => chooseAssistantFolder(null)} disabled={busy || loading} />
+          {:else if folderPick?.allowHome}<Action label="choose home" onSelect={() => finishFolderPick(null)} disabled={busy || loading} />{/if}
           <p class="path">virtual folder · {edges.length} {edges.length === 1 ? 'item' : 'items'} from connected sources</p>
         {/if}
       </section>
@@ -1819,6 +2196,7 @@
       {/if}
     </main>
   </Document>
+  </WindowStage>
   <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={renameDialog} aria-labelledby="rename-title"
     oncancel={(event) => { if (busy) event.preventDefault(); }}>
     <h2 id="rename-title">rename {renameTarget?.kind === 'directory' ? 'folder' : 'file'}</h2>
@@ -1829,7 +2207,7 @@
       {#if renameError}<StorageNotice error={renameError} />{/if}
       <div class="editor-controls">
         <Control onclick={() => renameForm.requestSubmit()} disabled={busy || loading}>rename and update links</Control>
-        <Control onclick={() => renameDialog.close()} disabled={busy || loading}>cancel</Control>
+        <Control exit aria-label="cancel" onclick={() => renameDialog.close()} disabled={busy || loading} />
       </div>
     </form>
   </dialog>
@@ -1852,7 +2230,7 @@
     <h2 id="delete-heading">delete {deleteTarget?.name}?</h2>
     <p class="muted">{deleteTarget?.missing ? 'this removes the missing resource and its saved links from Notework.' : deleteTarget?.kind === 'directory' ? 'this permanently deletes the folder and everything inside it.' : 'this permanently deletes the file.'}</p>
     <div class="editor-controls">
-      <Control onclick={() => deleteDialog.close()} disabled={busy || loading}>cancel</Control>
+      <Control exit aria-label="cancel" onclick={() => deleteDialog.close()} disabled={busy || loading} />
       <Control onclick={deleteCurrent} disabled={busy || loading}>delete {deleteTarget?.kind === 'directory' ? 'folder' : 'file'}</Control>
     </div>
   </dialog>
@@ -1861,7 +2239,7 @@
     <h2 id="delete-many-heading">delete {itemCount(selection?.length ?? 0)}?</h2>
     <p class="muted">this permanently deletes {selection?.length === 1 ? `“${selection[0].name}”` : 'the selected files and folders'}{selection?.some((node) => node.kind === 'directory') ? ', including everything inside the folders' : ''}.</p>
     <div class="editor-controls">
-      <Control onclick={() => deleteManyDialog.close()} disabled={busy || loading}>cancel</Control>
+      <Control exit aria-label="cancel" onclick={() => deleteManyDialog.close()} disabled={busy || loading} />
       <Control onclick={deleteSelection} disabled={busy || loading}>delete {itemCount(selection?.length ?? 0)}</Control>
     </div>
   </dialog>
@@ -1876,7 +2254,7 @@
       <div class="editor-controls">
         <Control onclick={() => answerOpen(true)} disabled={busy || loading}>add to home</Control>
         <Control onclick={() => answerOpen(false)} disabled={busy || loading}>{request.kind === 'directory' ? 'open only' : 'edit only'}</Control>
-        <Control onclick={skipOpen} disabled={busy}>cancel</Control>
+        <Control exit aria-label="cancel" onclick={skipOpen} disabled={busy} />
       </div>
     {/if}
   </dialog>
@@ -1885,7 +2263,7 @@
     <h2 id="drop-heading">allow Notework to edit {pendingDrop?.target.name}/?</h2>
     <p class="muted">copying {pendingDrop?.items.length === 1 ? `“${pendingDrop.items[0].name}”` : `${pendingDrop?.items.length ?? 0} items`} into this folder on your computer needs permission to change it.</p>
     <div class="editor-controls">
-      <Control onclick={() => dropDialog.close()} disabled={busy || loading}>cancel</Control>
+      <Control exit aria-label="cancel" onclick={() => dropDialog.close()} disabled={busy || loading} />
       <Control onclick={allowDrop} disabled={busy || loading}>allow and copy</Control>
     </div>
   </dialog>
@@ -1906,7 +2284,7 @@
   <AppKeyboard enabled={virtualKeyboard} choice={keyboardChoice} />
   <!-- Sync stays silent while editing; nav mode shows progress because the app may be closed from there. -->
   {#if !(editing && current)}<GitHubSyncProgress />{/if}
-  {#if heldModifier && !globalSearch && !contentSearch && !tagSearch && !searchMenu}<aside class="modifier-hints" aria-label="Command and Control shortcuts">C · copy &nbsp; V · paste &nbsp; F · search text in folder children &nbsp; P · search file in folder children &nbsp; Shift+F · search text in all files &nbsp; Shift+P · search file in all files &nbsp; S · {editing ? 'save' : 'search tags in all files'}{#if !editing} &nbsp; Shift+S · search tags in folder children{/if}{#if isNativeApp()} &nbsp; Shift+T · new window{/if}</aside>{/if}
+  {#if heldModifier && !globalSearch && !contentSearch && !tagSearch && !searchMenu}<aside class="modifier-hints" aria-label="Command and Control shortcuts">C · copy &nbsp; V · paste &nbsp; F · search text in folder children &nbsp; P · search file in folder children &nbsp; Shift+F · search text in all files &nbsp; Shift+P · search file in all files &nbsp; S · {editing ? 'save' : 'search tags in all files'}{#if !editing} &nbsp; Shift+S · search tags in folder children{/if}{#if isNativeApp()} &nbsp; T · new tab &nbsp; Shift+T · new window{/if}</aside>{/if}
   {#if searchMenu}<SearchMenu onChoose={beginSearch} onClose={closeSearchMenu} />{/if}
   {#if contentSearch && contentIndex}<ContentSearchDialog {workspace} index={contentIndex} from={searchFrom}
     label={searchLabel} {graphRevision}
@@ -1952,7 +2330,7 @@
   {#if settingsSection}
     {@const section = settingsSections.find((item) => item.id === settingsSection)!}
     <div class="settings-controls">
-      <Action label="back to app settings" keys={relocateTarget ? undefined : 'esc'} onSelect={() => { void showSettings(null, settingsSection); }} />
+      <Action label="back to app settings" keys={relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { void showSettings(null, settingsSection); }} />
       <Action label="close app settings" onSelect={() => { void closeSettings(); }} />
     </div>
     <section class="panel" aria-labelledby="settings-heading">
@@ -2001,7 +2379,7 @@
         <NtwConversion {workspace} editing={editing && current ? current.id : undefined} disabled={busy || loading}
           onRenamed={async (remap) => { followMove(remap); await refresh(); }} />
       {:else if settingsSection === 'extensions'}
-        <ExtensionSettings />
+        <ExtensionSettings {workspace} pickFolder={pickFolder} />
       {:else if settingsSection === 'appearance'}
         <ChoiceMenu label="color theme" value={themeChoice} choices={themeChoices.map((id) => ({ id, label: id }))}
           onchange={(value) => chooseTheme(value as ThemeChoice)} />
@@ -2102,12 +2480,15 @@
       {/if}
     </section>
   {:else}
-    <Action label="close app settings" keys={relocateTarget ? undefined : 'esc'} onSelect={() => { void closeSettings(); }} />
+    <Action label="close app settings" keys={relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { void closeSettings(); }} />
     <section class="panel" aria-labelledby="settings-heading">
       <h1 id="settings-heading">app settings</h1>
       {#each settingsSections as section (section.id)}
         <Action label={section.label} onSelect={() => { void showSettings(section.id); }} />
       {/each}
+      {#if guideIndex === null}
+        <Action label="start guide" onSelect={() => goToGuideStep(0)} disabled={busy || loading} />
+      {/if}
     </section>
   {/if}
 {/snippet}
@@ -2135,13 +2516,13 @@
   {/if}
 {/snippet}
 {#snippet cloudContents()}
-  <Action label={current ? `back to configure ${resourceType}` : 'back to link resource'} keys={current || relocateTarget ? undefined : 'esc'} onSelect={() => { if (current) void togglePanel('configure'); else void showSettings('sources'); }} disabled={busy || loading} />
+  <Action label={current ? `back to configure ${resourceType}` : 'back to link resource'} keys={current || relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { if (current) void togglePanel('configure'); else void showSettings('sources'); }} disabled={busy || loading} />
   {#key cloudProvider}
     <CloudSettings provider={cloudProvider} sources={cloudSources} {busy} error={cloudError} onLink={linkCloud} onDisconnect={disconnectCloud} />
   {/key}
 {/snippet}
 {#snippet githubContents()}
-  <Action label={current ? `back to configure ${resourceType}` : 'back to link resource'} keys={current || relocateTarget ? undefined : 'esc'} onSelect={() => { if (current) void togglePanel('configure'); else void showSettings('sources'); }} disabled={busy || loading} />
+  <Action label={current ? `back to configure ${resourceType}` : 'back to link resource'} keys={current || relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { if (current) void togglePanel('configure'); else void showSettings('sources'); }} disabled={busy || loading} />
   <GitHubSettings sources={githubSources} {busy} error={githubError}
     onConnect={connectGitHub} onLink={linkGitHub} onUpdate={reconnectGitHub} onDisconnect={disconnectGitHub} />
 {/snippet}

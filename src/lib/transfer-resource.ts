@@ -1,5 +1,6 @@
 import { isMissing, type LocalFile, type LocalHandle } from './filesystem';
 import { assertAvailable, containingFolder, requireWrite, validFilename, wikiPattern } from './wiki';
+import { renameVisuals } from './visual-embeds';
 import { decodedChunks, encodedChunks, inspectText, type TextFormat } from './text-resource';
 import { saveWorkspace, snapshotWorkspace } from './persistence';
 import { Workspace, ROOT, appOwned, nodeId, type StateNode } from './workspace';
@@ -9,6 +10,7 @@ import { GitHubDirectory, GitHubFile, withGitHubRepositories, type GitHubReposit
 import { GitHubWriteUncertain } from './github/api';
 import { cleanFilename, invalidFilenameMessage } from './filenames';
 import { remapAgentAccess } from './agent-settings';
+import { remapDiaryConfig } from './diary-config.svelte';
 
 const native = (handle: LocalHandle) => handle as unknown as FileSystemHandle;
 const startsWith = (path: string[], prefix: string[]) => prefix.every((part, i) => path[i] === part);
@@ -225,11 +227,12 @@ async function transferResourceInternal(workspace: Workspace, source: StateNode,
       for await (const chunk of decodedChunks(await handle.getFile(), format)) before += chunk;
       const afterNode = await next.node(remap(from));
       const pending = writes.get(afterNode.uri);
-      const after = (pending?.after ?? before).replace(wikiPattern, (raw, token: string) => {
+      let after = (pending?.after ?? before).replace(wikiPattern, (raw, token: string) => {
         const updated = replacements.get(token.trim());
         return updated ? `[[${updated}]]` : raw;
       }).replace(/^([ \t]*\\(?:svg|png|jpeg|heic|ora|visual)?page\[)([^\]\r\n]+)(\][ \t]*\r?)$/gmi,
         (raw, prefix: string, token: string, suffix: string) => replacements.has(token.trim()) ? prefix + token.replace(token.trim(), replacements.get(token.trim())!) + suffix : raw);
+      after = renameVisuals(after, (name) => replacements.get(name));
       if (before === after) continue;
       const targetHandle = await next.handle(afterNode.id) as LocalFile;
       const outside = await sameEntry(native(handle), native(targetHandle));
@@ -275,6 +278,7 @@ async function transferResourceInternal(workspace: Workspace, source: StateNode,
     committed = true;
     // Agent access set on the resource goes with it.
     remapAgentAccess(remap);
+    remapDiaryConfig(remap);
     workspace.revision++;
     return { node: await workspace.node(remap(source.id)), warning, remap };
   } catch (error) {

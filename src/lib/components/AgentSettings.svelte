@@ -11,6 +11,7 @@
   import { submitOnEnter } from '../form-shortcuts';
   import { isNativeApp } from '../native-fs';
   import { ROOT, nodeId, parentId, type StateNode, type Workspace } from '../workspace';
+  import { diary } from '../diary-config.svelte';
   import { AGENT_ACTIONS, ACTION_RULES, accessLabel, accessOf, createProfile, mixedBelow, newToken, readAgentLog,
     readAgentSettings, saveAgentSettings, configureGateway, DEFAULT_AGENT_PORT,
     type Access, type ActionRule, type AgentLogEntry, type AgentProfile, type AgentSettings, type GatewayStatus } from '../agent-settings';
@@ -238,7 +239,7 @@
 
     <h2>actions</h2>
     <p class="muted">allow runs at once, ask waits for you to approve it here, never refuses.</p>
-    {#each AGENT_ACTIONS as action (action.id)}
+    {#each AGENT_ACTIONS.filter(({ id }) => diary.config.installed || !id.startsWith('diary-')) as action (action.id)}
       <ChoiceMenu label={action.label} value={profile.actions[action.id]} choices={ACTION_RULES.map((id) => ({ id, label: id }))}
         onchange={(value) => { profile.actions[action.id] = value as ActionRule; void save(); }} />
     {/each}

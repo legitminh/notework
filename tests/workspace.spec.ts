@@ -33,13 +33,14 @@ async function insertDrawing(page: Page) {
   await toolbar(page, 'brush').click();
   await page.getByRole('dialog', { name: 'choose drawing format' }).getByRole('button', { name: 'SVG', exact: true }).click();
   await page.getByRole('group', { name: 'drawing toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
-  // Exit intentionally puts the cursor at the end of the page directive so it
-  // can be edited. Move off that line when a test needs the rendered preview.
+  // Exit returns to the note with the cursor at the end of the page directive so
+  // it can be edited. Move off that line when a test needs the rendered preview.
+  await expect(page.getByRole('textbox', { name: /^edit / })).toBeFocused();
   await page.keyboard.press('ArrowDown');
 }
 
 async function startCreate(page: Page) {
-  await button(page, 'create new file/folder').click();
+  await button(page, '+ file/folder').click();
 }
 
 
@@ -177,15 +178,15 @@ async function seedLegacyGraph(page: Page, options: { hideAdobe?: boolean; cycle
 }
 
 test('empty home, exact navigation order, native scrolling, and keyboard activation', async ({ page }) => {
-  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'open assistant', 'app settings', 'create new file/folder']);
-  await expect(page.locator('nav hr')).toHaveCount(1);
+  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'window management', 'open assistant', 'app settings', '+ file/folder']);
+  await expect(page.getByRole('toolbar', { name: 'files tools' })).toBeVisible();
   await expect(page.getByRole('region', { name: 'current state' }).getByRole('heading', { name: 'home' })).toBeVisible();
-  await expect(button(page, 'create new file/folder')).toBeEnabled();
+  await expect(button(page, '+ file/folder')).toBeEnabled();
   await expect(page.locator('.viewport')).toHaveCSS('overflow-y', 'auto');
   const shortcut = await button(page, 'app settings').locator('.pending_route').textContent();
   await page.keyboard.press(shortcut!.trim());
   await expect(page.getByRole('heading', { name: 'app settings' })).toBeVisible();
-  await expect(button(page, 'create new file/folder')).toHaveCount(0);
+  await expect(button(page, '+ file/folder')).toHaveCount(0);
   await page.evaluate(() => localStorage.setItem('notework:keyflow:lockstep_scrolling', 'true'));
   await page.reload();
   await expect(button(page, 'app settings')).toBeEnabled();
@@ -212,7 +213,7 @@ test('folder direct children, file display, parent navigation, and browser back'
   await connectDocuments(page);
   await button(page, 'Documents/').click();
   await expect(button(page, 'Adobe/')).toBeVisible();
-  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'configure folder', 'create new file/folder', 'home', '..', 'child: Adobe/', 'open', 'child: readme.txt', 'open', 'child: semantic proto-role inferences.pdf']);
+  expect(await page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')))).toEqual(['search', 'window management', 'configure folder', '+ file/folder', 'home', '..', 'child: Adobe/', 'notes.txt in Adobe/', 'open', 'child: readme.txt', 'open', 'child: semantic proto-role inferences.pdf']);
   await expect(button(page, 'home').locator('svg')).toHaveCount(1);
   await expect(button(page, 'home')).toHaveAccessibleName(/home$/);
   await button(page, 'home').click();
@@ -1233,7 +1234,7 @@ for (const action of ['click', 'tap'] as const) {
 }
 
 for (const kind of ['inline', 'standalone']) {
-  test(`Escape cancels a stroke and focuses the ${kind} SVG drawing toolbar`, async ({ page }) => {
+  test(`Escape cancels a stroke and focuses the SVG drawing toolbar, opened ${kind === 'inline' ? 'from a note' : 'standalone'}`, async ({ page }) => {
     if (kind === 'inline') {
       await createNote(page, 'sketch.txt');
       await insertDrawing(page);
@@ -1249,10 +1250,6 @@ for (const kind of ['inline', 'standalone']) {
     const count = async () => (await pageStrokes(canvas)).length;
     await expect(canvas).toBeVisible();
     const name = (await canvas.getAttribute('aria-label'))!.slice('drawing canvas for '.length);
-    // Inline pages keep the note's title, which offers to resume drawing while the tools have focus.
-    const title = page.getByRole('heading', { name, exact: true });
-    const edit = page.getByRole('button', { name: `edit ${name}`, exact: true });
-    if (kind === 'inline') await expect(title).toBeVisible();
     const dot = await pagePoint(canvas, 40, 40);
     await page.mouse.click(dot.x, dot.y);
     await expect.poll(count).toBe(1);
@@ -1265,18 +1262,11 @@ for (const kind of ['inline', 'standalone']) {
     await page.mouse.up();
     await expect(tools).toBeFocused();
     await expect.poll(count).toBe(1);
-    if (kind === 'inline') { await expect(edit).toBeVisible(); await expect(title).toHaveCount(0); }
     await pressShortcut(page, tools.getByRole('button', { name: 'export', exact: true }));
     const dialog = page.getByRole('dialog', { name: 'export', exact: true });
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).not.toBeVisible();
-    if (kind === 'inline') {
-      await page.keyboard.press('Escape');
-      await expect(canvas).toBeFocused();
-      await expect(title).toBeVisible();
-      await expect(edit).toHaveCount(0);
-    }
     await page.mouse.click(to.x, to.y);
     await expect.poll(count).toBe(2);
   });
@@ -1944,7 +1934,8 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   // The page directive renders as a widget, not a .cm-line. Inserting it also added a newline
   // after the directive; Enter at the directive's end opens a line before that one.
   await expect(editor.locator('.cm-line')).toHaveText(['before', 'after', '']);
-  expect((await storedGraph(page)).sources.map((source) => source.name)).toEqual(['sketch.txt']);
+  // The drawing is its own file from the start, so the regular editor can open it.
+  expect((await storedGraph(page)).sources.map((source) => source.name).sort()).toEqual([name, 'sketch.txt'].sort());
 
   await preview.click();
   const tools = page.getByRole('group', { name: 'drawing toolbar' });
@@ -1985,6 +1976,7 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   await expect(editor).toBeEditable();
   await expect(tools).toHaveCount(0);
   // Exit leaves the cursor on the page command, which shows its source; leave that line.
+  await expect(editor).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(preview.locator('svg > path')).toHaveCount(1);
   await preview.click();
@@ -1992,6 +1984,7 @@ test('brush inserts a movable SVG page, swaps the inline toolbar, and saves an e
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
   await expect(tools).toHaveCount(0);
   await expect(editor).toBeEditable();
+  await expect(editor).toBeFocused();
   await page.keyboard.press('ArrowDown');
   // The preview is as tall as the drawing, not the page left below it for drawing.
   const previewBox = (await preview.locator('svg').boundingBox())!;
@@ -2337,7 +2330,7 @@ test('folder creation previews paths and opens new folders, text files, and SVG 
   await button(page, 'Documents/').click();
   // Read the shortcut only after the folder has opened and assigned its own keys.
   await expect(page.getByRole('heading', { name: 'Documents/', exact: true })).toBeVisible();
-  await pressShortcut(page, button(page, 'create new file/folder'));
+  await pressShortcut(page, button(page, '+ file/folder'));
   await expect(page.getByRole('navigation', { name: 'state navigation' })).toHaveCount(0);
   await expect(button(page, 'create folder')).toBeDisabled();
   const name = page.getByLabel('name', { exact: true });
@@ -2623,7 +2616,7 @@ test('home is a virtual folder with mixed sources and the shared creation screen
   await button(page, 'app settings').click();
   const settings = page.getByRole('region', { name: 'app settings' });
   await expect(settings.getByText('create document', { exact: true })).toHaveCount(0);
-  await expect(settings.locator('[data-action="create new file/folder"]')).toHaveCount(0);
+  await expect(settings.locator('[data-action="+ file/folder"]')).toHaveCount(0);
   await expect(page.getByLabel('document name', { exact: true })).toHaveCount(0);
   await button(page, 'close app settings').click();
 
@@ -3042,21 +3035,26 @@ async function createFolder(page: Page, name: string) {
   await expect(page.getByRole('heading', { name: name + '/', exact: true })).toBeVisible();
 }
 
+/** The files outline's tools (Keyflow's tree editor): buttons named by their keypath and text. */
+const fileTool = (page: Page, label: string) => page.getByRole('toolbar', { name: 'files tools' }).getByRole('button', { name: new RegExp(`^(\\S+ )?${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) });
+/** Relocating with the move tool: open the destination, then move here. */
+const relocating = (page: Page) => page.getByRole('status').filter({ hasText: /then choose move here$/ });
 async function startRelocate(page: Page, kind: 'file' | 'folder' = 'file') {
-  await button(page, `configure ${kind}`).click();
-  await button(page, `relocate this ${kind}`).click();
-  await expect(page.getByRole('complementary', { name: 'relocate' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: `configure ${kind}`, exact: true })).toHaveCount(0);
+  void kind;
+  // The move tool stays in hand after a move, like every tool.
+  if (!await fileTool(page, 'relocate…').isVisible()) await fileTool(page, 'move').click();
+  await fileTool(page, 'relocate…').click();
+  await expect(relocating(page)).toBeVisible();
 }
 
-const chooseHere = (page: Page) => page.getByRole('region', { name: 'current state' }).locator('[data-action="choose"] button');
+const chooseHere = (page: Page) => fileTool(page, 'move here');
 
 test('relocate mode chooses folders only, cancels with Escape, and creates a destination before choosing it', async ({ page }) => {
   await createNote(page, 'travel.txt');
   await page.getByRole('textbox', { name: 'edit travel.txt' }).fill('Keep these bytes');
   await toolbar(page, 'exit').click();
   await startRelocate(page);
-  await expect(page.getByText('choose location for travel.txt', { exact: true })).toBeVisible();
+  await expect(page.getByText('choose where to move travel.txt: open it, then choose move here', { exact: true })).toBeVisible();
   await expect(button(page, 'open')).toHaveCount(0);
   await expect(button(page, 'choose')).toHaveCount(0);
   await button(page, '..').click();
@@ -3070,17 +3068,17 @@ test('relocate mode chooses folders only, cancels with Escape, and creates a des
   await expect(search.getByRole('searchbox')).toHaveValue('travel');
   await page.keyboard.press('Escape');
   await expect(search).toHaveCount(0);
-  await expect(page.getByRole('complementary', { name: 'relocate' })).toBeVisible();
+  await expect(relocating(page)).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('complementary', { name: 'relocate' })).toHaveCount(0);
+  await expect(relocating(page)).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'travel.txt', exact: true })).toBeVisible();
   await startRelocate(page);
   await button(page, '..').click();
   await createFolder(page, 'Archive');
-  await expect(page.getByText('choose location for travel.txt', { exact: true })).toBeVisible();
+  await expect(page.getByText('choose where to move travel.txt: open it, then choose move here', { exact: true })).toBeVisible();
   await chooseHere(page).click();
   await expect(page.getByRole('dialog')).not.toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'relocate' })).toHaveCount(0);
+  await expect(relocating(page)).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'travel.txt', exact: true })).toBeVisible();
   await expect(page.locator('.path')).toContainText('Archive/travel.txt');
   await button(page, '..').click();
@@ -3106,7 +3104,7 @@ test('multiselect replaces open with select, then relocates and deletes the sele
   await button(page, 'start multiselect').click();
   await expect(page.getByRole('complementary', { name: 'multiselect' })).toContainText('0 items selected');
   const actions = () => page.locator('nav [data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action')));
-  expect(await actions()).toEqual(['search', 'config 0 items', 'home', '..', 'select', 'Adobe/', 'select', 'readme.txt', 'select', 'semantic proto-role inferences.pdf']);
+  expect(await actions()).toEqual(['search', 'window management', 'config 0 items', 'home', '..', 'select', 'Adobe/', 'notes.txt in Adobe/', 'select', 'readme.txt', 'select', 'semantic proto-role inferences.pdf']);
   const row = (name: string) => page.locator('.file-navigation-row').filter({ has: button(page, name) });
   await row('readme.txt').locator('[data-action="select"] button').click();
   await row('semantic proto-role inferences.pdf').locator('[data-action="select"] button').click();
@@ -3114,13 +3112,13 @@ test('multiselect replaces open with select, then relocates and deletes the sele
   const title = await button(page, 'readme.txt').locator('span').first().evaluate((node) => getComputedStyle(node));
   expect(title.fontWeight).toBe('700'); expect(title.textDecorationLine).toBe('underline');
   await expect(row('Adobe/')).not.toHaveClass(/selected/);
-  expect(await actions()).toEqual(['search', 'config 2 items', 'home', '..', 'select', 'Adobe/', 'unselect', 'readme.txt', 'unselect', 'semantic proto-role inferences.pdf']);
+  expect(await actions()).toEqual(['search', 'window management', 'config 2 items', 'home', '..', 'select', 'Adobe/', 'notes.txt in Adobe/', 'unselect', 'readme.txt', 'unselect', 'semantic proto-role inferences.pdf']);
 
   await button(page, 'config 2 items').click();
   await expect(page.getByRole('heading', { name: 'config 2 items', exact: true })).toBeVisible();
   await button(page, 'relocate 2 items').click();
-  await expect(page.getByText('choose location for 2 items', { exact: true })).toBeVisible();
-  await row('Adobe/').locator('[data-action="choose"] button').click();
+  await expect(page.getByText('choose where to move 2 items: open it, then choose move here', { exact: true })).toBeVisible();
+  await button(page, 'Adobe/').click(); await chooseHere(page).click();
   await expect(page.getByRole('heading', { name: 'Adobe/', exact: true })).toBeVisible();
   await expect(page.getByText('moved 2 items into Adobe/.')).toBeVisible();
   await expect(page.getByRole('complementary', { name: 'multiselect' })).toHaveCount(0);
@@ -3142,14 +3140,13 @@ test('multiselect replaces open with select, then relocates and deletes the sele
   await button(page, 'configure folder').click(); await button(page, 'start multiselect').click();
   await page.getByRole('complementary', { name: 'multiselect' }).locator('button').click();
   await expect(page.getByRole('complementary', { name: 'multiselect' })).toHaveCount(0);
-  await expect(button(page, 'create new file/folder')).toBeVisible();
+  await expect(button(page, '+ file/folder')).toBeVisible();
 });
 
 test('relocate within computer storage moves the file without confirmation', async ({ page }) => {
   await connectDocuments(page); await button(page, 'Documents/').click(); await button(page, 'readme.txt').click();
-  await startRelocate(page); await button(page, '..').click();
-  const adobe = page.locator('.file-navigation-row').filter({ has: button(page, 'Adobe/') });
-  await adobe.locator('[data-action="choose"] button').click();
+  await startRelocate(page); await button(page, '..').click(); await button(page, 'Adobe/').click();
+  await chooseHere(page).click();
   await expect(page.getByRole('dialog')).not.toBeVisible();
   await expect(page.getByRole('heading', { name: 'readme.txt', exact: true })).toBeVisible();
   await expect(page.locator('.path')).toContainText('Documents/Adobe/readme.txt');
@@ -3171,7 +3168,7 @@ test('relocate across storage sources requires Yes and supports moving back to h
   let dialog = page.getByRole('dialog', { name: 'relocate file to computer storage?' });
   await expect(dialog).toContainText('creates “crossing.txt” in computer storage at Documents, then deletes the original from native storage');
   await dialog.getByRole('button', { name: 'no', exact: true }).click();
-  await expect(page.getByRole('complementary', { name: 'relocate' })).toBeVisible();
+  await expect(relocating(page)).toBeVisible();
   expect(await page.evaluate(async () => {
     const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('Documents');
     return folder.getFileHandle('crossing.txt').then(() => true, () => false);
@@ -3219,10 +3216,11 @@ test('relocate folders through search preserves descendants and rewrites saved b
 
 test('relocate rejects self and descendant folders and existing destination names', async ({ page }) => {
   await createFolder(page, 'Project'); await createFolder(page, 'Nested');
-  await button(page, '..').click(); await startRelocate(page, 'folder'); await chooseHere(page).click();
-  await expect(page.getByRole('alert')).toContainText('cannot be relocated into itself');
-  await button(page, 'Nested/').click(); await chooseHere(page).click();
-  await expect(page.getByRole('alert')).toContainText('cannot be relocated into itself');
+  // A folder cannot go into itself or a folder inside it: move here is off there.
+  await button(page, '..').click(); await startRelocate(page, 'folder');
+  await expect(chooseHere(page)).toBeDisabled();
+  await button(page, 'Nested/').click();
+  await expect(chooseHere(page)).toBeDisabled();
   await page.getByRole('button', { name: /cancel relocate/ }).click();
   await expect(page.getByRole('heading', { name: 'Project/', exact: true })).toBeVisible();
   await button(page, 'home').click(); await connectDocuments(page);
@@ -3260,7 +3258,7 @@ test('relocate permission denial and metadata failure preserve the original and 
   await page.evaluate(() => sessionStorage.removeItem('test-fail-relocate-save'));
   await chooseHere(page).click();
   await expect(page.getByRole('heading', { name: 'readme.txt', exact: true })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'relocate' })).toHaveCount(0);
+  await expect(relocating(page)).toHaveCount(0);
 });
 
 test('relocate rolls back backlink rewrites when the original file cannot be removed', async ({ page }) => {
@@ -3348,24 +3346,16 @@ test('Keyflow picker shortcuts are scoped, disabled actions stay unregistered, a
   for (const key of (await browse.locator('.pending_route').innerText()).trim()) await page.keyboard.press(key);
   await expect(picker.getByRole('checkbox', { name: 'select Documents folder', exact: true })).toBeVisible();
   const cancel = picker.getByRole('button', { name: 'cancel', exact: true });
-  await cancel.scrollIntoViewIfNeeded();
-  await expect(cancel.locator('.pending_route')).not.toHaveText('');
-  // Scrolling can reassign shortcuts for a moment; read the route once it has settled.
-  let route = '';
-  await expect.poll(async () => {
-    const previous = route;
-    route = (await cancel.locator('.pending_route').innerText()).trim();
-    await page.waitForTimeout(100);
-    return route !== '' && route === previous && route === (await cancel.locator('.pending_route').innerText()).trim();
-  }).toBe(true);
-  for (const key of route) await page.keyboard.press(key);
+  // The exit is ⎋ and has no other key.
+  await expect(cancel).toHaveText('⎋');
+  await page.keyboard.press('Escape');
   await expect(picker).not.toBeVisible();
   await expect(button(page, 'app settings').locator('.pending_route')).not.toHaveText('');
   expect(errors).toEqual([]);
 });
 
 test('Keyflow drawing buttons retain accessible toggle states and keyboard actions', async ({ page }) => {
-  await button(page, 'create new file/folder').click();
+  await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('keyflow-drawing');
   await button(page, 'create svg file').click();
   await button(page, 'open').click();

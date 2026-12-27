@@ -25,12 +25,22 @@ export function symbolDisplay() {
       return Decoration.replace({ widget: new SymbolWidget(match[0], symbol) });
     }
   });
+  // A doubled backslash keeps a command as plain text, shown with one backslash: \\alpha shows as \alpha.
+  const escapes = new MatchDecorator({
+    regexp: /(?<!\\)\\(?=\\[A-Za-z])/g,
+    decoration(match, view, from) {
+      if (!view.state.readOnly && view.state.selection.ranges.some((range) => range.from <= from + 2 && range.to >= from)) return null;
+      return Decoration.replace({});
+    }
+  });
   return ViewPlugin.fromClass(class {
     decorations;
-    constructor(view: EditorView) { this.decorations = matcher.createDeco(view); }
+    escaped;
+    constructor(view: EditorView) { this.decorations = matcher.createDeco(view); this.escaped = escapes.createDeco(view); }
     update(update: ViewUpdate) {
-      this.decorations = update.selectionSet || update.docChanged
-        ? matcher.createDeco(update.view) : matcher.updateDeco(update, this.decorations);
+      const full = update.selectionSet || update.docChanged;
+      this.decorations = full ? matcher.createDeco(update.view) : matcher.updateDeco(update, this.decorations);
+      this.escaped = full ? escapes.createDeco(update.view) : escapes.updateDeco(update, this.escaped);
     }
-  }, { decorations: (plugin) => plugin.decorations });
+  }, { decorations: (plugin) => plugin.decorations, provide: (plugin) => EditorView.decorations.of((view) => view.plugin(plugin)?.escaped ?? Decoration.none) });
 }

@@ -7,6 +7,7 @@ import { isMarkdownName, markdownDisplay } from './markdown-display';
 import { pageReferences } from './page-references';
 import { wikiDisplay } from './wiki-display';
 import { symbolDisplay } from './symbol-display';
+import { functionDisplay } from './function-display';
 import type { PreviewLocation } from './preview-location';
 import type { StateNode, Workspace } from './workspace';
 
@@ -35,7 +36,7 @@ export function displayExtensions(options: DisplayOptions): Extension[] {
     prettyDisplay(prettyFontSize, prettyMargin, inheritedPretty),
     isMarkdownName(node.name) ? markdownDisplay(true) : [],
     pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, readOnly: true, catalog, ancestors, context, onOpen: (id, location) => onOpenReference?.(id, location) }),
-    wikiDisplay(() => {}, true), symbolDisplay(), options.pages,
+    wikiDisplay(() => {}, true), symbolDisplay(), functionDisplay(), options.pages,
     showLineNumbers ? lineNumbers() : [], wrapLines ? EditorView.lineWrapping : [],
     EditorView.theme({
       '&': { color: 'var(--primary)', backgroundColor: 'var(--background)', fontSize: 'clamp(12px, calc(var(--min-box) * .4), 28px)' },

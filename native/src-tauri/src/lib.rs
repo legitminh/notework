@@ -77,6 +77,7 @@ fn open_external(url: &Url) {
 }
 
 const NEW_WINDOW: &str = "new-window";
+const NEW_TAB: &str = "new-tab";
 
 /// Opens another Notework window on the same app origin, so it shares saved roots,
 /// handles and documents with the others.
@@ -142,6 +143,28 @@ pub(crate) fn open_and_focus<R: Runtime>(app: &AppHandle<R>) -> Result<(), Strin
     open_window(app).map(|window| { let _ = window.set_focus(); }).map_err(|error| error.to_string())
 }
 
+/// The system clipboard for Vim's yank and put. WebKit's own clipboard read asks
+/// with a paste button each time, so the desktop app reads it here instead.
+#[cfg(desktop)]
+#[tauri::command]
+fn clipboard_read() -> Result<String, String> {
+    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()).map_err(|error| error.to_string())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+fn clipboard_write(text: String) -> Result<(), String> {
+    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)).map_err(|error| error.to_string())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn clipboard_read() -> Result<String, String> { Err("NotSupportedError: no native clipboard".into()) }
+
+#[cfg(mobile)]
+#[tauri::command]
+fn clipboard_write(_text: String) -> Result<(), String> { Err("NotSupportedError: no native clipboard".into()) }
+
 /// macOS needs an Edit menu for Cmd+C/V/X/A. Undo and redo are left to the editor so
 /// its own history handles them. Windows and Linux get no menu, so every Ctrl shortcut
 /// (Vim's Ctrl+R and Ctrl+W included) reaches Notework untouched.
@@ -166,6 +189,7 @@ fn menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::me
         ])?,
         &Submenu::with_items(app, "View", true, &[&Item::fullscreen(app, None)?])?,
         &Submenu::with_items(app, "Window", true, &[
+            &tauri::menu::MenuItem::with_id(app, NEW_TAB, "new tab", true, Some("CmdOrCtrl+T"))?,
             &tauri::menu::MenuItem::with_id(app, NEW_WINDOW, "new window", true, Some("CmdOrCtrl+Shift+T"))?,
             &Item::separator(app)?,
             &Item::minimize(app, None)?,
@@ -399,6 +423,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             vim_atextual,
             new_window,
+            clipboard_read,
+            clipboard_write,
             fs::fs_places,
             fs::fs_documents,
             fs::fs_browse,
@@ -444,6 +470,11 @@ pub fn run() {
         .on_menu_event(|app, event| {
             if event.id() == NEW_WINDOW {
                 let _ = open_and_focus(app);
+            } else if event.id() == NEW_TAB {
+                // Only the page knows what it shows: it adds a tab in the same window.
+                if let Some(window) = app.webview_windows().into_values().find(|window| window.is_focused().unwrap_or(false)) {
+                    let _ = window.eval("document.dispatchEvent(new CustomEvent('notework-new-tab'));");
+                }
             }
         })
         .on_window_event(|window, event| {

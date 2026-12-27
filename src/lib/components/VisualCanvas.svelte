@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { get_input_frame, active_input_frame, min_box, SubKeyframe, HorizontalSlider, BoundedText, TextBox, NumberBox, type SubKeyframeController } from '@legitminh/keyflow';
+  import { get_input_frame, active_input_frame, min_box, HorizontalSlider, BoundedText, TextBox, NumberBox, HoldLayer, StaticButton, TreeEditor, type TreeMove, type TreeNode } from '@legitminh/keyflow';
   import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, isFolder, ROOT_ID, type LayerEffect, type LayerEffectKind, type LayerNode, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
     INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
-    rotateQuad, scaleQuad, translateQuad, moveCorner, moveEdge, edgeMidpoint, quadCenter,
+    growQuad, nudgeQuad, quadAngle, rectQuad, translateQuad, turnQuad, moveCorner, moveEdge, edgeMidpoint,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
+  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, SnapKey, ToolPane, TransformTools, type ToolPaneController } from 'visual.editor/keyflow';
   import Control from './Control.svelte';
   import ToolIcon from './ToolIcon.svelte';
   import ColorPalette, { fitPalette } from './ColorPalette.svelte';
@@ -16,6 +17,7 @@
   import StorageNotice from './StorageNotice.svelte';
   import { preserveContentFocus } from '../editor-focus';
   import { shortcutScope } from '../shortcut-scope.svelte';
+  import { hasCanvasKeys, removeCanvas, settleCanvasKeys, useCanvas, type CanvasKeys } from '../canvas-keys.svelte';
   import { WritePermissionRequired } from '../wiki';
   import { GitHubEditCancelled } from '../github/repository';
   import { draftQueue } from '../github/storage';
@@ -25,7 +27,7 @@
     import(file: File): Promise<{ reference: string; brush: Brush }>;
     save(reference: string, brush: Brush): Promise<void>;
   }
-  type CanvasTool = 'brush' | 'eraser' | 'lasso' | 'pan' | 'transform' | PaintTool;
+  type CanvasTool = 'brush' | 'eraser' | 'eyedropper' | 'lasso' | 'pan' | 'transform' | PaintTool;
 
   let { editor, name, documentMode = false, layered = true, folders = documentMode, page = false, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
     onSave, onCommit, onExit, onDelete, onExport, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
@@ -46,10 +48,13 @@
 
   const frame = get_input_frame(), withDraft = draftQueue();
   const view = new ViewTransform(editor.width, editor.height);
-  let renderer: CanvasRenderer | undefined;
+  const layerView = new ViewTransform(editor.width, editor.height);
+  let renderer: CanvasRenderer | undefined, layerRenderer: CanvasRenderer | undefined;
   let canvas = $state<HTMLCanvasElement>(), viewport = $state<HTMLDivElement>(), toolbar = $state<HTMLDivElement>();
-  let brushMenu = $state<SubKeyframeController>(), eraserMenu = $state<SubKeyframeController>();
-  let editorMenu = $state<SubKeyframeController>(), layerMenu = $state<SubKeyframeController>();
+  let layerCanvas = $state<HTMLCanvasElement>(), layerViewport = $state<HTMLDivElement>();
+  let referenceTool = $state<{ toggle(): void }>(), referencesShown = $state<boolean>();
+  let brushMenu = $state<ToolPaneController>(), eraserMenu = $state<ToolPaneController>();
+  let editorMenu = $state<ToolPaneController>(), layerMenu = $state<ToolPaneController>();
   let brushImport = $state<HTMLInputElement>();
 
   /** Read engine values while subscribing to the given version counters. */
@@ -64,13 +69,21 @@
   /** The pan tool is a view mode, not a document choice, so it is not persisted. */
   let panTool = $state(false);
   let transformTool = $state(false), allCanvas = $state(false);
+  /** The eyedropper is a momentary ability of the brush or a paint tool: armed, it samples while the
+   * pointer is down (previewing the color on its icon) and on release gives the color to that tool. */
+  let picking = $state<{ target: ColorTool; down: boolean; color?: string; at?: [number, number] }>();
+  /** Sampling reads cached tiles of the composite, and runs at most once a frame; the ring follows every move. */
+  let sampleTile: ((x: number, y: number) => string | undefined) | undefined;
+  let pickFrame: number | undefined, pickLatest: { p: [number, number]; at: [number, number] } | undefined;
+  let ring = $state<HTMLDivElement>();
+  let layerViewOpen = $state(false);
   let outsidePrompt = $state<{ resolve: (keep: boolean | undefined) => void }>();
 
   /** The drawing tools beside the brush slots: line and shape. The highlighter is left out (the brush slots cover it). */
   const TOOLBAR_PAINTS = PAINT_TOOLS.filter((kind) => kind !== 'highlighter');
   // A drawing last left on the highlighter opens on the brush.
   untrack(() => { if (editor.state.tool === 'highlighter') editor.setState({ tool: 'brush' }); });
-  const tool = $derived(read(stateVersion, panTool ? 'pan' : transformTool ? 'transform' : editor.state.tool) as CanvasTool);
+  const tool = $derived(read(stateVersion, picking ? 'eyedropper' : panTool ? 'pan' : transformTool ? 'transform' : editor.state.tool) as CanvasTool);
   const layers = $derived(read(layersVersion, revision, [...editor.layers]));
   const activeLayer = $derived(read(layersVersion, revision, editor.activeLayer));
   /** The active layer or folder. */
@@ -88,6 +101,7 @@
   const paletteFallback = $derived(page ? SLOT_COLORS : SLOT_COLORS.map((item) => item === INK ? '#202733' : item));
   const paletteColors = $derived(read(stateVersion, fitPalette(editor.doc.config.palette, paletteFallback)));
   const recentColors = $derived(read(stateVersion, [...editor.state.recentColors]));
+  const currentColor = $derived(read(stateVersion, editor.state.color));
   const canUndo = $derived(read(revision, selectionVersion, editor.canUndo)), canRedo = $derived(read(revision, selectionVersion, editor.canRedo));
   const zoomText = $derived(read(viewVersion, `${Math.round(view.zoom * 10000) / 100}%`));
   const statusText = $derived(saving ? 'saving drawing…' : waitingForPermission ? 'autosave is waiting for write permission; exit to save' : dirty ? 'unsaved drawing changes'
@@ -97,7 +111,7 @@
   const activeFolded = $derived(activeEntry?.kind === 'folder' && !!activeEntry.folded);
   const rootActive = $derived(activeId === ROOT_ID);
   // Selecting a folder leaves the brush and eraser, which folders do not have, for the lasso.
-  $effect(() => { if (folderActive) untrack(() => { const current = editor.state.tool; if (current === 'brush' || current === 'eraser' || isPaintTool(current)) editor.setState({ tool: 'lasso' }); }); });
+  $effect(() => { if (folderActive) untrack(() => { picking = undefined; const current = editor.state.tool; if (current === 'brush' || current === 'eraser' || isPaintTool(current)) editor.setState({ tool: 'lasso' }); }); });
   const layerTitle = $derived(activeNode ? nodeName(activeNode) : '');
   const title = $derived(documentMode && layerTitle ? `${layerTitle} · ${name}` : name);
 
@@ -105,13 +119,22 @@
   const off = editor.on((change) => {
     if (change === 'history' || change === 'content') revision++;
     if (change === 'history' && effectKind) previewEffect();
-    if (change === 'history' || change === 'layers') relocateTarget = undefined;
     if (change === 'layers') layersVersion++;
-    if (change === 'state' || change === 'brushes') stateVersion++;
+    if (change === 'state' || change === 'brushes' || change === 'references') stateVersion++;
     if (change === 'selection') selectionVersion++;
     if (change !== 'content' || !gesture) { refreshDirty(); schedule(); }
     if (page && (change === 'content' || change === 'history')) fitPage();
   });
+
+  /** The fixed keys go to the canvas that was used last. */
+  const canvasKeys: CanvasKeys = { bar: () => toolbar }, keyed = $derived(hasCanvasKeys(canvasKeys));
+  onMount(() => {
+    const used = (event: Event) => { const at = event.target as Node; if (toolbar?.closest('.visual-bar')?.contains(at) || viewport?.contains(at)) useCanvas(canvasKeys); };
+    useCanvas(canvasKeys);
+    window.addEventListener('pointerdown', used, true); window.addEventListener('focusin', used, true);
+    return () => { window.removeEventListener('pointerdown', used, true); window.removeEventListener('focusin', used, true); removeCanvas(canvasKeys); };
+  });
+  $effect(() => { void shortcutScope.dialog; untrack(settleCanvasKeys); });
 
   function redraw() { viewVersion++; renderer?.request(); }
   function portal(element: HTMLElement, target?: HTMLElement) {
@@ -122,7 +145,7 @@
   }
 
   // ------------------------------------------------------------------ input
-  type Gesture = { kind: 'paint' | 'lasso' | 'move' | 'resize' | 'quad'; origin: [number, number]; box?: Rect; corner?: string; quad?: Quad; handle?: string };
+  type Gesture = { kind: 'paint' | 'pick' | 'lasso' | 'move' | 'resize' | 'quad'; origin: [number, number]; box?: Rect; corner?: string; quad?: Quad; handle?: string };
   let gesture: Gesture | undefined;
   let pendingHandle: string | undefined;
   let pinchStart: { zoom: number; anchor: [number, number] } | undefined;
@@ -164,6 +187,12 @@
         } else { editor.deselect(); gesture = { kind: 'lasso', origin: p }; trace = [p]; }
         return;
       }
+      if (current === 'eyedropper' && picking) {
+        if (!inside(p)) return;
+        sampleTile = tileSampler();
+        picking = { ...picking, down: true, color: sampleAt(p), at: [point.x, point.y] }; gesture = { kind: 'pick', origin: p };
+        return;
+      }
       if (current !== 'brush' && current !== 'eraser' && !isPaintTool(current)) return;
       if (!inside(p)) return;
       if (current === 'brush') ensureSlot();
@@ -178,6 +207,7 @@
       const p = docPoint(point.x, point.y);
       if (!gesture) return;
       if (gesture.kind === 'paint') editor.strokeTo(p[0], p[1], point.pressure, shift);
+      else if (gesture.kind === 'pick') movePick(p, [point.x, point.y]);
       else if (gesture.kind === 'lasso') { const last = trace.at(-1)!; if (Math.hypot(p[0] - last[0], p[1] - last[1]) * view.zoom >= 1) trace = [...trace, p]; }
       else if (gesture.kind === 'quad') dragQuad(gesture, p);
       else resizeBox(gesture, p);
@@ -187,6 +217,7 @@
       if (!current) return;
       const p = docPoint(point.x, point.y);
       if (current.kind === 'paint') { editor.strokeTo(p[0], p[1], point.pressure, shift); editor.endStroke(); gestureCount++; }
+      else if (current.kind === 'pick') { const color = sampleAt(p); stopPick(); finishPick(color); }
       else if (current.kind === 'lasso') { editor.lasso(trace); trace = []; if (!editor.selection) notice = 'nothing selected: the lasso selects pixels, or strokes lying fully inside it.'; }
       else if (current.kind === 'quad') { dragQuad(current, p); gestureCount++; }
       else { resizeBox(current, p); editor.commitTransform(); gestureCount++; }
@@ -195,6 +226,7 @@
     strokeCancel() {
       const current = gesture; gesture = undefined; trace = [];
       if (current?.kind === 'paint') editor.cancelStroke();
+      else if (current?.kind === 'pick') { stopPick(); if (picking) picking = { target: picking.target, down: false }; }
       else if (current?.kind === 'move' || current?.kind === 'resize') editor.cancelTransform();
       else if (current?.kind === 'quad' && current.quad) editor.setTransformQuad(current.quad);
     },
@@ -268,25 +300,80 @@
       if (keep === undefined) return false;
       editor.commitTransformSession(keep);
     } else editor.commitTransformSession(true);
-    transformTool = false; resetTransformSliders(); redraw();
+    transformTool = false; redraw();
     return true;
   }
   let lastPaintTool: 'brush' | 'eraser' = editor.state.tool === 'eraser' ? 'eraser' : 'brush';
   $effect(() => { const current = tool; if (current === 'brush' || current === 'eraser') lastPaintTool = current; });
+  /** Samples the document through 128px tiles, each flattened once while the eyedropper is held. */
+  function tileSampler() {
+    const size = 128, tiles = new Map<number, { rect: Rect; data: Uint8ClampedArray }>();
+    const node = editor.state.eyedropper === 'layer' ? editor.activeNode : undefined, columns = Math.ceil(editor.width / size);
+    return (x: number, y: number) => {
+      const px = Math.floor(x), py = Math.floor(y);
+      if (px < 0 || py < 0 || px >= editor.width || py >= editor.height) return undefined;
+      const tx = Math.floor(px / size), ty = Math.floor(py / size), key = ty * columns + tx;
+      let tile = tiles.get(key);
+      if (!tile) {
+        const rect = { x: tx * size, y: ty * size, width: Math.min(size, editor.width - tx * size), height: Math.min(size, editor.height - ty * size) };
+        tile = { rect, data: (node ? editor.flattenNode(node, rect) : editor.flatten(rect)).data };
+        tiles.set(key, tile);
+      }
+      const i = ((py - tile.rect.y) * tile.rect.width + px - tile.rect.x) * 4, data = tile.data;
+      if (!data[i + 3]) return undefined;
+      return `#${[data[i], data[i + 1], data[i + 2]].map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+    };
+  }
+  const sampleAt = (p: [number, number]) => inside(p) ? (sampleTile ?? ((x: number, y: number) => editor.sampleColor(x, y)))(p[0], p[1]) : undefined;
+  function movePick(p: [number, number], at: [number, number]) {
+    pickLatest = { p, at };
+    // Move the ring now; the color under it catches up on the next frame.
+    if (ring) { ring.style.left = `${at[0]}px`; ring.style.top = `${at[1]}px`; }
+    pickFrame ??= requestAnimationFrame(() => {
+      pickFrame = undefined;
+      const latest = pickLatest;
+      if (picking?.down && latest) picking = { ...picking, color: sampleAt(latest.p), at: latest.at };
+    });
+  }
+  function stopPick() {
+    if (pickFrame !== undefined) cancelAnimationFrame(pickFrame);
+    pickFrame = undefined; pickLatest = undefined; sampleTile = undefined;
+  }
+  /** Lifting the eyedropper: the sampled color goes to the tool it was armed from, which is active again. */
+  function finishPick(color: string | undefined) {
+    const target = picking?.target ?? 'brush';
+    picking = undefined;
+    if (color) { setPaletteColor(target, color); notice = `picked ${color}.`; }
+    else notice = 'nothing to pick there.';
+    if (target === 'brush') ensureSlot();
+    if (editor.state.tool !== target) editor.setState({ tool: target });
+    syncInputOptions();
+  }
   async function chooseTool(next: CanvasTool) {
     input.interrupt();
+    const wasPicking = !!picking;
+    picking = undefined;
+    if (next === 'eyedropper') {
+      // Pressing the eyedropper again puts it away.
+      if (wasPicking) { syncInputOptions(); return; }
+      if (!editor.activeLayer) { notice = 'folders have no drawing tools. choose a layer to draw on.'; return; }
+      if (!await finishTransform()) return;
+      panTool = false;
+      const current = editor.state.tool;
+      picking = { target: isPaintTool(current) ? current : 'brush', down: false };
+      syncInputOptions(); return;
+    }
     // Folders have no brush or eraser: they are drawn from their layers.
     if ((next === 'brush' || next === 'eraser' || isPaintTool(next)) && !editor.activeLayer) { notice = 'folders have no drawing tools. choose a layer to draw on.'; return; }
     if (next === 'brush') ensureSlot();
     if (isPaintTool(next) && paintPalette[next] !== undefined) applyColor(next, paletteColors[paintPalette[next]!]);
     // Re-selecting the active brush/eraser opens its panel; coming back from pan/transform only switches.
-    const reselect = !panTool && !transformTool && next === editor.state.tool;
+    const reselect = !wasPicking && !panTool && !transformTool && next === editor.state.tool;
     if (next === 'transform') {
-      // Pressing Transform again turns it off (committing, or asking about content outside the canvas).
-      if (transformTool) { if (await finishTransform()) syncInputOptions(); return; }
+      if (transformTool) return;
       panTool = false;
       if (!editor.beginTransformSession(allCanvas)) { notice = allCanvas ? 'the canvas is empty.' : 'nothing to transform on this layer.'; return; }
-      transformTool = true; resetTransformSliders(); notice = ''; redraw(); return;
+      transformTool = true; notice = ''; redraw(); return;
     }
     if (!await finishTransform()) return;
     if (next === 'pan') { panTool = !panTool; syncInputOptions(); return; }
@@ -298,7 +385,9 @@
       usingTools = true; void (next === 'brush' ? brushMenu : eraserMenu)?.enter();
     } else if (reselect && isPaintTool(next)) {
       usingTools = true; void paintMenus[next]?.enter();
-    } else editor.setState({ tool: next });
+    } else {
+      editor.setState({ tool: next });
+    }
     syncInputOptions();
   }
   async function toggleAllCanvas() {
@@ -307,27 +396,21 @@
     allCanvas = !allCanvas;
     await chooseTool('transform');
   }
-  // Temporary toolbar sliders while transforming. Rotation is absolute for the session; scale is a
-  // relative nudge (½×–2×, logarithmic) that snaps back to 0 after each adjustment.
-  let rotation = $state(0), lastRotation = 0, scaleStep = $state(0), lastScale = 0;
-  function resetTransformSliders() { rotation = 0; lastRotation = 0; scaleStep = 0; lastScale = 0; }
-  $effect(() => {
-    const value = rotation;
-    untrack(() => {
-      if (!editor.transform || value === lastRotation) { lastRotation = value; return; }
-      editor.setTransformQuad(rotateQuad(editor.transform.quad, (value - lastRotation) * Math.PI / 180, quadCenter(editor.transform.quad)));
-      lastRotation = value; redraw();
-    });
-  });
-  $effect(() => {
-    const value = scaleStep;
-    untrack(() => {
-      if (!editor.transform || value === lastScale) { lastScale = value; return; }
-      editor.setTransformQuad(scaleQuad(editor.transform.quad, 2 ** (value - lastScale)));
-      lastScale = value; redraw();
-    });
-  });
-  function settleScale() { setTimeout(() => { lastScale = 0; scaleStep = 0; }, 0); }
+  /** The transform tool snaps; ⌘ or Ctrl tapped alone switches that, and held gives the opposite. */
+  let snapping = $state<boolean>(true), inverted = $state<boolean>(false);
+  const snaps = $derived(snapping !== inverted), snapKey = new SnapKey({ hold: (held) => { inverted = held; }, toggle: () => { if (transformTool) snapping = !snapping; } });
+  onMount(() => snapKey.watch());
+  /** Everything the transform toolbar does is worked out from the quad, so the angle also follows its handles. */
+  const angle = $derived(read(selectionVersion, viewVersion, revision, editor.transform ? quadAngle(editor.transform.quad) : 0));
+  function reshape(change: (quad: Quad, from: Rect) => Quad) {
+    if (!editor.transform || gesture) return;
+    editor.setTransformQuad(change(editor.transform.quad, editor.transform.from)); redraw();
+  }
+  /** Escape keeps the result. While it asks about content outside the canvas, Escape goes on transforming. */
+  async function leaveTransform() {
+    if (outsidePrompt) { outsidePrompt.resolve(undefined); return; }
+    if (await finishTransform()) { syncInputOptions(); await tick(); focusToolbar(); }
+  }
 
   function zoomBy(factor: number) { if (page) { pageZoom(pageRatio * factor); return; } view.zoomAt(view.zoom * factor); redraw(); }
   function fit() { if (page) { pageZoom(1); return; } view.fit(); redraw(); }
@@ -463,10 +546,13 @@
   $effect(() => { const size = eraserSize; untrack(() => { if (size !== editor.brushSize('eraser')) editor.setState({ eraserSize: size }); }); });
   $effect(() => { const value = penOpacity / 100; untrack(() => { if (Math.abs(value - (editor.state.brushOpacity ?? editor.currentBrush.opacity)) > 1e-6) editor.setState({ brushOpacity: value }); }); });
   // ------------------------------------------------------------------ line and shape panels
-  let paintMenus = $state<Partial<Record<PaintTool, SubKeyframeController>>>({});
+  let paintMenus = $state<Partial<Record<PaintTool, ToolPaneController>>>({});
   const paints = $derived(read(stateVersion, Object.fromEntries(PAINT_TOOLS.map((kind) => [kind, editor.paint(kind)])) as Record<PaintTool, ReturnType<VisualEditor['paint']>>));
-  const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
+  const eyedropperSource = $derived(read(stateVersion, editor.state.eyedropper ?? 'all'));
   const inkPreview = $derived(read(stateVersion, viewVersion, editor.ink));
+  /** The eyedropper shows the color under the pointer only while sampling; otherwise its glass is hollow. */
+  const eyedropperColor = $derived(picking?.down && picking.color ? (picking.color === INK ? inkPreview : picking.color) : undefined);
+  const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
   function chooseBrush(kind: 'brush' | 'eraser', reference: string) {
     const brush = editor.brushes.get(reference);
     if (!brush) return;
@@ -508,38 +594,73 @@
   // ------------------------------------------------------------------ layers
   const kindLabel = (kind: string) => kind === 'vector' ? 'vector' : kind === 'folder' ? 'folder' : 'raster';
   function layerAction(action: () => unknown) { input.interrupt(); action(); redraw(); }
+  /**
+   * The layer view shows the drawing in the bottom right quarter: the same view at half size about its middle, so
+   * nothing that was in sight is lost. Closing it undoes that, keeping any zoom or pan made meanwhile.
+   */
+  function scaleView(factor: number) {
+    const { zoom, panX, panY, viewportWidth, viewportHeight } = view;
+    void tick().then(() => {
+      if (!viewport || !renderer) return;
+      const width = viewport.clientWidth, height = viewport.clientHeight;
+      if (width < 2 || height < 2) return;
+      renderer.resize(width, height, devicePixelRatio || 1);
+      view.anchor((viewportWidth / 2 - panX) / zoom, (viewportHeight / 2 - panY) / zoom, width / 2, height / 2, zoom * factor);
+      redraw();
+    });
+  }
+  function openLayerView() {
+    layerViewOpen = true;
+    scaleView(1 / 2);
+  }
+  function closeLayerView() {
+    layerViewOpen = false;
+    cancelEffect();
+    resumeEditing();
+    scaleView(2);
+  }
+  // The single layer beside the drawing is shown in the same view, so the two line up.
+  $effect(() => {
+    void viewVersion;
+    if (!layerViewOpen) return;
+    layerView.zoom = view.zoom; layerView.panX = view.panX; layerView.panY = view.panY;
+    layerRenderer?.request();
+  });
+  $effect(() => {
+    if (!layerViewOpen || !layerCanvas || !layerViewport) return;
+    const previewCanvas = layerCanvas, previewViewport = layerViewport;
+    const preview = layerRenderer = new CanvasRenderer(previewCanvas, editor, layerView, {
+      nodes: () => editor.activeNode ? [editor.activeNode] : []
+    });
+    const resize = new ResizeObserver(() => {
+      const width = previewViewport.clientWidth, height = previewViewport.clientHeight;
+      preview.resize(width, height, devicePixelRatio || 1);
+      layerView.zoom = view.zoom; layerView.panX = view.panX; layerView.panY = view.panY; preview.request();
+    });
+    resize.observe(previewViewport);
+    Object.assign(previewViewport, { visualEditor: editor, visualView: layerView });
+    return () => { resize.disconnect(); preview.destroy(); if (layerRenderer === preview) layerRenderer = undefined; };
+  });
   let layerOpacity = $state(100);
   $effect(() => { void layersVersion; void revision; untrack(() => { layerOpacity = Math.round((editor.activeNode?.entry.opacity ?? 1) * 100); }); });
   $effect(() => { const value = layerOpacity / 100; untrack(() => {
     const node = editor.activeNode;
     if (node && Math.abs(node.entry.opacity - value) > 1e-6 && !editor.busy) { editor.updateLayer(node.id, { opacity: value }); redraw(); }
   }); });
-  /** Tree picker labels: top of the stack first, children indented two spaces per level, folded folders marked with `>`. */
-  const treeLabel = (node: LayerNode, depth: number) => node.id === ROOT_ID ? `${node.entry.kind === 'folder' && node.entry.folded ? '> ' : ''}root`
-    : `${'\u2003\u2003'.repeat(depth)}${isFolder(node) && node.entry.folded ? '> ' : ''}${nodeName(node)}${documentMode ? ` · ${kindLabel(node.entry.kind)}` : isFolder(node) ? ' · folder' : ''}${!isFolder(node) && node.missing ? ' (missing)' : ''}${node.entry.visible ? '' : ' (hidden)'}`;
-  /** Active-layer choice ids: `root`, then positions among the other entries, top first. */
-  const outlineId = (index: number) => outline[index]?.node.id === ROOT_ID ? 'root' : String(index - 1);
-  const outlineNode = (id: string) => id === 'root' ? editor.top : outline[Number(id) + 1]?.node;
+  /** The layer tree for Keyflow's tree editor: the top of the stack first, as the layers are drawn. */
+  interface LayerTreeNode extends TreeNode { node: LayerNode; children?: LayerTreeNode[] }
+  const buildLayerTree = (node: LayerNode): LayerTreeNode => isFolder(node)
+    ? { id: node.id, node, folded: !!node.entry.folded, children: [...node.children].reverse().map(buildLayerTree) }
+    : { id: node.id, node };
+  const layerTree = $derived(read(layersVersion, revision, buildLayerTree(editor.top)));
+  const layerName = ({ node }: LayerTreeNode) => node.id === ROOT_ID ? 'root'
+    : `${nodeName(node)}${documentMode ? ` · ${kindLabel(node.entry.kind)}` : isFolder(node) ? ' · folder' : ''}${!isFolder(node) && node.missing ? ' (missing)' : ''}${node.entry.visible ? '' : ' (hidden)'}`;
   let nameKey = $state(0);
-  const siblings = $derived(activeNode ? [...(read(layersVersion, revision, editor.parentOf(activeNode.id))?.children ?? editor.root)] : []);
-  const activeParent = $derived(activeNode ? read(layersVersion, revision, editor.parentOf(activeNode.id)) : undefined);
-  /** Relocate: folders (and the root) take the layer at their top; a layer target asks how to pair them in a new folder. */
-  let relocateTarget = $state<string>();
-  const relocateChoices = $derived(activeNode ? read(layersVersion, revision, editor.outline(true)).filter(({ node }) => !editor.contains(activeNode, node.id))
-    .map(({ node, depth }) => ({ id: node.id, label: treeLabel(node, depth) })) : []);
-  function relocate(target: string) {
-    const node = editor.activeNode;
-    if (!node) return;
-    const picked = editor.node(target);
-    if (!picked) return;
-    if (isFolder(picked)) layerAction(() => editor.relocate(node.id, picked.id));
-    else relocateTarget = picked.id;
-  }
-  function finishRelocate(first: 'target' | 'moved') {
-    const node = editor.activeNode, target = relocateTarget;
-    relocateTarget = undefined;
-    if (node && target) layerAction(() => editor.relocate(node.id, target, first));
-  }
+  /** The tree editor's move tool is in hand; it owns Escape until it is put down. */
+  let layerMoving = $state(false);
+  /** Up is toward the top of the stack; out lands just above the folder; relocate puts the layer at the top of its new folder. */
+  const moveLayerNode = (id: string, move: TreeMove) => layerAction(() => move === 'up' ? editor.moveLayer(id, 1) : move === 'down' ? editor.moveLayer(id, -1)
+    : move === 'out' ? editor.defolder(id) : editor.relocate(id, move.into === ROOT_ID ? undefined : move.into));
 
   // ------------------------------------------------------------------ layer effects
   // Visual documents keep live effects in the main file: each is edited with its own sliders and an
@@ -689,11 +810,10 @@
       if (modal && (!modal.contains(toolbar!) || !(target instanceof Node) || !toolbar?.closest('.image-editor')?.contains(target))) return;
       if (event.isComposing || event.altKey || (target instanceof HTMLElement && (target.isContentEditable || target.matches('input,textarea,select')))) return;
       const key = event.key.toLowerCase(), primary = event.ctrlKey || event.metaKey;
-      if (primary && ['s', 'b', 'z', 'y'].includes(key)) {
+      if (primary && ['s', 'b'].includes(key)) {
         event.preventDefault(); event.stopImmediatePropagation(); if (event.repeat) return;
-        if (key === 's') void save(); else if (key === 'b') void chooseTool('brush');
-        else if (key === 'y' || event.shiftKey) redo(); else undo();
-      } else if (key === 'escape' && !usingTools) { event.preventDefault(); input.reset(); editor.deselect(); trace = []; focusToolbar(); }
+        if (key === 's') void save(); else void chooseTool('brush');
+      } else if (key === 'escape' && !usingTools && !transformTool) { event.preventDefault(); input.reset(); editor.deselect(); trace = []; focusToolbar(); }
       else if ((key === 'delete' || key === 'backspace') && editor.selection) { event.preventDefault(); clearSelection(); }
       else if (key === ' ' && document.activeElement === viewport) { event.preventDefault(); space = true; syncInputOptions(); }
     };
@@ -773,7 +893,7 @@
 </script>
 
 {#snippet effectSlider(label: string, get: () => number, set: (value: number) => void, min: number, max: number, unit = '', speed = 50)}
-  <span class="pair"><span class="stream-label">{label}</span><NumberBox bind:value={get, set} {min} {max} step={1} width="5ch" label={`${label} value`} format={(value) => `${value}${unit}`} /></span>
+  <span class="pair"><span class="stream-label">{label}</span><NumberBox resizePause bind:value={get, set} {min} {max} step={1} width="5ch" label={`${label} value`} format={(value) => `${value}${unit}`} /></span>
   <HorizontalSlider bind:value={get, set} {min} {max} step={1} {speed} {label} />
 {/snippet}
 {#snippet effectSettings(kind: LayerEffectKind)}
@@ -808,15 +928,16 @@
   <!-- size and opacity · palette and recent · color setter · brush types · (indented) configure and save -->
   <div class="tool-stream">
     {#if kind === 'brush'}
-      <span class="pair"><span class="stream-label">pen size</span><NumberBox autoSelectAllContent bind:value={penSize} min={1} max={300} step={1} width="4ch" label="pen size value" /></span>
+      <span class="pair"><span class="stream-label">pen size</span><NumberBox resizePause autoSelectAllContent bind:value={penSize} min={1} max={300} step={1} width="4ch" label="pen size value" /></span>
       <HorizontalSlider glide terminal bind:value={penSize} min={1} max={300} step={1} speed={40} label="pen size" />
-      <span class="pair"><span class="stream-label">opacity</span><NumberBox autoSelectAllContent bind:value={penOpacity} min={1} max={100} step={1} width="4ch" label="brush opacity value" format={(value) => `${value}%`} /></span>
+      <span class="pair"><span class="stream-label">opacity</span><NumberBox resizePause autoSelectAllContent bind:value={penOpacity} min={1} max={100} step={1} width="4ch" label="brush opacity value" format={(value) => `${value}%`} /></span>
       <HorizontalSlider glide terminal bind:value={penOpacity} min={1} max={100} step={1} speed={50} label="brush opacity" />
       <span class="stream-break" aria-hidden="true"></span>
       <ColorPalette glide palette={paletteColors} selected={paletteOf('brush')} recent={recentColors} ink={page ? INK : undefined} {inkPreview}
         onselect={(index) => selectPalette('brush', index)} onset={(value) => setPaletteColor('brush', value)} />
+      {@render eyedropperSettings()}
     {:else}
-      <span class="pair"><span class="stream-label">eraser size</span><NumberBox autoSelectAllContent bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
+      <span class="pair"><span class="stream-label">eraser size</span><NumberBox resizePause autoSelectAllContent bind:value={eraserSize} min={1} max={500} step={1} width="4ch" label="eraser size value" /></span>
       <HorizontalSlider glide terminal bind:value={eraserSize} min={1} max={500} step={1} speed={60} label="eraser size" />
     {/if}
     <span class="stream-break" aria-hidden="true"></span>
@@ -837,21 +958,52 @@
       {/each}
       <span class="stream-break" aria-hidden="true"></span>
     {/if}
-    <span class="pair"><span class="stream-label">{kind} size</span><NumberBox bind:value={() => paint.size, (size) => editor.setPaint(kind, { size })} min={1} max={300} step={1} width="4ch" label={`${kind} size value`} /></span>
+    <span class="pair"><span class="stream-label">{kind} size</span><NumberBox resizePause bind:value={() => paint.size, (size) => editor.setPaint(kind, { size })} min={1} max={300} step={1} width="4ch" label={`${kind} size value`} /></span>
     <HorizontalSlider glide terminal bind:value={() => paint.size, (size) => editor.setPaint(kind, { size })} min={1} max={300} step={1} speed={40} label={`${kind} size`} />
-    <span class="pair"><span class="stream-label">opacity</span><NumberBox bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} width="4ch" label={`${kind} opacity value`} format={(value: number) => `${value}%`} /></span>
+    <span class="pair"><span class="stream-label">opacity</span><NumberBox resizePause bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} width="4ch" label={`${kind} opacity value`} format={(value: number) => `${value}%`} /></span>
     <HorizontalSlider glide terminal bind:value={() => Math.round(paint.opacity * 100), (value) => editor.setPaint(kind, { opacity: value / 100 })} min={1} max={100} step={1} speed={50} label={`${kind} opacity`} />
     <span class="stream-break" aria-hidden="true"></span>
     <ColorPalette glide palette={paletteColors} selected={paletteOf(kind)} value={paletteOf(kind) < 0 ? paint.color : undefined} recent={recentColors} ink={page ? INK : undefined} {inkPreview}
       onselect={(index) => selectPalette(kind, index)} onset={(value) => setPaletteColor(kind, value)} />
+    {@render eyedropperSettings()}
   </div>
 {/snippet}
+{#snippet eyedropperSettings()}
+  <!-- Every drawing tool with a color shares the eyedropper and where it samples. -->
+  <span class="stream-break" aria-hidden="true"></span>
+  <span class="stream-label">eyedropper samples</span>
+  <Control glide onclick={() => editor.setState({ eyedropper: undefined })} aria-pressed={eyedropperSource === 'all'}>all layers</Control>
+  <Control glide onclick={() => editor.setState({ eyedropper: 'layer' })} aria-pressed={eyedropperSource === 'layer'}>active layer</Control>
+{/snippet}
 
-<!-- A menu glide can release the scale slider anywhere; settle the relative nudge then too. -->
-<svelte:window onpointerup={() => { if (transformTool && scaleStep !== 0) settleScale(); }} />
-<div class="visual-bar drawing-bar">
-  <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label="drawing toolbar" tabindex="-1" bind:this={toolbar}
+<!-- Keyflow takes the keys, so the browser does not act on them too. The sheet shows only while the modifier is held. -->
+{#if keyed}
+  <HoldLayer keys="mod" on_pressed_down={() => snapKey.down()} on_pressed_up={(event) => snapKey.up(event.cancelled)}>
+    {#snippet children(held)}
+      <section class="shortcut-sheet" class:held aria-label="shortcuts" aria-hidden={!held}>
+        <StaticButton keys="z" on_close={undo}>undo</StaticButton>
+        <HoldLayer keys="shift"><StaticButton keys="z" on_close={redo}>redo</StaticButton></HoldLayer>
+      </section>
+    {/snippet}
+  </HoldLayer>
+{/if}
+<div class="visual-bar drawing-bar" class:layer-view-open={layerViewOpen}>
+  <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label={transformTool ? 'transform tools' : 'drawing toolbar'} tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === viewport}>
+    {#if transformTool}
+      <TransformTools registered={keyed} {angle} onturn={(to) => reshape((quad) => turnQuad(quad, to))} onsize={(axis, steps) => reshape((quad, from) => growQuad(from, quad, axis, steps, snaps))}
+        onmove={(right, down) => reshape((quad) => nudgeQuad(quad, right, down, snaps))} snap={snaps} onsnap={() => { snapping = !snapping; }}
+        onreset={() => reshape((_quad, from) => rectQuad(from))}
+        onexit={() => { void leaveTransform(); }}>
+        <Control onclick={() => { void toggleAllCanvas(); }} aria-pressed={allCanvas}>all canvas</Control>
+        {#if outsidePrompt}
+          <span class="outside-prompt" role="alertdialog" aria-label="content outside the canvas">keep content moved outside the canvas?</span>
+          <Control onclick={() => outsidePrompt?.resolve(true)}>keep outside</Control>
+          <Control onclick={() => outsidePrompt?.resolve(false)}>crop to canvas</Control>
+          <Control onclick={() => outsidePrompt?.resolve(undefined)}>keep transforming</Control>
+        {/if}
+      </TransformTools>
+    {:else}
     <span class="visual-title" class:page-title={page} class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
     <Control onclick={() => { usingTools = true; void editorMenu?.enter(); }} aria-label="editor" title="editor settings"><ToolIcon name="settings" /></Control>
     {#if onExit}<Control persistent onclick={() => { void save(true); }} disabled={saving || publishing}>exit</Control>{/if}
@@ -866,33 +1018,28 @@
           title={`${kind === 'shape' ? `shape (${shapeKind})` : kind} · choose again for settings`}><ToolIcon name={kind === 'shape' ? shapeKind : kind} /></Control>
       {/each}
     {/if}
+    <!-- While sampling, the eyedropper is a color preview, not a control. -->
+    <Control glide onclick={() => { void chooseTool('eyedropper'); }} disabled={folderActive || !!picking?.down} aria-pressed={!!picking} aria-label="eyedropper"
+      class={picking?.down ? 'eyedropper-control sampling' : 'eyedropper-control'} title="eyedropper · touch the canvas, then lift to give that color to the brush"><EyedropperIcon color={eyedropperColor} /></Control>
+    <!-- Reference panes float over the drawing; this shows or hides them all. -->
+    <Control glide onclick={() => referenceTool?.toggle()} aria-pressed={!!referencesShown} aria-label="reference"
+      title="reference images · show or hide"><ReferenceIcon /></Control>
     <Control glide onclick={() => { void chooseTool('eraser'); }} disabled={folderActive} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
-    {#if transformTool}
-      <span class="transform-slider"><span class="menu-label">rotate {rotation}°</span><HorizontalSlider glide terminal bind:value={rotation} min={-180} max={180} step={1} speed={90} label="rotate" /></span>
-      <span class="transform-slider" role="presentation" onpointerup={settleScale} onkeyup={settleScale} onpointercancel={settleScale}>
-        <span class="menu-label">scale ×{(2 ** scaleStep).toFixed(2)}</span><HorizontalSlider glide terminal bind:value={scaleStep} min={-1} max={1} step={0.01} speed={1} label="scale" />
-      </span>
-      <Control onclick={() => { void toggleAllCanvas(); }} aria-pressed={allCanvas}>all canvas</Control>
-    {:else if selection}
+    {#if selection}
       <Control onclick={clearSelection} disabled={saving || publishing} aria-label={activeLayer?.vector ? 'clear selected strokes' : 'clear selected pixels'}>clear</Control><Control onclick={() => editor.deselect()}>deselect</Control>
     {/if}
-    {#if outsidePrompt}
-      <span class="outside-prompt" role="alertdialog" aria-label="content outside the canvas">keep content moved outside the canvas?</span>
-      <Control onclick={() => outsidePrompt?.resolve(true)}>keep outside</Control>
-      <Control onclick={() => outsidePrompt?.resolve(false)}>crop to canvas</Control>
-      <Control onclick={() => outsidePrompt?.resolve(undefined)}>keep transforming</Control>
-    {/if}
-    <Control onclick={undo} disabled={!canUndo || saving || publishing} aria-label="undo" title="undo (Ctrl+Z)"><ToolIcon name="undo" /></Control>
-    <Control onclick={redo} disabled={!canRedo || saving || publishing} aria-label="redo" title="redo (Ctrl+Shift+Z)"><ToolIcon name="redo" /></Control>
+    <Control bare onclick={undo} disabled={!canUndo || saving || publishing} aria-label="undo"><ToolIcon name="undo" /></Control>
+    <Control bare onclick={redo} disabled={!canRedo || saving || publishing} aria-label="redo"><ToolIcon name="redo" /></Control>
     {#if layered}<Control glide onclick={() => { usingTools = true; void layerMenu?.enter(); }} aria-label="layer" title={layerTitle ? `layers · ${layerTitle}` : 'layers'}><ToolIcon name="layer" /></Control>{/if}
     {#if onExport}<Control onclick={() => onExport?.()} disabled={saving || publishing} aria-label="export"><ToolIcon name="export" /></Control>{/if}
+    {/if}
     <span class="visually-hidden" role="status">{statusText}{notice ? ` · ${notice}` : ''}</span>
   </div>
 
   <!-- Input-frame menus overlay the whole toolbar and flow left to right, wrapping as needed. -->
-  <SubKeyframe presentation="inline" label="editor" showTrigger={false} enterTrigger={null} bind:this={editorMenu} class="drawing-menu" onclose={resumeEditing} disabled={publishing}>
+  <ToolPane label="editor" bind:this={editorMenu} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}
       <div class="tool-stream">
           <Control onclick={() => zoomBy(1 / 1.25)}>zoom out</Control>
@@ -906,94 +1053,80 @@
           <span class="stream-label">{statusText}{notice ? ` · ${notice}` : ''}</span>
       </div>
     {/snippet}
-  </SubKeyframe>
-  <SubKeyframe presentation="inline" label="brush settings" showTrigger={false} enterTrigger={null} bind:this={brushMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
+  </ToolPane>
+  <ToolPane persistent label="brush settings" bind:this={brushMenu} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('brush')}{/snippet}
-  </SubKeyframe>
-  <SubKeyframe presentation="inline" label="eraser settings" showTrigger={false} enterTrigger={null} bind:this={eraserMenu} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
+  </ToolPane>
+  <ToolPane persistent label="eraser settings" bind:this={eraserMenu} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
-  </SubKeyframe>
+  </ToolPane>
   {#if documentMode || page}
     {#each TOOLBAR_PAINTS as kind (kind)}
-      <SubKeyframe presentation="inline" label={`${kind} settings`} showTrigger={false} enterTrigger={null} bind:this={paintMenus[kind]} class="drawing-menu persistent-menu" closeOnOutside={false} onclose={resumeEditing} disabled={publishing}>
+      <ToolPane persistent label={`${kind} settings`} bind:this={paintMenus[kind]} onclose={resumeEditing} disabled={publishing}>
         {#snippet children()}{@render paintPanel(kind)}{/snippet}
-      </SubKeyframe>
+      </ToolPane>
     {/each}
   {/if}
   {#if layered}
-    <SubKeyframe presentation="inline" label="layers" showTrigger={false} enterTrigger={null} bind:this={layerMenu} class="drawing-menu" onclose={() => { cancelEffect(); resumeEditing(); }} disabled={publishing}>
+    <ToolPane label="layers" bind:this={layerMenu} onopen={openLayerView} onclose={closeLayerView} disabled={publishing} exitTrigger={layerMoving ? null : 'escape'}>
       {#snippet children()}
         <div class="tool-stream">
-            <!-- Choice ids are positions in the tree list, top first. -->
-            <ChoiceMenu glide label="active layer" value={outlineId(outline.findIndex(({ node }) => node.id === activeId))} disabled={publishing}
-              trigger={folderActive ? `active folder: ${rootActive ? 'root' : activeEntry?.name ?? 'folder'}` : undefined}
-              choices={outline.map(({ node, depth }, index) => ({ id: outlineId(index), label: treeLabel(node, depth) }))}
-              onchange={(id) => { const node = outlineNode(id); relocateTarget = undefined; if (node) layerAction(() => editor.setActiveLayer(node.id)); }} />
-            <Control onclick={() => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`))} disabled={nodeCount >= 100}>add layer</Control>
-            {#if documentMode}<Control onclick={() => layerAction(() => editor.addLayer('vector'))} disabled={nodeCount >= 100}>add vector layer</Control>{/if}
-            {#if folders}<Control onclick={() => layerAction(() => editor.addFolder())} disabled={nodeCount >= 100}>add folder</Control>{/if}
-            <Control onclick={() => layerAction(() => editor.removeLayer())} disabled={!activeNode || editor.layers.every((layer) => editor.contains(activeNode, layer.id))}>{activeNode && isFolder(activeNode) ? 'delete folder' : 'delete layer'}</Control>
-            {#if folderActive && activeNode}<Control onclick={() => layerAction(() => editor.setFolded(activeNode.id, !activeFolded))}>{activeFolded ? 'unfold' : 'fold'}</Control>{/if}
-          {#if !rootActive}
-            <Control onclick={() => layerAction(() => activeNode && editor.updateLayer(activeNode.id, { visible: !activeNode.entry.visible }))}>{activeEntry?.visible ? 'hide layer' : 'show layer'}</Control>
-            <Control onclick={() => layerAction(() => activeNode && editor.moveLayer(activeNode.id, 1))} disabled={siblings.at(-1)?.id === activeId}>raise layer</Control>
-            <Control onclick={() => layerAction(() => activeNode && editor.moveLayer(activeNode.id, -1))} disabled={siblings[0]?.id === activeId}>lower layer</Control>
-            {#if folders && activeNode}
-              <ChoiceMenu label="relocate" trigger="relocate" value="" disabled={publishing} choices={relocateChoices} onchange={relocate} />
-              <Control onclick={() => layerAction(() => editor.enfolder(activeNode.id))} disabled={nodeCount >= 100}>en-folder</Control>
-              <Control onclick={() => layerAction(() => editor.defolder(activeNode.id))} disabled={!activeParent}>de-folder</Control>
-            {/if}
-          {/if}
-          {#if relocateTarget && activeNode}
-            {@const target = editor.node(relocateTarget)}
-            <span class="stream-break" aria-hidden="true"></span>
-            <span class="stream-label relocate-prompt" role="status">“{target ? nodeName(target) : ''}” is a layer, so this will create a folder in its place holding it and “{nodeName(activeNode)}”. which goes first (on top)?</span>
-            <Control onclick={() => finishRelocate('target')}>target first</Control>
-            <Control onclick={() => finishRelocate('moved')}>this first</Control>
-            <Control onclick={() => relocateTarget = undefined}>cancel relocate</Control>
-          {/if}
-          {#if activeNode && !rootActive}
-            <span class="stream-break" aria-hidden="true"></span>
-            <span class="pair"><span class="stream-label">layer opacity</span><NumberBox bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
-            <HorizontalSlider glide terminal bind:value={layerOpacity} min={0} max={100} step={1} speed={50} label="layer opacity" />
-            <ChoiceMenu glide label="blend mode" value={activeEntry?.blend ?? 'normal'} disabled={publishing}
-              choices={BLEND_MODES.map((mode) => ({ id: mode, label: blendLabel(mode) }))}
-              onchange={(mode) => { const node = editor.activeNode; if (node && mode !== (node.entry.blend ?? 'normal')) layerAction(() => editor.updateLayer(node.id, { blend: mode as BlendMode })); }} />
-            {#if folders}
-              <span class="stream-label">name</span>
-              <!-- Names never keep leading or trailing spaces: the box re-renders with the trimmed name on every exit. -->
-              {#key `${activeId}:${nameKey}`}
-                <TextBox singleLine value={activeEntry?.name ?? ''} label={folderActive ? 'folder name' : 'layer name'} placeholder="unnamed"
-                  onexit={(text) => { const node = editor.activeNode, name = text.trim() || undefined; if (node && name !== node.entry.name) layerAction(() => editor.updateLayer(node.id, { name })); nameKey++; }} />
-              {/key}
-              {#if documentMode}<span class="stream-label">{activeEntry?.kind === 'folder' ? 'folder' : activeEntry ? `${activeEntry.file} · ${kindLabel(activeEntry.kind)}` : ''}</span>{/if}
-            {/if}
-            <span class="stream-break" aria-hidden="true"></span>
-            {#if effectsAvailable}
-              {#if documentMode}
-                {#each nodeEffects as effect, index (index)}
-                  <span class="pair" data-effect={effect.kind}>
-                    <Control onclick={() => editEffect(index)} aria-pressed={effectIndex === index}>edit {effectName(effect.kind)}</Control>
-                    <Control onclick={() => removeEffect(index)} aria-label={`remove ${effectName(effect.kind)}`}>remove</Control>
-                  </span>
-                {/each}
-              {/if}
-              <ChoiceMenu label={effectIndex === undefined ? 'add effect' : 'effect'} value={effectKind ?? 'none'} disabled={publishing}
-                choices={[{ id: 'none', label: 'none' }, ...effectChoices]}
-                onchange={(kind) => { if (kind === 'none') cancelEffect(); else effectKind = kind as LayerEffectKind; }} />
-              {#if effectKind}
-                {@render effectSettings(effectKind)}
-                <span class="stream-break" aria-hidden="true"></span>
-                <Control onclick={confirmEffect} disabled={publishing}>{documentMode ? 'confirm effect' : 'apply effect'}</Control>
-                <Control onclick={cancelEffect}>cancel effect</Control>
-              {/if}
-            {:else}
-              <span class="stream-label">effects apply to raster layers</span>
-            {/if}
-          {/if}
+            <TreeEditor root={layerTree} selected={activeId} label="layers" name={layerName} bind:moving={layerMoving} disabled={publishing}
+              onselect={(id) => layerAction(() => editor.setActiveLayer(id))} onmove={moveLayerNode}
+              add={[
+                { label: 'layer', run: () => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`)), disabled: nodeCount >= 100 },
+                ...(documentMode ? [{ label: 'vector layer', run: () => layerAction(() => editor.addLayer('vector')), disabled: nodeCount >= 100 }] : []),
+                // A folder starts around the chosen layer, so it is never empty.
+                ...(folders && activeNode && !rootActive ? [{ label: 'folder', run: () => layerAction(() => editor.enfolder(activeNode.id)), disabled: nodeCount >= 100 }] : [])
+              ]}
+              remove={{ label: activeNode && isFolder(activeNode) ? 'folder' : 'layer', run: () => layerAction(() => editor.removeLayer()),
+                disabled: !activeNode || editor.layers.every((layer) => editor.contains(activeNode, layer.id)) }}>
+              {#snippet tools()}
+                {#if folderActive && activeNode}<Control onclick={() => layerAction(() => editor.setFolded(activeNode.id, !activeFolded))}>{activeFolded ? 'unfold' : 'fold'}</Control>{/if}
+                {#if !rootActive}<Control onclick={() => layerAction(() => activeNode && editor.updateLayer(activeNode.id, { visible: !activeNode.entry.visible }))}>{activeEntry?.visible ? 'hide layer' : 'show layer'}</Control>{/if}
+                <!-- Everything about the chosen layer is here, above the outline, folding onto new lines. -->
+                {#if activeNode && !rootActive}
+                  <span class="pair"><span class="stream-label">layer opacity</span><NumberBox resizePause bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
+                  <HorizontalSlider glide terminal bind:value={layerOpacity} min={0} max={100} step={1} speed={50} label="layer opacity" />
+                  <ChoiceMenu glide label="blend mode" value={activeEntry?.blend ?? 'normal'} disabled={publishing}
+                    choices={BLEND_MODES.map((mode) => ({ id: mode, label: blendLabel(mode) }))}
+                    onchange={(mode) => { const node = editor.activeNode; if (node && mode !== (node.entry.blend ?? 'normal')) layerAction(() => editor.updateLayer(node.id, { blend: mode as BlendMode })); }} />
+                  {#if folders}
+                    <span class="stream-label">name</span>
+                    <!-- Names never keep leading or trailing spaces: the box re-renders with the trimmed name on every exit. -->
+                    {#key `${activeId}:${nameKey}`}
+                      <TextBox singleLine value={activeEntry?.name ?? ''} label={folderActive ? 'folder name' : 'layer name'} placeholder="unnamed"
+                        onexit={(text) => { const node = editor.activeNode, name = text.trim() || undefined; if (node && name !== node.entry.name) layerAction(() => editor.updateLayer(node.id, { name })); nameKey++; }} />
+                    {/key}
+                    {#if documentMode}<span class="stream-label">{activeEntry?.kind === 'folder' ? 'folder' : activeEntry ? `${activeEntry.file} · ${kindLabel(activeEntry.kind)}` : ''}</span>{/if}
+                  {/if}
+                  {#if effectsAvailable}
+                    {#if documentMode}
+                      {#each nodeEffects as effect, index (index)}
+                        <span class="pair" data-effect={effect.kind}>
+                          <Control onclick={() => editEffect(index)} aria-pressed={effectIndex === index}>edit {effectName(effect.kind)}</Control>
+                          <Control onclick={() => removeEffect(index)} aria-label={`remove ${effectName(effect.kind)}`}>-</Control>
+                        </span>
+                      {/each}
+                    {/if}
+                    <ChoiceMenu label={effectIndex === undefined ? '+ effect' : 'effect'} value={effectKind ?? 'none'} disabled={publishing}
+                      choices={[{ id: 'none', label: 'none' }, ...effectChoices]}
+                      onchange={(kind) => { if (kind === 'none') cancelEffect(); else effectKind = kind as LayerEffectKind; }} />
+                    {#if effectKind}
+                      {@render effectSettings(effectKind)}
+                      <span class="stream-break" aria-hidden="true"></span>
+                      <Control onclick={confirmEffect} disabled={publishing}>{documentMode ? 'confirm effect' : 'apply effect'}</Control>
+                      <Control onclick={cancelEffect}>cancel effect</Control>
+                    {/if}
+                  {:else}
+                    <span class="stream-label">effects apply to raster layers</span>
+                  {/if}
+                {/if}
+              {/snippet}
+            </TreeEditor>
         </div>
       {/snippet}
-    </SubKeyframe>
+    </ToolPane>
   {/if}
 </div>
 {#if library}
@@ -1036,9 +1169,25 @@
         {/if}
       </g>
     </svg>
+    {#if picking?.down && picking.at}
+      <!-- The sampled color in a ring around the pointer: alternate segments over the canvas and over white. -->
+      <div class="eyedropper-ring" bind:this={ring} aria-hidden="true" style:left={`${picking.at[0]}px`} style:top={`${picking.at[1]}px`}
+        style:--sampled={picking.color ? (picking.color === INK ? inkPreview : picking.color) : 'transparent'}>
+        <div class="eyedropper-ring-fill"></div>
+        <svg class="eyedropper-ring-dashes" viewBox="-30 -30 60 60">
+          {#each [30, 20] as radius}<circle class="ants-under" r={radius} vector-effect="non-scaling-stroke" /><circle class="ring-dash" r={radius} vector-effect="non-scaling-stroke" />{/each}
+        </svg>
+      </div>
+    {/if}
+    <SharedReferenceTool bind:this={referenceTool} bind:visible={referencesShown} {editor} disabled={saving || publishing} onnotice={(message) => notice = message} />
   </div>
 {/snippet}
-<div class="drawing-surface raster-surface visual-surface" class:page-surface={page} use:portal={surfaceTarget}>
+<div class="drawing-surface raster-surface visual-surface" class:page-surface={page} class:layer-view-open={layerViewOpen} use:portal={surfaceTarget}>
+  {#if layerViewOpen}
+    <div class="layer-isolation-viewport" bind:this={layerViewport} role="img" aria-label={`active layer preview for ${name}`}>
+      <canvas class="layer-isolation-canvas" bind:this={layerCanvas}></canvas>
+    </div>
+  {/if}
   {#if page}
     <!-- Native vertical scrolling: the canvas sticks to the top while the track scrolls past it. -->
     <div class="drawing-page-viewport page-scroller native-scroll" bind:this={scroller} onscroll={() => { syncPage(); redraw(); }}>
@@ -1050,6 +1199,10 @@
 </div>
 
 <style>
+  /* Sampling: the eyedropper keeps showing the picked color at full strength, and ignores the pointer. */
+  .drawing-tools :global(.eyedropper-control.sampling) { pointer-events: none; }
+  .drawing-tools :global(.eyedropper-control.sampling button) { opacity: 1; }
+  .drawing-tools :global(.eyedropper-control.sampling svg) { transform: scale(1.2); }
   .outside-prompt { padding-inline: 6px; color: #c92a2a; }
   /* The nested configure menu opens in place inside the brush panel. */
   .brush-config :global(.brush-config-menu .subkeyframe-panel) { max-height: none !important; }
@@ -1058,6 +1211,13 @@
   .visual-missing p { margin: 0; }
   .raster-surface { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden !important; }
   .raster-surface > :global(*) { flex-shrink: 0; }
+  .drawing-bar.layer-view-open { flex: 1 1 0; min-height: 0; }
+  .drawing-bar.layer-view-open :global(.drawing-menu) { bottom: 0; }
+  .drawing-bar.layer-view-open :global(.drawing-menu > .subkeyframe-panel) { height: 100%; max-height: 100% !important; }
+  .raster-surface.layer-view-open { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .raster-surface.layer-view-open > :global(*) { min-width: 0; min-height: 0; }
+  .layer-isolation-viewport { position: relative; overflow: hidden; background: color-mix(in srgb, var(--primary) 8%, var(--background)); border-right: 1px solid color-mix(in srgb, var(--tertiary) 60%, transparent); }
+  .layer-isolation-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .page-scroller { flex: 1 1 auto !important; flex-shrink: 1 !important; min-height: 0; overflow-x: hidden; overflow-y: auto; background: var(--background); }
   .page-track { position: relative; min-height: 100%; }
   .page-pin { position: sticky; top: 0; height: 0; }
@@ -1067,15 +1227,25 @@
   .raster-viewport { position: relative; flex: 1 1 auto !important; min-height: 64px; overflow: hidden; touch-action: none; overscroll-behavior: contain; background: color-mix(in srgb, var(--primary) 8%, var(--background)); isolation: isolate; }
   .visual-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   .raster-selection { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+  /* Inner radius 2 min-box, ring 1 min-box wide: 8 segments alternate the color as is and the color over white. */
+  .eyedropper-ring { position: absolute; width: calc(var(--min-box) * 6); height: calc(var(--min-box) * 6); translate: -50% -50%; pointer-events: none; z-index: 2; }
+  .eyedropper-ring-fill { position: absolute; inset: 0; border-radius: 50%;
+    background: linear-gradient(var(--sampled), var(--sampled)), repeating-conic-gradient(#fff 0 45deg, transparent 45deg 90deg);
+    -webkit-mask: radial-gradient(circle closest-side, transparent calc(100% * 2 / 3), #000 calc(100% * 2 / 3));
+    mask: radial-gradient(circle closest-side, transparent calc(100% * 2 / 3), #000 calc(100% * 2 / 3)); }
   /* High-contrast "marching ants": a light halo under a dark dashed line, legible on any artwork. */
-  .relocate-prompt { white-space: normal; flex-basis: 100%; }
   .ants-under { fill: none; stroke: #fff; stroke-width: 4px; stroke-opacity: .9; }
   .ants { fill: rgb(28 126 214 / .08); stroke: #111; stroke-width: 2px; stroke-dasharray: 6 4; animation: ants .6s linear infinite; }
   .transform-outline { stroke: #1c7ed6; fill: rgb(28 126 214 / .05); }
   .selection-box { fill: none; stroke: #1c7ed6; stroke-width: 1.5px; }
   .handle { fill: #fff; stroke: #1c7ed6; stroke-width: 2px; pointer-events: all; cursor: grab; }
   @keyframes ants { to { stroke-dashoffset: -10; } }
-  @media (prefers-reduced-motion: reduce) { .ants { animation: none; } }
+  /* Dashed edges on both perimeters of the eyedropper ring, turning slowly. */
+  .eyedropper-ring-dashes { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; animation: ring-turn 12s linear infinite; }
+  .eyedropper-ring-dashes .ants-under { stroke-width: 3px; }
+  .ring-dash { fill: none; stroke: #111; stroke-width: 1.5px; stroke-dasharray: 5 4; }
+  @keyframes ring-turn { to { rotate: 360deg; } }
+  @media (prefers-reduced-motion: reduce) { .ants, .eyedropper-ring-dashes { animation: none; } }
   /* A page's tools fill an iPad row; the file name gives way on narrow screens so they stay one row. */
   @media (max-width: 900px) { .visual-title.page-title { display: none; } }
 </style>

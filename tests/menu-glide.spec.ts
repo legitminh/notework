@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { rasterPoint } from './raster-helpers';
+import { layerOutline, layerTool } from './menu-helpers';
 // Nav entries for direct children are labeled "child: <name>".
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
@@ -8,7 +9,7 @@ const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?
 const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 type Editor = { state: { color: string; brush: string; tool: string }; brushSize(kind: string): number; activeLayer: { id: string }; layers: unknown[]; transform?: unknown };
 async function createVisual(page: Page, name: string) {
-  await page.goto('/'); await button(page, 'create new file/folder').click();
+  await page.goto('/'); await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await button(page, 'create visual document').click();
   await page.getByLabel('width in pixels').fill('400'); await page.getByLabel('height in pixels').fill('200');
@@ -85,21 +86,21 @@ test('brush: gliding into the color wheel picks a color, and releasing there clo
   expect(await editor(canvas, (e) => e.state.color)).not.toBe(before);
 });
 
-test('layer: glide opens the layer list and releasing on a layer selects it and closes the menu', async ({ page }) => {
+test('layer: glide opens the layer pane, and a layer row in its outline chooses the layer', async ({ page }) => {
   const canvas = await createVisual(page, 'glide-layer');
   await button(page, 'layer').click();
-  await button(page, 'add layer').click();
+  await layerTool(page, '+ layer').click();
   await page.keyboard.press('Escape');
   const top = await editor(canvas, (e) => e.activeLayer.id);
   await press(page, button(page, 'layer'));
   await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toBeVisible();
-  await glideTo(page, page.locator('[data-choice="active layer"] .subkeyframe-trigger'));
-  const options = page.locator('[data-choice="active layer"] [data-choice-option]');
-  await expect(options).toHaveCount(3);
-  await glideTo(page, options.nth(2));
   await page.mouse.up();
-  await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toHaveCount(0);
-  expect(await editor(canvas, (e) => e.activeLayer.id)).not.toBe(top);
+  const rows = layerOutline(page).getByRole('button');
+  await expect(rows).toHaveCount(3);
+  await rows.nth(2).click();
+  await expect.poll(() => editor(canvas, (e) => e.activeLayer.id)).not.toBe(top);
+  // Choosing a layer keeps the pane open for its settings.
+  await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toBeVisible();
 });
 
 test('transform: press Transform and glide onto the rotate thumb to rotate', async ({ page }) => {
@@ -117,7 +118,7 @@ test('transform: press Transform and glide onto the rotate thumb to rotate', asy
   await page.mouse.move(x + box.width * 0.25, y, { steps: 8 });
   await page.mouse.up();
   await expect(slider).toHaveAttribute('aria-valuenow', /^[1-9]/);
-  await expect(button(page, 'transform')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button(page, 'finish the transform')).toBeVisible();
 });
 
 test('pressing and dragging across toolbar and menu controls never selects their text', async ({ page }) => {
@@ -167,7 +168,7 @@ test('recent colors list only colors that were drawn with, leaving out the curre
 });
 
 test('svg drawings: glide from a tool into its settings, and releasing on a choice keeps it and closes the menu', async ({ page }) => {
-  await page.goto('/'); await button(page, 'create new file/folder').click();
+  await page.goto('/'); await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('glide.svg');
   await button(page, 'create svg file').click();
   await button(page, 'open: glide.svg').click();

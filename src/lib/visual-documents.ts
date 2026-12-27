@@ -3,6 +3,7 @@ import {
   encodePng, BRUSH_EXTENSION, VISUAL_EXTENSION, DEFAULT_BRUSH, DEFAULT_ERASER, type Brush
 } from 'visual.editor';
 import type { CanvasSize } from './canvas-size';
+import { DRAWING_COMPRESSION } from './drawing';
 import type { LocalFile } from './filesystem';
 import { isMissing } from './filesystem';
 import { writeResourceContent } from './resource-content';
@@ -10,6 +11,7 @@ import { isNativeHandle } from './native-fs';
 import { containingFolder, requireWrite, resolveFileReference, wikiCatalog } from './wiki';
 import { nodeId, ROOT, type StateNode, type Storage, type Workspace } from './workspace';
 import { GitHubDirectory, GitHubFile, gitBlobSha } from './github/repository';
+import { saveWorkspace } from './persistence';
 import { importLayers, readImage, type ImageDocument } from './images';
 
 /**
@@ -32,6 +34,12 @@ export interface VisualContext {
   storage: Storage;
   /** GitHub paths saved as drafts since the last publish. */
   pendingGitHub: Set<string>;
+  /** GitHub paths whose layer was removed since the last publish. */
+  removedGitHub: Set<string>;
+  /** Asset files the open document uses or used; those it stops using are deleted after a save. */
+  assets: Set<string>;
+  /** Asset files deleted by a save. Undo can bring their layer back, which writes the file again. */
+  deleted: Set<string>;
   catalog?: Promise<StateNode[]>;
 }
 
@@ -39,7 +47,7 @@ export const isVisualName = (name: string) => name.toLowerCase().endsWith(VISUAL
 export const visualBase = (name: string) => name.replace(/\.visual$/i, '');
 
 export async function visualContext(workspace: Workspace, node: StateNode, handle: LocalFile, folder?: Directory): Promise<VisualContext> {
-  return { workspace, node, handle, storage: node.storage, pendingGitHub: new Set(),
+  return { workspace, node, handle, storage: node.storage, pendingGitHub: new Set(), removedGitHub: new Set(), assets: new Set(), deleted: new Set(),
     folder: folder ?? await containingFolder(workspace, node, handle) };
 }
 
@@ -80,7 +88,7 @@ async function writeFile(context: VisualContext, name: string, data: string | Ui
     if (!draft && repository.has(path)) base = await gitBlobSha(await repository.file(path));
     const content = new Blob([data as BlobPart]);
     await repository.saveDraft(path, { base: draft ? draft.base : base, basedOn: draft?.basedOn, content, modified: Date.now() });
-    context.pendingGitHub.add(path);
+    context.pendingGitHub.add(path); context.removedGitHub.delete(path);
     return;
   }
   const handle = await walk(context.folder, name, true);
@@ -188,6 +196,8 @@ export async function openVisualDocument(context: VisualContext): Promise<Opened
   for await (const entry of context.folder.values()) existing.push(entry.name);
   const editor = await VisualEditor.open(text, { read: (reference) => readReference(context, reference) },
     { base: visualBase(context.handle.name), existing });
+  editor.compression = DRAWING_COMPRESSION;
+  context.assets = new Set(assetsOf(editor).map((asset) => asset.entry.file)); context.deleted.clear();
   const library = await listLibraryBrushes(context.workspace);
   for (const item of library) editor.addBrush(item.reference, item.brush, false);
   const missingBrushes: string[] = [];
@@ -208,26 +218,70 @@ export async function openVisualDocument(context: VisualContext): Promise<Opened
   return { editor, missingBrushes, library };
 }
 
-export async function saveVisualDocument(context: VisualContext, editor: VisualEditor, requestWrite: boolean) {
-  if (context.storage === 'local') await requireWrite(context.folder, requestWrite);
-  const result = await editor.save();
-  for (const file of result.files) await writeFile(context, file.name, file.data);
-  await writeFile(context, context.handle.name, result.main);
-  editor.markSaved(result);
+/** Layers and reference images whose file was found (or is about to be written). */
+const assetsOf = (editor: VisualEditor) => [...editor.layers, ...editor.references].filter((asset) => !asset.missing);
+
+/**
+ * Delete the files of layers that left the document. Only files named after this document in its own
+ * folder are its to delete: an image added by hand, or a layer another document there uses, stays.
+ */
+async function deleteUnusedAssets(context: VisualContext, used: Set<string>) {
+  const own = `${visualBase(context.handle.name)}.`.toLowerCase();
+  const unused = [...context.assets].filter((file) => !used.has(file));
+  const candidates = unused.filter((file) => !file.includes('/') && file.toLowerCase().startsWith(own));
+  for (const file of unused) if (!candidates.includes(file)) context.assets.delete(file);
+  if (!candidates.length) return;
+  let others = '';
+  for await (const entry of context.folder.values()) {
+    if (entry.kind === 'file' && isVisualName(entry.name) && entry.name !== context.handle.name) others += await (await (entry as FileSystemFileHandle).getFile()).text();
+  }
+  let forgotten = false;
+  for (const file of candidates) {
+    if (others.includes(file)) { context.assets.delete(file); continue; }
+    if (context.folder instanceof GitHubDirectory) {
+      const { repository, path: folder } = context.folder, path = folder ? `${folder}/${file}` : file;
+      await repository.saveDraft(path);
+      context.pendingGitHub.delete(path); context.removedGitHub.add(path);
+    } else {
+      try { await context.folder.removeEntry(file); } catch (error) { if (!isMissing(error)) throw error; }
+      // The node is the referencing note while the document itself is not in the graph.
+      if (context.node.name === context.handle.name && context.node.path.length) {
+        context.workspace.forget(nodeId(context.node.sourceId, [...context.node.path.slice(0, -1), file])); forgotten = true;
+      }
+    }
+    context.assets.delete(file); context.deleted.add(file);
+  }
+  if (forgotten) await saveWorkspace(context.workspace.data);
 }
 
-/** Queue GitHub commits for every file saved as a draft. The main file goes last. */
-export async function publishVisualDocument(context: VisualContext, enqueue: (node: StateNode, file: GitHubFile) => Promise<void>) {
+export async function saveVisualDocument(context: VisualContext, editor: VisualEditor, requestWrite: boolean) {
+  if (context.storage === 'local') await requireWrite(context.folder, requestWrite);
+  // A layer brought back by undo after its file was deleted is unchanged, but needs its file again.
+  for (const asset of assetsOf(editor)) if (context.deleted.has(asset.entry.file)) asset.savedVersion = -1;
+  const result = await editor.save();
+  const used = new Set([...editor.layers, ...editor.references].map((asset) => asset.entry.file));
+  for (const asset of assetsOf(editor)) context.assets.add(asset.entry.file);
+  for (const file of result.files) { await writeFile(context, file.name, file.data); context.deleted.delete(file.name); }
+  await writeFile(context, context.handle.name, result.main);
+  editor.markSaved(result);
+  // The main file no longer names them, so the document is complete even if this fails; the next save tries again.
+  await deleteUnusedAssets(context, used).catch((error) => console.warn('notework: could not delete the files of removed layers.', error));
+}
+
+/** Queue GitHub commits for every file saved as a draft. The main file goes after its layers, then removed layers are deleted. */
+export async function publishVisualDocument(context: VisualContext, enqueue: (node: StateNode, file: GitHubFile) => Promise<void>,
+  enqueueRemoval: (node: StateNode, file: GitHubFile) => Promise<void>) {
   if (!(context.folder instanceof GitHubDirectory)) return;
   const folder = context.folder, folderPath = folder.path;
   const paths = [...context.pendingGitHub].sort((a, b) => Number(isVisualName(a)) - Number(isVisualName(b)));
-  for (const path of paths) {
+  const publish = async (path: string, queue: typeof enqueue) => {
     const relative = folderPath ? path.slice(folderPath.length + 1).split('/') : path.split('/');
     const id = nodeId(context.node.sourceId, [...context.node.path.slice(0, -1), ...relative]);
     const node = await context.workspace.node(id).catch(() => ({ ...context.node, id, name: relative.at(-1)!, path: [...context.node.path.slice(0, -1), ...relative] }));
-    await enqueue(node, new GitHubFile(folder.repository, path));
-    context.pendingGitHub.delete(path);
-  }
+    await queue(node, new GitHubFile(folder.repository, path));
+  };
+  for (const path of paths) { await publish(path, enqueue); context.pendingGitHub.delete(path); }
+  for (const path of [...context.removedGitHub]) { await publish(path, enqueueRemoval); context.removedGitHub.delete(path); }
 }
 
 /** Initial main-file text for a new document. Layer files are written by the first save. */

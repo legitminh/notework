@@ -17,10 +17,12 @@
   import ImageEditor from './ImageEditor.svelte';
   import VisualDocumentEditor from './VisualDocumentEditor.svelte';
 
-  let { workspace, node, onExit, onMissing, onRawText, stylusOnly, pdfMargins, autosaveMs, initialPoint }: {
+  let { workspace, node, onExit, onMissing, onRawText, onDelete, stylusOnly, pdfMargins, autosaveMs, initialPoint }: {
     initialPoint?: Point;
     /** Visual documents: switch to the plaintext main file. */
     onRawText?: () => void;
+    /** Opened from a note: delete the drawing and its reference there. */
+    onDelete?: () => void | Promise<void>;
     stylusOnly: boolean;
     autosaveMs: number;
     pdfMargins: PdfMargins;
@@ -71,12 +73,12 @@
 
 {#if resource}
   {#if resource.visual}
-    <VisualDocumentEditor {initialPoint} bind:this={drawingEditor} {resource} {stylusOnly} {autosaveMs} {pdfMargins} {onExit} {onRawText} onSaved={(saved) => { resource = saved; }} />
+    <VisualDocumentEditor {initialPoint} bind:this={drawingEditor} {resource} {stylusOnly} {autosaveMs} {pdfMargins} {onExit} {onDelete} {onRawText} onSaved={(saved) => { resource = saved; }} />
   {:else if resource.image}
-    <ImageEditor {initialPoint} bind:this={drawingEditor} {resource} {node} {stylusOnly} {autosaveMs} {pdfMargins} {onExit} onSaved={(saved) => { resource = saved; }} />
+    <ImageEditor {initialPoint} bind:this={drawingEditor} {resource} {node} {stylusOnly} {autosaveMs} {pdfMargins} {onExit} {onDelete} onSaved={(saved) => { resource = saved; }} />
   {:else}
   <div class="standalone-drawing-editor" bind:this={editor}>
-  <DrawingEditor {initialPoint} bind:this={drawingEditor} {stylusOnly} {autosaveMs} name={node.name} initial={resource.strokes} initialDraft={hasDrawingDraft(resource)} {onExit} onExport={exportDrawing}
+  <DrawingEditor {initialPoint} bind:this={drawingEditor} {stylusOnly} {autosaveMs} name={node.name} initial={resource.strokes} initialDraft={hasDrawingDraft(resource)} {onExit} {onDelete} onExport={exportDrawing}
     onSave={async (strokes, requestWrite) => { resource = await saveDrawing(resource!, strokes, requestWrite); }}
     onCommit={node.storage === 'github' ? async () => {
       const handle = resource?.handle;

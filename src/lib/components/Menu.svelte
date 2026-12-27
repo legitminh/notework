@@ -42,7 +42,9 @@
         if (content) {
           const caption = content.cloneNode(true) as HTMLElement;
           caption.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
-          button.setAttribute('aria-label', caption.textContent!.trim());
+          // An exit is only a symbol, and Keyflow names it.
+          const name = caption.textContent!.trim();
+          if (name) button.setAttribute('aria-label', name);
         }
         const choice = button.querySelector<HTMLElement>('[data-choice-option]');
         if (choice) button.setAttribute('aria-pressed', choice.dataset.selected ?? 'false');

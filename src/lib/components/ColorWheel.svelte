@@ -15,7 +15,8 @@
 </script>
 
 <script lang="ts">
-  import { HorizontalSlider, NumberBox, TextBox, SubKeyframe, get_input_frame, glide as glideAction, glide_enters_circle, type GlidePoint } from '@legitminh/keyflow';
+  import { onDestroy } from 'svelte';
+  import { HorizontalSlider, NumberBox, TextBox, SubKeyframe, begin_resize_pause, get_input_frame, glide as glideAction, glide_enters_circle, type GlidePoint } from '@legitminh/keyflow';
   import Control from './Control.svelte';
   let { value, onchange, size = 184, glide = false, ink }: {
     value: string; onchange: (hex: string) => void; size?: number;
@@ -143,6 +144,11 @@
     const h = clamp(wh, 0, 1), w = clamp(ww, 0, 1 - h), v = clamp(h + w, 0, 1);
     return [v ? clamp(h / v, 0, 1) : 0, v];
   }
+  // The channel values keep their size while the wheel is dragged, so they cannot wrap the row and move the wheel.
+  let resume: (() => void) | undefined;
+  function hold() { resume ??= begin_resize_pause(); }
+  function letGo() { dragging = undefined; resume?.(); resume = undefined; }
+  onDestroy(letGo);
   function pick(event: PointerEvent | GlidePoint, start = false, follow = false) {
     const rect = wheel.getBoundingClientRect();
     const [px, py] = 'clientX' in event ? [event.clientX, event.clientY] : [event.x, event.y];
@@ -159,6 +165,7 @@
   const glideOptions = $derived({ glide, terminal: glide, frame,
     bind: (from: GlidePoint, to: GlidePoint) => {
       if (dragging || !glide_enters_circle(from, to, wheelCenter(), OUTER)) return false;
+      hold();
       return true;
     },
     drag: (point: GlidePoint) => {
@@ -167,7 +174,7 @@
       pick(point, false, true);
       return true;
     },
-    unbind: () => { dragging = undefined; } });
+    unbind: letGo });
   // Paint ring + triangle into one canvas; repainted only when the hue or size changes.
   $effect(() => {
     const hue = hsv[0], canvas = surface, dpr = Math.max(1, Math.min(3, globalThis.devicePixelRatio || 1));
@@ -204,9 +211,9 @@
   <div class="wheel" bind:this={wheel} style:width={`${SIZE}px`} style:height={`${SIZE}px`} role="slider" tabindex="0"
     use:glideAction={glideOptions}
     aria-label="color wheel: hue ring and saturation/value triangle" aria-valuetext={`hue ${Math.round(hsv[0])}, saturation ${Math.round(hsv[1] * 100)}%, value ${Math.round(hsv[2] * 100)}%`} aria-valuenow={Math.round(hsv[0])}
-    onpointerdown={(event) => { wheel.setPointerCapture(event.pointerId); pick(event, true); }}
+    onpointerdown={(event) => { wheel.setPointerCapture(event.pointerId); hold(); pick(event, true); }}
     onpointermove={(event) => { if (dragging) pick(event); }}
-    onpointerup={() => { dragging = undefined; }}
+    onpointerup={letGo} onpointercancel={letGo} onlostpointercapture={letGo}
     onkeydown={(event) => {
       const step = event.shiftKey ? 10 : 2;
       if (event.key === 'ArrowLeft') commit([(hsv[0] - step + 360) % 360, hsv[1], hsv[2]]);
@@ -230,20 +237,20 @@
     {#if ink}<Control onclick={ink.choose} aria-pressed={ink.active} aria-label="use ink color (follows theme)" {glide} terminal={glide}><span class="ink-mark" aria-hidden="true"></span> ink</Control>{/if}
     <span class="swatch current" style:background={value} aria-hidden="true"></span>
     {#if schema === 'hsv'}
-      <span class="pair"><span class="channel">H</span><NumberBox autoSelectAllContent value={Math.round(hsv[0])} min={0} max={359} step={1} width="4ch" label="hue value" onchange={(hue: number) => commit([hue, hsv[1], hsv[2]])} /></span>
+      <span class="pair"><span class="channel">H</span><NumberBox resizePause autoSelectAllContent value={Math.round(hsv[0])} min={0} max={359} step={1} width="4ch" label="hue value" onchange={(hue: number) => commit([hue, hsv[1], hsv[2]])} /></span>
       <HorizontalSlider {glide} terminal={glide} value={Math.round(hsv[0])} min={0} max={359} step={1} speed={120} label="hue" onchange={(hue: number) => commit([hue, hsv[1], hsv[2]])} />
-      <span class="pair"><span class="channel">S</span><NumberBox autoSelectAllContent value={Math.round(hsv[1] * 100)} min={0} max={100} step={1} width="4ch" label="saturation value" onchange={(sat: number) => commit([hsv[0], sat / 100, hsv[2]])} /></span>
+      <span class="pair"><span class="channel">S</span><NumberBox resizePause autoSelectAllContent value={Math.round(hsv[1] * 100)} min={0} max={100} step={1} width="4ch" label="saturation value" onchange={(sat: number) => commit([hsv[0], sat / 100, hsv[2]])} /></span>
       <HorizontalSlider {glide} terminal={glide} value={Math.round(hsv[1] * 100)} min={0} max={100} step={1} speed={50} label="saturation" onchange={(sat: number) => commit([hsv[0], sat / 100, hsv[2]])} />
-      <span class="pair"><span class="channel">V</span><NumberBox autoSelectAllContent value={Math.round(hsv[2] * 100)} min={0} max={100} step={1} width="4ch" label="value value" onchange={(val: number) => commit([hsv[0], hsv[1], val / 100])} /></span>
+      <span class="pair"><span class="channel">V</span><NumberBox resizePause autoSelectAllContent value={Math.round(hsv[2] * 100)} min={0} max={100} step={1} width="4ch" label="value value" onchange={(val: number) => commit([hsv[0], hsv[1], val / 100])} /></span>
       <HorizontalSlider {glide} terminal={glide} value={Math.round(hsv[2] * 100)} min={0} max={100} step={1} speed={50} label="value" onchange={(val: number) => commit([hsv[0], hsv[1], val / 100])} />
     {:else if schema === 'rgb'}
       {#each ['red', 'green', 'blue'] as channel, index (channel)}
-        <span class="pair"><span class="channel">{channel[0].toUpperCase()}</span><NumberBox autoSelectAllContent value={rgb[index]} min={0} max={255} step={1} width="4ch" label={`${channel} value`} onchange={(next: number) => setRgb(index, next)} /></span>
+        <span class="pair"><span class="channel">{channel[0].toUpperCase()}</span><NumberBox resizePause autoSelectAllContent value={rgb[index]} min={0} max={255} step={1} width="4ch" label={`${channel} value`} onchange={(next: number) => setRgb(index, next)} /></span>
         <HorizontalSlider {glide} terminal={glide} value={rgb[index]} min={0} max={255} step={1} speed={120} label={channel} onchange={(next: number) => setRgb(index, next)} />
       {/each}
     {:else if schema === 'oklch'}
       {#each lchChannels as channel, index (channel.name)}
-        <span class="pair"><span class="channel">{channel.label}</span><NumberBox autoSelectAllContent value={Math.round(lch[index] * channel.scale)} min={0} max={channel.max} step={1} width="4ch" label={`oklch ${channel.name} value`} onchange={(next: number) => setLch(index, next / channel.scale)} /></span>
+        <span class="pair"><span class="channel">{channel.label}</span><NumberBox resizePause autoSelectAllContent value={Math.round(lch[index] * channel.scale)} min={0} max={channel.max} step={1} width="4ch" label={`oklch ${channel.name} value`} onchange={(next: number) => setLch(index, next / channel.scale)} /></span>
         <HorizontalSlider {glide} terminal={glide} value={Math.round(lch[index] * channel.scale)} min={0} max={channel.max} step={1} speed={channel.speed} label={`oklch ${channel.name}`} onchange={(next: number) => setLch(index, next / channel.scale)} />
       {/each}
     {:else}
