@@ -10,9 +10,9 @@ export type CloudStorage = 'gdrive' | 'onedrive';
 export const CLOUD_APPS = {
   google: {
     /** OAuth client of type "Web application", for the web app and PWA. */
-    webClientId: '',
+    webClientId: '889072683172-ivkgj0dkoadn74gij0i3te3bk1ncc79u.apps.googleusercontent.com',
     /** OAuth client of type "Desktop app", for the native app's loopback login. */
-    desktopClientId: ''
+    desktopClientId: '889072683172-6878i8bcaq9a24lsc5nhl620k9apgsdu.apps.googleusercontent.com'
   },
   microsoft: {
     /** Application (client) ID of the Microsoft Entra app registration. */
