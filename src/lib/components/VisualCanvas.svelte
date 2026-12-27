@@ -594,27 +594,48 @@
   // ------------------------------------------------------------------ layers
   const kindLabel = (kind: string) => kind === 'vector' ? 'vector' : kind === 'folder' ? 'folder' : 'raster';
   function layerAction(action: () => unknown) { input.interrupt(); action(); redraw(); }
+  /**
+   * The layer view shows the drawing in the bottom right quarter: the same view at half size about its middle, so
+   * nothing that was in sight is lost. Closing it undoes that, keeping any zoom or pan made meanwhile.
+   */
+  function scaleView(factor: number) {
+    const { zoom, panX, panY, viewportWidth, viewportHeight } = view;
+    void tick().then(() => {
+      if (!viewport || !renderer) return;
+      const width = viewport.clientWidth, height = viewport.clientHeight;
+      if (width < 2 || height < 2) return;
+      renderer.resize(width, height, devicePixelRatio || 1);
+      view.anchor((viewportWidth / 2 - panX) / zoom, (viewportHeight / 2 - panY) / zoom, width / 2, height / 2, zoom * factor);
+      redraw();
+    });
+  }
   function openLayerView() {
     layerViewOpen = true;
-    void tick().then(fit);
+    scaleView(1 / 2);
   }
   function closeLayerView() {
     layerViewOpen = false;
     cancelEffect();
     resumeEditing();
-    void tick().then(fit);
+    scaleView(2);
   }
+  // The single layer beside the drawing is shown in the same view, so the two line up.
+  $effect(() => {
+    void viewVersion;
+    if (!layerViewOpen) return;
+    layerView.zoom = view.zoom; layerView.panX = view.panX; layerView.panY = view.panY;
+    layerRenderer?.request();
+  });
   $effect(() => {
     if (!layerViewOpen || !layerCanvas || !layerViewport) return;
     const previewCanvas = layerCanvas, previewViewport = layerViewport;
     const preview = layerRenderer = new CanvasRenderer(previewCanvas, editor, layerView, {
       nodes: () => editor.activeNode ? [editor.activeNode] : []
     });
-    let initialized = false;
     const resize = new ResizeObserver(() => {
       const width = previewViewport.clientWidth, height = previewViewport.clientHeight;
       preview.resize(width, height, devicePixelRatio || 1);
-      if (!initialized && width > 1 && height > 1) { initialized = true; layerView.fit(); preview.request(); }
+      layerView.zoom = view.zoom; layerView.panX = view.panX; layerView.panY = view.panY; preview.request();
     });
     resize.observe(previewViewport);
     Object.assign(previewViewport, { visualEditor: editor, visualView: layerView });
@@ -1051,56 +1072,58 @@
       {#snippet children()}
         <div class="tool-stream">
             <TreeEditor root={layerTree} selected={activeId} label="layers" name={layerName} bind:moving={layerMoving} disabled={publishing}
-              onselect={(id) => layerAction(() => editor.setActiveLayer(id))} onmove={moveLayerNode}>
+              onselect={(id) => layerAction(() => editor.setActiveLayer(id))} onmove={moveLayerNode}
+              add={[
+                { label: 'layer', run: () => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`)), disabled: nodeCount >= 100 },
+                ...(documentMode ? [{ label: 'vector layer', run: () => layerAction(() => editor.addLayer('vector')), disabled: nodeCount >= 100 }] : []),
+                // A folder starts around the chosen layer, so it is never empty.
+                ...(folders && activeNode && !rootActive ? [{ label: 'folder', run: () => layerAction(() => editor.enfolder(activeNode.id)), disabled: nodeCount >= 100 }] : [])
+              ]}
+              remove={{ label: activeNode && isFolder(activeNode) ? 'folder' : 'layer', run: () => layerAction(() => editor.removeLayer()),
+                disabled: !activeNode || editor.layers.every((layer) => editor.contains(activeNode, layer.id)) }}>
               {#snippet tools()}
-                <Control onclick={() => layerAction(() => editor.addLayer('raster', `layer ${editor.layers.length + 1}`))} disabled={nodeCount >= 100}>add layer</Control>
-                {#if documentMode}<Control onclick={() => layerAction(() => editor.addLayer('vector'))} disabled={nodeCount >= 100}>add vector layer</Control>{/if}
-                <!-- A folder starts around the chosen layer, so it is never empty. -->
-                {#if folders && activeNode && !rootActive}<Control onclick={() => layerAction(() => editor.enfolder(activeNode.id))} disabled={nodeCount >= 100}>+ folder</Control>{/if}
-                <Control onclick={() => layerAction(() => editor.removeLayer())} disabled={!activeNode || editor.layers.every((layer) => editor.contains(activeNode, layer.id))}>{activeNode && isFolder(activeNode) ? 'delete folder' : 'delete layer'}</Control>
                 {#if folderActive && activeNode}<Control onclick={() => layerAction(() => editor.setFolded(activeNode.id, !activeFolded))}>{activeFolded ? 'unfold' : 'fold'}</Control>{/if}
                 {#if !rootActive}<Control onclick={() => layerAction(() => activeNode && editor.updateLayer(activeNode.id, { visible: !activeNode.entry.visible }))}>{activeEntry?.visible ? 'hide layer' : 'show layer'}</Control>{/if}
+                <!-- Everything about the chosen layer is here, above the outline, folding onto new lines. -->
+                {#if activeNode && !rootActive}
+                  <span class="pair"><span class="stream-label">layer opacity</span><NumberBox resizePause bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
+                  <HorizontalSlider glide terminal bind:value={layerOpacity} min={0} max={100} step={1} speed={50} label="layer opacity" />
+                  <ChoiceMenu glide label="blend mode" value={activeEntry?.blend ?? 'normal'} disabled={publishing}
+                    choices={BLEND_MODES.map((mode) => ({ id: mode, label: blendLabel(mode) }))}
+                    onchange={(mode) => { const node = editor.activeNode; if (node && mode !== (node.entry.blend ?? 'normal')) layerAction(() => editor.updateLayer(node.id, { blend: mode as BlendMode })); }} />
+                  {#if folders}
+                    <span class="stream-label">name</span>
+                    <!-- Names never keep leading or trailing spaces: the box re-renders with the trimmed name on every exit. -->
+                    {#key `${activeId}:${nameKey}`}
+                      <TextBox singleLine value={activeEntry?.name ?? ''} label={folderActive ? 'folder name' : 'layer name'} placeholder="unnamed"
+                        onexit={(text) => { const node = editor.activeNode, name = text.trim() || undefined; if (node && name !== node.entry.name) layerAction(() => editor.updateLayer(node.id, { name })); nameKey++; }} />
+                    {/key}
+                    {#if documentMode}<span class="stream-label">{activeEntry?.kind === 'folder' ? 'folder' : activeEntry ? `${activeEntry.file} · ${kindLabel(activeEntry.kind)}` : ''}</span>{/if}
+                  {/if}
+                  {#if effectsAvailable}
+                    {#if documentMode}
+                      {#each nodeEffects as effect, index (index)}
+                        <span class="pair" data-effect={effect.kind}>
+                          <Control onclick={() => editEffect(index)} aria-pressed={effectIndex === index}>edit {effectName(effect.kind)}</Control>
+                          <Control onclick={() => removeEffect(index)} aria-label={`remove ${effectName(effect.kind)}`}>-</Control>
+                        </span>
+                      {/each}
+                    {/if}
+                    <ChoiceMenu label={effectIndex === undefined ? '+ effect' : 'effect'} value={effectKind ?? 'none'} disabled={publishing}
+                      choices={[{ id: 'none', label: 'none' }, ...effectChoices]}
+                      onchange={(kind) => { if (kind === 'none') cancelEffect(); else effectKind = kind as LayerEffectKind; }} />
+                    {#if effectKind}
+                      {@render effectSettings(effectKind)}
+                      <span class="stream-break" aria-hidden="true"></span>
+                      <Control onclick={confirmEffect} disabled={publishing}>{documentMode ? 'confirm effect' : 'apply effect'}</Control>
+                      <Control onclick={cancelEffect}>cancel effect</Control>
+                    {/if}
+                  {:else}
+                    <span class="stream-label">effects apply to raster layers</span>
+                  {/if}
+                {/if}
               {/snippet}
             </TreeEditor>
-          {#if activeNode && !rootActive}
-            <span class="stream-break" aria-hidden="true"></span>
-            <span class="pair"><span class="stream-label">layer opacity</span><NumberBox resizePause bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>
-            <HorizontalSlider glide terminal bind:value={layerOpacity} min={0} max={100} step={1} speed={50} label="layer opacity" />
-            <ChoiceMenu glide label="blend mode" value={activeEntry?.blend ?? 'normal'} disabled={publishing}
-              choices={BLEND_MODES.map((mode) => ({ id: mode, label: blendLabel(mode) }))}
-              onchange={(mode) => { const node = editor.activeNode; if (node && mode !== (node.entry.blend ?? 'normal')) layerAction(() => editor.updateLayer(node.id, { blend: mode as BlendMode })); }} />
-            {#if folders}
-              <span class="stream-label">name</span>
-              <!-- Names never keep leading or trailing spaces: the box re-renders with the trimmed name on every exit. -->
-              {#key `${activeId}:${nameKey}`}
-                <TextBox singleLine value={activeEntry?.name ?? ''} label={folderActive ? 'folder name' : 'layer name'} placeholder="unnamed"
-                  onexit={(text) => { const node = editor.activeNode, name = text.trim() || undefined; if (node && name !== node.entry.name) layerAction(() => editor.updateLayer(node.id, { name })); nameKey++; }} />
-              {/key}
-              {#if documentMode}<span class="stream-label">{activeEntry?.kind === 'folder' ? 'folder' : activeEntry ? `${activeEntry.file} · ${kindLabel(activeEntry.kind)}` : ''}</span>{/if}
-            {/if}
-            <span class="stream-break" aria-hidden="true"></span>
-            {#if effectsAvailable}
-              {#if documentMode}
-                {#each nodeEffects as effect, index (index)}
-                  <span class="pair" data-effect={effect.kind}>
-                    <Control onclick={() => editEffect(index)} aria-pressed={effectIndex === index}>edit {effectName(effect.kind)}</Control>
-                    <Control onclick={() => removeEffect(index)} aria-label={`remove ${effectName(effect.kind)}`}>remove</Control>
-                  </span>
-                {/each}
-              {/if}
-              <ChoiceMenu label={effectIndex === undefined ? 'add effect' : 'effect'} value={effectKind ?? 'none'} disabled={publishing}
-                choices={[{ id: 'none', label: 'none' }, ...effectChoices]}
-                onchange={(kind) => { if (kind === 'none') cancelEffect(); else effectKind = kind as LayerEffectKind; }} />
-              {#if effectKind}
-                {@render effectSettings(effectKind)}
-                <span class="stream-break" aria-hidden="true"></span>
-                <Control onclick={confirmEffect} disabled={publishing}>{documentMode ? 'confirm effect' : 'apply effect'}</Control>
-                <Control onclick={cancelEffect}>cancel effect</Control>
-              {/if}
-            {:else}
-              <span class="stream-label">effects apply to raster layers</span>
-            {/if}
-          {/if}
         </div>
       {/snippet}
     </ToolPane>

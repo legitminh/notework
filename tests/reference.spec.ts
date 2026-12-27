@@ -3,7 +3,7 @@ import { test, expect, type Page, type Locator } from '@playwright/test';
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 async function openDrawing(page: Page, name: string) {
-  await page.goto('/'); await button(page, 'add file/folder').click();
+  await page.goto('/'); await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name); await button(page, 'create visual document').click();
   await page.getByLabel('width in pixels').fill('400'); await page.getByLabel('height in pixels').fill('200'); await button(page, 'create canvas').click();
   await page.locator('.file-navigation-row').filter({ has: button(page, `${name}.visual`) }).locator('[data-action="open"] button').click();

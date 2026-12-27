@@ -91,7 +91,7 @@ test('the diary is added from extensions, logs from its chat box, and shows tagg
   await child(page, 'extension/').click();
   await child(page, 'diary/').click();
   await child(page, 'longformlog/').click();
-  await button(page, 'add file/folder').click();
+  await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('trip');
   await button(page, 'create text file').click();
   await button(page, 'open').click();

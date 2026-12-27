@@ -107,17 +107,15 @@ html.editor-locked, html.editor-locked body { overflow: hidden; overscroll-behav
   flex: none; min-width: 0; background: var(--background); z-index: 2;
 }
 /* Toolbars are only as tall as their buttons: one min-box row, wrapping to another row only when the
-   buttons overflow. No margin below; a hairline separates the toolbar from the scrolling content. */
+   buttons overflow. The buttons stand side by side on their own colors, with no lines around them or the toolbar. */
 .editor-toolbar-slot .editor-controls, .drawing-bar .editor-controls {
-  flex-wrap: wrap; align-content: flex-start; margin: 0; row-gap: 2px; padding-bottom: 2px;
+  flex-wrap: wrap; align-content: flex-start; margin: 0; gap: 2px 4px;
 }
-.editor-toolbar-slot, .standalone-drawing-editor > .drawing-bar { border-bottom: 1px solid color-mix(in srgb, var(--tertiary) 50%, transparent); }
+.editor-toolbar-slot .editor-controls button, .drawing-bar .editor-controls button { border: 0; padding: 0; line-height: var(--min-box); }
 /* While the text takes input the toolbar and its key labels stay out of sight, in place so the text
    does not move. Escape (or the pointer) brings it back. */
 .editor-toolbar-slot > .editor-controls { transition: opacity .12s; }
-.editor-toolbar-slot.typing { border-bottom-color: transparent; }
 .editor-toolbar-slot.typing:not(:hover, :focus-within) > .editor-controls { opacity: 0; }
-.editor-toolbar-slot.typing:hover, .editor-toolbar-slot.typing:focus-within { border-bottom-color: color-mix(in srgb, var(--tertiary) 50%, transparent); }
 .editor-scroll, .standalone-drawing-editor > .drawing-surface {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
@@ -236,8 +234,8 @@ button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-tou
    settings panels use the larger size. */
 .drawing-bar .drawing-menu button { font-size: inherit; }
 .drawing-bar button { line-height: var(--min-box); }
-/* Bordered toolbar buttons subtract their 1px borders so the whole button is one min-box. */
-.drawing-bar .editor-controls button { line-height: var(--tool-line-height); }
+/* With two editors side by side only one shows Escape's keypath; the other's exit would be an empty, zero-wide button. */
+.drawing-bar .editor-controls button[aria-label="finish the transform"]:not(:has(.pending_route, .keyflow-exit-symbol))::before { content: '⎋'; }
 .drawing-tools { flex-wrap: wrap !important; align-items: center; row-gap: 0; }
 .drawing-tools > * { flex: none; }
 .visual-title { font-weight: 600; padding-inline: 4px; display: inline-flex; align-items: center; }
@@ -248,6 +246,18 @@ button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-tou
 .shortcut-sheet.held { visibility: visible; }
 .menu-label { margin: 0; }
 .tool-stream .keyflow-subkeyframe { flex-basis: 100% !important; }
+/* Tool panes scroll only down: a stream is never wider than its pane, so what does not fit folds onto new lines. */
+.drawing-bar .drawing-menu > .subkeyframe-panel > .subkeyframe-viewport { overflow-x: hidden; }
+.tool-stream > *, .tool-stream .keyflow-tree-toolbar > * { max-width: 100%; }
+.tool-stream > .keyflow-tree-editor { flex: 1 1 100%; min-width: 0; }
+/* Above an outline, closed menus take only the room they need, like the tools beside them. */
+.tool-stream .keyflow-tree-toolbar { gap: 0 .6ch; }
+.tool-stream .keyflow-tree-toolbar > * { flex: none; }
+.tool-stream .keyflow-tree-toolbar .keyflow-subkeyframe:not(:has(.subkeyframe-panel)) { flex-basis: auto !important; }
+.tool-stream .keyflow-tree button { max-width: 100%; }
+.tool-stream .keyflow-tree .content { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.tool-stream .stream-label { white-space: normal; overflow-wrap: anywhere; }
+.tool-stream .pair { flex-wrap: wrap; }
 /* Each creation button shares its line with the paths it creates. */
 .creation-option { display: flex; flex-wrap: wrap; align-items: center; column-gap: calc(var(--min-box) / 2); max-width: 100%; }
 .creation-option > .action { flex: none; }

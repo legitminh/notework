@@ -1,6 +1,6 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { rasterPoint } from './raster-helpers';
-import { layerOutline } from './menu-helpers';
+import { layerOutline, layerTool } from './menu-helpers';
 // Nav entries for direct children are labeled "child: <name>".
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
@@ -9,7 +9,7 @@ const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?
 const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 type Editor = { state: { color: string; brush: string; tool: string }; brushSize(kind: string): number; activeLayer: { id: string }; layers: unknown[]; transform?: unknown };
 async function createVisual(page: Page, name: string) {
-  await page.goto('/'); await button(page, 'add file/folder').click();
+  await page.goto('/'); await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await button(page, 'create visual document').click();
   await page.getByLabel('width in pixels').fill('400'); await page.getByLabel('height in pixels').fill('200');
@@ -89,7 +89,7 @@ test('brush: gliding into the color wheel picks a color, and releasing there clo
 test('layer: glide opens the layer pane, and a layer row in its outline chooses the layer', async ({ page }) => {
   const canvas = await createVisual(page, 'glide-layer');
   await button(page, 'layer').click();
-  await button(page, 'add layer').click();
+  await layerTool(page, '+ layer').click();
   await page.keyboard.press('Escape');
   const top = await editor(canvas, (e) => e.activeLayer.id);
   await press(page, button(page, 'layer'));
@@ -168,7 +168,7 @@ test('recent colors list only colors that were drawn with, leaving out the curre
 });
 
 test('svg drawings: glide from a tool into its settings, and releasing on a choice keeps it and closes the menu', async ({ page }) => {
-  await page.goto('/'); await button(page, 'add file/folder').click();
+  await page.goto('/'); await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('glide.svg');
   await button(page, 'create svg file').click();
   await button(page, 'open: glide.svg').click();

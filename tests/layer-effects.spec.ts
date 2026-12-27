@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
+import { layerTool } from './menu-helpers';
 import { rasterPoint, pixel, seedImage } from './raster-helpers';
 import { readFile } from 'node:fs/promises';
 import { unzipSync, strFromU8 } from 'fflate';
@@ -6,7 +7,7 @@ import { unzipSync, strFromU8 } from 'fflate';
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const button = (page: Page, name: string) => page.getByRole('button', { name: entryName(name) });
 async function createVisual(page: Page, name: string) {
-  await page.goto('/'); await button(page, 'add file/folder').click();
+  await page.goto('/'); await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await button(page, 'create visual document').click();
   await page.getByLabel('width in pixels').fill('400'); await page.getByLabel('height in pixels').fill('200');
@@ -31,9 +32,8 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** The layers outline (Keyflow's tree editor): rows are named by their keypath, the layer, ▸ when closed and ✓ when chosen. */
 const layerRows = (page: Page) => page.getByRole('list', { name: 'layers', exact: true });
 const layerRow = (page: Page, label: string) => layerRows(page).getByRole('button', { name: new RegExp(`^(\\S+ )?(move into )?${escaped(label)}( ▸)?( ✓)?$`) });
-const layerTool = (page: Page, label: string) => page.getByRole('toolbar', { name: 'layers tools' }).getByRole('button', { name: new RegExp(`^(\\S+ )?${escaped(label)}$`) });
 const chosenLayer = (page: Page, label: string) => expect(layerRows(page).locator('li[aria-current="true"] > *').first()).toHaveAccessibleName(new RegExp(`${escaped(label)}( ▸)? ✓$`));
-const chooseEffect = (page: Page, label: string) => choose(page, label === 'none' ? 'effect' : 'add effect', label);
+const chooseEffect = (page: Page, label: string) => choose(page, label === 'none' ? 'effect' : '+ effect', label);
 async function line(page: Page, canvas: Locator, y = 100) {
   const from = await rasterPoint(canvas, 100, y), to = await rasterPoint(canvas, 300, y);
   await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(to.x, to.y, { steps: 8 }); await page.mouse.up();
@@ -94,8 +94,8 @@ test('layers form a tree: folders, moves and relocate are saved in the main file
   const canvas = await createVisual(page, 'tree');
   const shape = () => editor(canvas, (e) => JSON.stringify(e.root.map(function shape(node: Node): unknown { return node.children ? { [node.entry.name!]: node.children.map(shape) } : node.entry.name; })));
   await button(page, 'layer').click();
-  await button(page, 'add layer').click();
-  await button(page, 'add layer').click();
+  await layerTool(page, '+ layer').click();
+  await layerTool(page, '+ layer').click();
   await expect.poll(shape).toBe('["Layer 1","layer 2","layer 3"]');
   // A new folder starts around the chosen layer, so it is never empty.
   await layerTool(page, '+ folder').click();
@@ -162,7 +162,7 @@ async function folderSetup(page: Page, name: string) {
   const canvas = await createVisual(page, name);
   await line(page, canvas, 60);
   await button(page, 'layer').click();
-  await button(page, 'add layer').click();
+  await layerTool(page, '+ layer').click();
   await page.keyboard.press('Escape');
   await line(page, canvas, 140);
   await button(page, 'layer').click();
@@ -198,7 +198,7 @@ test('folders and the root: active folder label, no brush, fold, indentation, tr
 
   await layerRow(page, 'root').click();
   await chosenLayer(page, 'root');
-  await expect(button(page, 'delete folder')).toBeDisabled();
+  await expect(layerTool(page, '- folder')).toBeDisabled();
   await expect(layerTool(page, 'move')).toBeDisabled();
   await expect(page.getByRole('slider', { name: 'layer opacity', exact: true })).toHaveCount(0);
 

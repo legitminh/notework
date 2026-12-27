@@ -1,11 +1,12 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
+import { layerTool } from './menu-helpers';
 import { rasterPoint, alpha, seedImage } from './raster-helpers';
 import { unzipSync, strFromU8 } from 'fflate';
 // Nav entries for direct children are labeled "child: <name>".
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const button = (page:Page,name:string) => page.getByRole('button',{ name: entryName(name) });
 async function create(page:Page,name:string) {
-  await page.goto('/'); await button(page,'add file/folder').click();
+  await page.goto('/'); await button(page,'+ file/folder').click();
   await page.getByLabel('name',{exact:true}).fill(name); await button(page,'create visual document').click();
 }
 async function openVisual(page:Page,name:string) {
@@ -16,7 +17,7 @@ async function drag(page:Page,canvas:Locator,points:number[][]) {
   for (const [i,p] of points.entries()) { const at=await rasterPoint(canvas,p[0],p[1]);await page.mouse.move(at.x,at.y,{steps:i?5:1});if(!i)await page.mouse.down(); } await page.mouse.up();
 }
 async function imported(page:Page) {
-  await page.goto('/');await button(page,'add file/folder').click();
+  await page.goto('/');await button(page,'+ file/folder').click();
   await page.getByLabel('name',{exact:true}).fill('pixels.txt');await button(page,'create text file').click();await page.locator('[data-action="open"] button').click();
   const data=await page.evaluate(async()=>{const c=document.createElement('canvas');c.width=400;c.height=200;const ctx=c.getContext('2d')!;ctx.fillStyle='red';ctx.fillRect(0,0,400,200);return [...new Uint8Array(await(await new Promise<Blob>(r=>c.toBlob(b=>r(b!)))).arrayBuffer())]});
   await page.getByLabel('image file to insert').setInputFiles({name:'pixels.png',mimeType:'image/png',buffer:Buffer.from(data)});
@@ -123,7 +124,7 @@ test('ORA uses pixel layers with undo across layer switches and layer operations
   await page.goto('/');await seedImage(page,'layered.ora',400,200);await page.locator('[data-action="open"] button').click();
   const canvas=page.getByRole('img',{name:'drawing canvas for layered.ora'});await expect(canvas.locator('canvas')).toBeVisible();
   await drag(page,canvas,[[50,50],[150,50]]);expect(await alpha(canvas,100,50)).toBe(255);
-  await button(page,'layer').click();await button(page,'add layer').click();await page.keyboard.press('Escape');expect(await alpha(canvas,100,50)).toBe(0);await drag(page,canvas,[[50,100],[150,100]]);
+  await button(page,'layer').click();await layerTool(page, '+ layer').click();await page.keyboard.press('Escape');expect(await alpha(canvas,100,50)).toBe(0);await drag(page,canvas,[[50,100],[150,100]]);
   await button(page,'undo').click();expect(await alpha(canvas,100,100)).toBe(0);await button(page,'undo').click();await expect(canvas.locator('canvas.visual-canvas')).toBeVisible();expect(await canvas.evaluate(node=>(node as unknown as {visualEditor:{layers:unknown[]}}).visualEditor.layers.length)).toBe(1);expect(await alpha(canvas,100,50)).toBe(255);
   await button(page,'undo').click();expect(await alpha(canvas,100,50)).toBe(0);await button(page,'redo').click();expect(await alpha(canvas,100,50)).toBe(255);
 });

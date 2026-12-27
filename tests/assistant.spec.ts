@@ -24,8 +24,8 @@ test('assistant pane uses scoped retrieval and saves loadable conversations', as
     } else await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ message: { role: 'assistant', content: 'the guide says to use home to return to the root [1].' } }) });
   });
   await page.goto('/');
-  await expect(button(page, 'add file/folder')).toBeEnabled();
-  await button(page, 'add file/folder').click();
+  await expect(button(page, '+ file/folder')).toBeEnabled();
+  await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('guide');
   await button(page, 'create text file').click();
   await button(page, 'open').click();

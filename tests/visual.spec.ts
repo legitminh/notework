@@ -1,6 +1,6 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { rasterPoint, alpha } from './raster-helpers';
-import { chosenLayerIndex } from './menu-helpers';
+import { chosenLayerIndex, layerOutline, layerTool } from './menu-helpers';
 // Nav entries for direct children are labeled "child: <name>".
 const entryName = (name: string) => new RegExp(`^(child: )?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 
@@ -12,7 +12,7 @@ async function drag(page: Page, canvas: Locator, points: number[][]) {
   await page.mouse.up();
 }
 async function createVisual(page: Page, name = 'sketch') {
-  await page.goto('/'); await button(page, 'add file/folder').click();
+  await page.goto('/'); await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await expect(page.locator('.creation-option').filter({ has: button(page, 'create visual document') }).getByLabel('path for page text file', { exact: true })).toHaveText(`home/${name}/${name}.visual`);
   await button(page, 'create visual document').click();
@@ -33,7 +33,7 @@ test('visual documents are page folders whose layers are separate assets, and re
   await drag(page, canvas, [[50, 50], [150, 50]]);
   await expect.poll(() => alpha(canvas, 100, 50)).toBe(255);
   await button(page, 'layer').click();
-  await button(page, 'add vector layer').click();
+  await layerTool(page, '+ vector layer').click();
   await page.keyboard.press('Escape');
   await drag(page, canvas, [[50, 120], [150, 120]]);
   expect(await canvas.evaluate((node) => (node as Hooked).visualEditor.layers.map((layer) => layer.entry.kind))).toEqual(['raster', 'vector']);
@@ -103,13 +103,13 @@ test('deleting a layer deletes its file, and undo brings both back', async ({ pa
   const save = () => page.keyboard.press('ControlOrMeta+s');
   await drag(page, canvas, [[50, 50], [150, 50]]);
   await button(page, 'layer').click();
-  await button(page, 'add layer').click();
+  await layerTool(page, '+ layer').click();
   await page.keyboard.press('Escape');
   await drag(page, canvas, [[50, 120], [150, 120]]);
   await save();
   await expect.poll(files).toEqual(['sketch.layer-1.png', 'sketch.layer-2.png', 'sketch.visual']);
   await button(page, 'layer').click();
-  await button(page, 'delete layer').click();
+  await layerTool(page, '- layer').click();
   await page.keyboard.press('Escape');
   await save();
   await expect.poll(files).toEqual(['sketch.layer-1.png', 'sketch.visual']);
@@ -123,7 +123,7 @@ test('deleting a layer deletes its file, and undo brings both back', async ({ pa
   await expect.poll(() => alpha(reopened, 100, 120)).toBe(255);
   // Deleting it again, now that it was loaded from disk, leaves no file or missing entry behind.
   await button(page, 'layer').click();
-  await button(page, 'delete layer').click();
+  await layerTool(page, '- layer').click();
   await page.keyboard.press('Escape');
   await button(page, 'exit').click();
   await button(page, '..').click();
@@ -226,7 +226,7 @@ test('layer tool splits the workspace between its controls, isolated layer, and 
   const closedToolsHeight = (await tools.boundingBox())!.height;
   await drag(page, canvas, [[50, 100], [150, 100]]);
   await button(page, 'layer').click();
-  await button(page, 'add layer').click();
+  await layerTool(page, '+ layer').click();
   const surface = host.locator('.drawing-surface'), isolated = page.getByRole('img', { name: 'active layer preview for layer-view.visual' });
   await expect(isolated).toBeVisible();
   await expect.poll(async () => {
@@ -245,6 +245,51 @@ test('layer tool splits the workspace between its controls, isolated layer, and 
   await page.keyboard.press('Escape');
   await expect(isolated).toHaveCount(0);
   await expect.poll(async () => Math.abs((await tools.boundingBox())!.height - closedToolsHeight)).toBeLessThanOrEqual(2);
+});
+
+test('the layer view shows the same view at half size in both viewports, and closing it goes back', async ({ page }) => {
+  await createVisual(page, 'half');
+  const canvas = await openMain(page, 'half');
+  type View = { zoom: number; viewportWidth: number; viewportHeight: number; toDocument(x: number, y: number): [number, number] };
+  const seen = (view: Locator) => view.evaluate((node) => {
+    const at = (node as unknown as { visualView: View }).visualView, middle = at.toDocument(at.viewportWidth / 2, at.viewportHeight / 2);
+    return [at.zoom, ...middle].map((value) => Math.round(value * 10) / 10);
+  });
+  // Off the default view: zoomed in about a point away from the middle.
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + 30);
+  await page.mouse.wheel(0, -70);
+  await expect.poll(async () => (await seen(canvas))[0]).toBeGreaterThan(1.5);
+  const [zoom, x, y] = await seen(canvas);
+  await button(page, 'layer').click();
+  const isolated = page.getByRole('img', { name: 'active layer preview for half.visual' });
+  for (const view of [canvas, isolated]) await expect.poll(async () => {
+    const [halfZoom, halfX, halfY] = await seen(view);
+    return Math.abs(halfZoom - zoom / 2) <= 0.1 && Math.abs(halfX - x) <= 1 && Math.abs(halfY - y) <= 1;
+  }).toBe(true);
+  // Every layer tool is above the outline.
+  const outline = (await layerOutline(page).boundingBox())!;
+  const lowest = await page.locator('.drawing-menu .tool-stream button').evaluateAll((items) => Math.max(...items.filter((item) => !item.closest('.keyflow-tree')).map((item) => item.getBoundingClientRect().bottom)));
+  expect(lowest).toBeLessThanOrEqual(outline.y + 1);
+  await page.keyboard.press('Escape');
+  await expect(isolated).toHaveCount(0);
+  await expect.poll(() => seen(canvas)).toEqual([zoom, x, y]);
+});
+
+test('the layer pane folds its tools onto new lines and scrolls only down', async ({ page }) => {
+  await createVisual(page, 'fold');
+  await openMain(page, 'fold');
+  await button(page, 'layer').click();
+  for (let i = 0; i < 4; i++) await layerTool(page, '+ layer').click();
+  for (const width of [1000, 500, 380]) {
+    await page.setViewportSize({ width, height: 700 });
+    const pane = page.locator('.drawing-menu > .subkeyframe-panel > .subkeyframe-viewport');
+    await expect.poll(() => pane.evaluate((node) => {
+      const style = getComputedStyle(node), box = node.getBoundingClientRect();
+      const wide = [...node.querySelectorAll('button')].filter((item) => item.getBoundingClientRect().right > box.right + 1);
+      return { x: style.overflowX, y: style.overflowY, wide: wide.length, sideways: node.scrollWidth > node.clientWidth + 1, down: node.scrollHeight > node.clientHeight };
+    })).toEqual({ x: 'hidden', y: 'auto', wide: 0, sideways: false, down: true });
+  }
 });
 
 test('transform tool moves, rotates and asks before keeping content outside the canvas', async ({ page }) => {
@@ -298,7 +343,7 @@ test('transform tool moves, rotates and asks before keeping content outside the 
 test('vector lasso selects strokes fully inside, then Transform moves only them', async ({ page }) => {
   await createVisual(page, 'ink');
   const canvas = await openMain(page, 'ink');
-  await button(page, 'layer').click(); await button(page, 'add vector layer').click(); await page.keyboard.press('Escape');
+  await button(page, 'layer').click(); await layerTool(page, '+ vector layer').click(); await page.keyboard.press('Escape');
   await drag(page, canvas, [[30, 30], [70, 30]]);
   await drag(page, canvas, [[30, 150], [370, 150]]);
   await button(page, 'lasso').click();
@@ -404,7 +449,7 @@ test('exit is a keyboard-routed toolbar button like the other tools', async ({ p
 });
 
 test('a page folder lists its .main.ntw document first, before folders and other files', async ({ page }) => {
-  await page.goto('/'); await button(page, 'add file/folder').click();
+  await page.goto('/'); await button(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill('zeta');
   await button(page, 'create page folder').click();
   await expect(page.getByRole('heading', { name: 'zeta/', exact: true })).toBeVisible();
@@ -429,7 +474,7 @@ test('a page folder lists its .main.ntw document first, before folders and other
 test('document folders have an open action in the nav that opens their main file', async ({ page }) => {
   await createVisual(page, 'poster');
   for (const [label, name] of [['create page folder', 'notes'], ['create folder', 'plain']]) {
-    await page.goto('/'); await button(page, 'add file/folder').click();
+    await page.goto('/'); await button(page, '+ file/folder').click();
     await page.getByLabel('name', { exact: true }).fill(name);
     await button(page, label).click();
     await expect(page.getByRole('heading', { name: `${name}/`, exact: true })).toBeVisible();

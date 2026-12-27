@@ -1808,7 +1808,7 @@
   <meta name="description" content="A local-first network of files, folders, and notes. Navigate your information with Keyflow." />
 </svelte:head>
 
-<Keyflow options={{ storagePrefix: 'notework:keyflow:', minBox: 40, lockstep: false, keys: key_presets.alphanumeric, keypathVisible: 'auto' }}>
+<Keyflow options={{ storagePrefix: 'notework:keyflow:', minBox: 40, lockstep: false, language: 'en', keys: key_presets.alphanumeric, keypathVisible: 'auto' }}>
   <WindowStage>
   <Document scrollKeys={editing && current ? false : {}}>
     <main class="app" class:editing-view={editing && !!current} aria-label="notework" aria-busy={loading}>
@@ -1957,13 +1957,13 @@
                 {#snippet children()}{@render panelContents()}{/snippet}
               </Menu>
               {#if current.kind === 'directory'}
-                <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+                <Action label="+ file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
               {/if}
             {:else}
               <Action label="open assistant" onSelect={openAssistant} disabled={busy || loading} />
               {#if diary.config.installed}<Action label="diary" onSelect={openDiary} disabled={busy || loading || choosing} />{/if}
               <Action label="app settings" onSelect={() => { void showSettings(null); }} disabled={busy || loading} />
-              <Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
+              <Action label="+ file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
             {/if}
           {/snippet}
           {#snippet up()}
@@ -1978,7 +1978,7 @@
           {#snippet find()}
             <!-- While relocating: find the destination, or make one. -->
             <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
-            {#if !current || current.kind === 'directory'}<Action label="add file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />{/if}
+            {#if !current || current.kind === 'directory'}<Action label="+ file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />{/if}
           {/snippet}
           {#snippet row(item, info)}
             <!-- The outline's top is the current place, which the page shows below. -->

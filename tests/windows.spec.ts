@@ -7,7 +7,7 @@ const tools = (page: Page) => page.getByRole('toolbar', { name: 'tabs tools' });
 const named = (text: string) => new RegExp(`^(\\S+ )?${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( ✓)?$`);
 
 async function createFile(page: Page | FrameLocator, name: string) {
-  await action(page, 'add file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await action(page, 'create text file').click();
 }

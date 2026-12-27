@@ -4,7 +4,7 @@ const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.s
 const tools = (page: Page) => page.getByRole('group', { name: 'editor toolbar' });
 
 async function createFile(page: Page, name: string) {
-  await action(page, 'add file/folder').click();
+  await action(page, '+ file/folder').click();
   await page.getByLabel('name', { exact: true }).fill(name);
   await action(page, 'create text file').click();
 }
