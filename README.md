@@ -277,7 +277,7 @@ When you open a document you get one toolbar above the canvas. It holds the **ti
   * **Reset** goes back to how the content was when you chose the tool.
   * If content ends up outside the canvas, leaving the tool asks whether to keep it outside, crop it to the canvas, or keep transforming.
   * The whole transform is one undo step.
-* **Layer**: active layer, add raster or vector layers, delete, show/hide, raise/lower, an opacity slider, and rename. Layer changes are undoable along with painting. Undo stores only the 128 px tiles each operation touched, capped by `history` frames and `history_mb`.
+* **Layer**: active layer, add raster or vector layers, delete, show/hide, raise/lower, an opacity slider, and rename. Layer changes are undoable along with painting. Deleting a layer also deletes its file at the next save (undo writes it again); images you added to the organizer yourself, under other names, are kept. Undo stores only the 128 px tiles each operation touched, capped by `history` frames and `history_mb`.
 * **Brush library:** `app.asset/editor.visual/brushes` is created in native storage at Home the first time you open a visual document, and it's filled with the Krita basic pack. **Import brush…** converts Krita `.kpp`, GIMP `.vbr`, MyPaint `.myb` and `.vbrush` files into the library. Brush references are ordinary file references, so you can move brushes into a cloud folder or a GitHub folder and point documents at them.
 * **Raw text** saves your work, then opens `sketch.visual` in the text editor. **Visual editor** in that toolbar saves the text and returns to the canvas.
 

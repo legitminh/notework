@@ -1,5 +1,5 @@
 import { rasterPoint, pixel as rasterPixel, pageStrokes } from './raster-helpers';
-import { expectLayerCount } from './menu-helpers';
+import { expectLayerCount, layerOutline } from './menu-helpers';
 import { createHash } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { lineStroke, serializeDrawing } from '../src/lib/drawing';
@@ -870,6 +870,39 @@ test('normal folder actions and drawing editing publish to GitHub', async ({ pag
   await expect(action(page, 'open')).toBeVisible();
   await expect.poll(() => repo.content('ink.svg')).toContain('<path ');
   await expect.poll(() => repo.messages.at(-1)).toBe('edit: ink.svg');
+});
+
+test('deleting a layer of a GitHub drawing deletes its published file after the drawing', async ({ page }) => {
+  const layer = await (async () => {
+    await page.goto('/');
+    return Buffer.from(await page.evaluate(async () => {
+      const canvas = document.createElement('canvas'); canvas.width = canvas.height = 20;
+      canvas.getContext('2d')!.fillRect(0, 0, 20, 20);
+      const blob = await new Promise<Blob>((resolve) => canvas.toBlob((value) => resolve(value!), 'image/png'));
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }));
+  })();
+  const repo = await github(page, {
+    'art/art.visual': '\\image_editor_config[width=400, height=200]\n\\image_editor_raster[photo.png, 0, 0, name=photo]\n\\image_editor_raster[art.one.png, 0, 0, name=one]\n\\image_editor_raster[art.two.png, 0, 0, name=two]\n',
+    'art/art.one.png': layer, 'art/art.two.png': layer, 'art/photo.png': layer
+  });
+  await connect(page);
+  await action(page, 'art/').click(); await openNote(page, 'art.visual');
+  await expect(page.getByRole('img', { name: 'drawing canvas for art.visual' }).locator('canvas.visual-canvas')).toBeVisible();
+  const remove = async (name: string) => {
+    await page.getByRole('button', { name: 'layer', exact: true }).click();
+    await layerOutline(page).getByRole('button', { name }).click();
+    await page.getByRole('button', { name: 'delete layer', exact: true }).click();
+    await page.keyboard.press('Escape');
+  };
+  await remove('two'); await remove('photo');
+  await exit(page, 'drawing toolbar').click();
+  await expect.poll(() => repo.messages).toEqual(['edit: art.visual', 'delete: art.two.png']);
+  expect(repo.content('art/art.visual')).not.toContain('art.two.png');
+  expect(repo.bytes('art/art.two.png')).toBeUndefined();
+  expect(repo.bytes('art/art.one.png')).toEqual(layer);
+  // An image added by hand, not named after the drawing, is kept.
+  expect(repo.bytes('art/photo.png')).toEqual(layer);
 });
 
 test('a note and the new files it references publish in one commit', async ({ page }) => {

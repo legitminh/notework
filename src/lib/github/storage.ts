@@ -117,6 +117,8 @@ export interface GitHubSyncJob {
   path: string;
   name: string;
   draft: GitHubDraft;
+  /** Delete the file instead of publishing the draft; `draft.base` is the version to delete. */
+  remove?: boolean;
   text: boolean;
   createTokens: string[];
   createPages: string[];

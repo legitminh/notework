@@ -86,6 +86,52 @@ test('visual documents are page folders whose layers are separate assets, and re
   await expect(page.getByRole('img', { name: 'drawing canvas for sketch.visual' }).locator('canvas.visual-canvas')).toBeVisible();
 });
 
+test('deleting a layer deletes its file, and undo brings both back', async ({ page }) => {
+  await createVisual(page);
+  const canvas = await openMain(page);
+  const files = () => page.evaluate(async () => {
+    const found: string[] = [];
+    const visit = async (folder: FileSystemDirectoryHandle) => {
+      for await (const entry of folder.values()) {
+        if (entry.kind === 'directory') await visit(entry as FileSystemDirectoryHandle);
+        else if (/^sketch\./.test(entry.name)) found.push(entry.name);
+      }
+    };
+    await visit(await navigator.storage.getDirectory());
+    return found.sort();
+  });
+  const save = () => page.keyboard.press('ControlOrMeta+s');
+  await drag(page, canvas, [[50, 50], [150, 50]]);
+  await button(page, 'layer').click();
+  await button(page, 'add layer').click();
+  await page.keyboard.press('Escape');
+  await drag(page, canvas, [[50, 120], [150, 120]]);
+  await save();
+  await expect.poll(files).toEqual(['sketch.layer-1.png', 'sketch.layer-2.png', 'sketch.visual']);
+  await button(page, 'layer').click();
+  await button(page, 'delete layer').click();
+  await page.keyboard.press('Escape');
+  await save();
+  await expect.poll(files).toEqual(['sketch.layer-1.png', 'sketch.visual']);
+  await page.keyboard.press('ControlOrMeta+z');
+  await save();
+  await expect.poll(files).toEqual(['sketch.layer-1.png', 'sketch.layer-2.png', 'sketch.visual']);
+  await button(page, 'exit').click();
+  await button(page, '..').click();
+  const reopened = await openMain(page);
+  expect(await reopened.evaluate((node) => (node as Hooked).visualEditor.layers.map((layer) => layer.missing))).toEqual([false, false]);
+  await expect.poll(() => alpha(reopened, 100, 120)).toBe(255);
+  // Deleting it again, now that it was loaded from disk, leaves no file or missing entry behind.
+  await button(page, 'layer').click();
+  await button(page, 'delete layer').click();
+  await page.keyboard.press('Escape');
+  await button(page, 'exit').click();
+  await button(page, '..').click();
+  await expect(button(page, 'sketch.layer-1.png')).toBeVisible();
+  await expect(page.getByText('sketch.layer-2.png')).toHaveCount(0);
+  expect(await files()).toEqual(['sketch.layer-1.png', 'sketch.visual']);
+});
+
 test('a missing layer file is reported and its reference kept', async ({ page }) => {
   await createVisual(page, 'gaps');
   let canvas = await openMain(page, 'gaps');
