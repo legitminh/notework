@@ -59,8 +59,8 @@ export interface StateNode {
   drawing?: boolean;
   /** Binary media, shown in a read-only viewer. */
   media?: MediaKind;
-  /** Text shown in a read-only viewer, such as a Google Doc. */
-  readOnly?: boolean;
+  /** A Google Doc shown as text. It can be converted to an ordinary text file. */
+  googleDoc?: boolean;
   modified?: number;
   storage: Storage;
   uri: string;
@@ -116,7 +116,7 @@ export class Workspace {
       id: nodeId(sourceId, path), sourceId, path, name: handle.name, kind: handle.kind,
       drawing: this.drawings.has(nodeId(sourceId, path)),
       ...(this.media.has(nodeId(sourceId, path)) ? { media: mediaKind(handle.name) } : {}),
-      ...(handle.kind === 'file' && handle.readOnly ? { readOnly: true } : {}),
+      ...(handle.kind === 'file' && handle.googleDoc ? { googleDoc: true } : {}),
       storage: source.storage ?? 'local',
       uri: source.uri! + (path.length ? '/' + path.map(encodeURIComponent).join('/') : '')
     };

@@ -4,6 +4,7 @@
 import { accountToken, CloudLoginExpired } from './auth';
 import { providerLabel, type CloudConnection, type CloudProvider } from './providers';
 import { DOCX, googleDocText } from './google-docs';
+import { readGoogleDoc, type DocRequest, type EditableDoc } from './google-docs-edit';
 import type { CloudItem } from './storage';
 
 export class CloudApiError extends Error {
@@ -16,6 +17,8 @@ export class CloudApiError extends Error {
       : status === 429 ? `${label} asked Notework to slow down. try again in a minute.`
       : `${label} could not ${action} (HTTP ${status}). try again.`);
   }
+  /** What the service said about the refusal. */
+  detail = '';
   get canReconnect() { return [401, 403].includes(this.status); }
 }
 
@@ -47,6 +50,10 @@ export interface DriveApi {
   folders(parent: string): Promise<FolderChoice[]>;
   /** Kept versions of a file, newest first, where Notework can read them. */
   versions?(id: string): Promise<CloudVersion[]>;
+  /** A document that is edited piece by piece, as text. `doc` is missing when it can only be read, for the reason in `readOnly`. */
+  document?(item: CloudItem): Promise<{ text: string; doc?: EditableDoc; readOnly?: string }>;
+  /** Change a document if it is still at `revision`. Returns the new revision. */
+  editDocument?(id: string, revision: string, requests: DocRequest[]): Promise<string | undefined>;
   downloadVersion?(id: string, version: string): Promise<Blob>;
 }
 
@@ -78,7 +85,11 @@ class Requests {
       });
       response = await request(fresh);
     }
-    if (!response.ok) throw new CloudApiError(response.status, this.provider, action, this.driveId);
+    if (!response.ok) {
+      const error = new CloudApiError(response.status, this.provider, action, this.driveId);
+      error.detail = await response.text().catch(() => '');
+      throw error;
+    }
     return response;
   }
   json<T>(url: string, action: string, init?: Parameters<Requests['send']>[2]) {
@@ -89,6 +100,7 @@ class Requests {
 // ——— Google Drive ———
 
 const DRIVE = 'https://www.googleapis.com/drive/v3';
+const DOCS = 'https://docs.googleapis.com/v1/documents';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
 const GOOGLE_FIELDS = 'id,name,mimeType,parents,size,modifiedTime,headRevisionId,md5Checksum,trashed';
@@ -171,6 +183,21 @@ export class GoogleDrive implements DriveApi {
       }
     }
     return (await this.http.send(`${DRIVE}/files/${encodeURIComponent(item.id)}?alt=media&supportsAllDrives=true`, 'read the file')).blob();
+  }
+  async document(item: CloudItem) {
+    try { return readGoogleDoc(await this.http.json(`${DOCS}/${encodeURIComponent(item.id)}?includeTabsContent=true`, 'read the document')); }
+    catch (error) {
+      if (!(error instanceof CloudApiError && error.status === 403)) throw error;
+      // The Docs API is a separate switch in the Google Cloud project. Until it is on, documents can still be read.
+      const off = /SERVICE_DISABLED|accessNotConfigured/.test(error.detail);
+      return { text: await (await this.download(item)).text(), readOnly: off
+        ? 'read-only until the Google Docs API is turned on in Notework’s Google Cloud project.' : 'Google Docs did not let Notework edit this document.' };
+    }
+  }
+  async editDocument(id: string, revision: string, requests: DocRequest[]) {
+    const { writeControl } = await this.http.json<{ writeControl?: { requiredRevisionId?: string } }>(`${DOCS}/${encodeURIComponent(id)}:batchUpdate`, 'save the document',
+      { method: 'POST', json: { requests, writeControl: { requiredRevisionId: revision } } });
+    return writeControl?.requiredRevisionId;
   }
   async upload(item: CloudItem, blob: Blob) {
     // Drive has no conditional upload. Check the head revision just before writing.

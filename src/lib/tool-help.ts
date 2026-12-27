@@ -7,6 +7,7 @@ export const toolHelp = {
   reconnect: 'ask for access to this resource again, or choose where it went if it moved.',
   github: 'link more repositories, update the token, or disconnect this GitHub connection.',
   rename: (type: ResourceType) => `give this ${type} a new name in its storage. Notework keeps its links and history pointing to it.`,
+  convert: 'replace this Google Doc with an ordinary .ntw file that has the same name and text.',
   relocate: (type: ResourceType) => `move this ${type} into another folder: choose the destination with its choose button. Esc cancels.`,
   delete: (type: ResourceType) => type === 'folder'
     ? 'delete this folder and everything inside it from its storage, after you confirm.'

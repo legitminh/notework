@@ -15,8 +15,9 @@ export interface LocalFile extends HandleBase {
   stat?(): Promise<{ size: number; modified: number }>;
   /** What the file holds when that is known without reading it, where reading it only to list it would download it. */
   readonly known?: 'text' | 'media';
-  /** Can be shown but never saved. */
-  readonly readOnly?: boolean;
+  /** Why this can be shown but not saved. A file may only know after it was read. */
+  readonly readOnly?: string;
+  readonly googleDoc?: boolean;
 }
 export interface LocalDirectory extends HandleBase {
   kind: 'directory';

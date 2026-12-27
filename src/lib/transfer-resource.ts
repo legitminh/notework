@@ -67,7 +67,7 @@ async function transferResourceInternal(workspace: Workspace, source: StateNode,
   const original = await workspace.handle(source.id);
   // This copies and then removes the original, which would leave an exported copy where the Google file was.
   if ((original instanceof CloudFile || original instanceof CloudDirectory) && original.drive.holdsExported(original.id)) {
-    throw new Error(`${original.kind === 'file' ? 'this is' : 'this folder holds'} a Google Docs, Sheets, Slides or Drawings file, which Notework only shows. rename or move it on Google Drive.`);
+    throw new Error(`${original.kind === 'file' ? 'this is' : 'this folder holds'} a Google Docs, Sheets, Slides or Drawings file, which cannot be copied. rename or move it on Google Drive${original.kind === 'file' && original instanceof CloudFile && original.googleDoc ? ', or convert it to .ntw first' : ''}.`);
   }
   const folder = cachedParent as unknown as FileSystemDirectoryHandle | undefined
     ?? await containingFolder(workspace, source, original as LocalFile);

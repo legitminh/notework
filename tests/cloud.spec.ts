@@ -1,12 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
 import { strToU8, zipSync } from 'fflate';
+import { FakeDoc } from './google-docs-fake';
 
 const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
 const editor = (page: Page, file: string) => page.getByRole('textbox', { name: `edit ${file}`, exact: true });
 const exit = (page: Page) => page.getByRole('group', { name: 'editor toolbar' }).getByRole('button', { name: 'exit', exact: true });
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-Match', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS' };
 
-interface Entry { id: string; name: string; parent: string; folder?: boolean; content?: string; version: number; trashed?: boolean; native?: 'document' | 'spreadsheet'; docx?: string }
+interface Entry { id: string; name: string; parent: string; folder?: boolean; content?: string; version: number; trashed?: boolean; native?: 'document' | 'spreadsheet'; docx?: string; /** Without one, the Docs API is off. */ doc?: FakeDoc }
 
 /** A document as Google exports it, with a header that Notework leaves out. */
 function docx(body: string) {
@@ -60,6 +61,20 @@ async function google(page: Page, drive: ReturnType<typeof fakeDrive>) {
     mimeType: entry.folder ? 'application/vnd.google-apps.folder' : entry.native ? `application/vnd.google-apps.${entry.native}` : 'text/plain',
     modifiedTime: new Date(Date.UTC(2026, 0, 1, 0, entry.version)).toISOString(), size: String(entry.content?.length ?? 0),
     ...(entry.folder || entry.native ? {} : { headRevisionId: `rev${entry.version}` }) });
+  await page.route(/^https:\/\/docs\.googleapis\.com\//, async (route) => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    const [, id, update] = /documents\/([^:?]+)(:batchUpdate)?/.exec(request.url())!, { doc } = drive.items.get(id)!;
+    const respond = (json: unknown, status = 200) => route.fulfill({ status, json, headers: cors });
+    if (!doc) return respond({ error: { status: 'PERMISSION_DENIED', details: [{ reason: 'SERVICE_DISABLED' }] } }, 403);
+    if (!update) { drive.reads.push(id); return respond(doc.json()); }
+    const { requests, writeControl } = request.postDataJSON();
+    if (writeControl.requiredRevisionId !== `r${doc.revision}`) return respond({ error: { message: 'stale revision' } }, 400);
+    try { doc.apply(requests); } catch (error) { return respond({ error: { message: String(error) } }, 400); }
+    // Drive tells about the change a moment later.
+    drive.items.get(id)!.version++; drive.changed.push(id);
+    return respond({ writeControl: { requiredRevisionId: `r${doc.revision}` } });
+  });
   await page.route(/^https:\/\/www\.googleapis\.com\//, async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -81,7 +96,7 @@ async function google(page: Page, drive: ReturnType<typeof fakeDrive>) {
     if (path === '/upload/drive/v3/files' && request.method() === 'POST') {
       const body = request.postData() ?? '';
       const metadata = JSON.parse(/\{.*?\}(?=\r\n--)/s.exec(body)![0]) as { name: string; parents: string[] };
-      return respond(file(drive.create({ name: metadata.name, parent: metadata.parents[0], content: '' })));
+      return respond(file(drive.create({ name: metadata.name, parent: metadata.parents[0], content: body.split('\r\n\r\n').at(-1)!.replace(/\r\n--[^\n]*--$/, '') })));
     }
     const revision = /^\/drive\/v3\/files\/([^/]+)\/revisions(?:\/(.+))?$/.exec(path);
     if (revision) {
@@ -287,10 +302,10 @@ test('a Google Doc opens as read-only Notework text with its styles', async ({ p
   await action(page, 'Plan.ntw').click();
   await expect(page.locator('.file-preview')).toContainText('some bold and both not');
   await action(page, 'open').click();
-  await expect(page.getByText('Plan.ntw · read-only')).toBeVisible();
-  const text = page.getByRole('document', { name: 'Plan.ntw' });
-  await expect(text.locator('.cm-line')).toHaveText(['My plan', 'some bold and both not', 'under marked sky red black', '- one', '  - inner', '1. first', '2. second',
-    'see the site (https://example.com/a)', 'a \\alpha path [x', 'a | b', '']);
+  await expect(page.getByText('read-only until the Google Docs API is turned on')).toBeVisible();
+  const text = editor(page, 'Plan.ntw');
+  await expect(text.locator('.cm-line')).toHaveText(['My plan', 'some bold and both not', 'under marked sky red black', '•one', '•inner', '1.first', '2.second',
+    'see the site (https://example.com/a)', 'a α path [x', 'ab', '']);
   await expect(text.locator('.cm-style-bold')).toHaveText(['My plan', 'bold', 'both', 'x']);
   await expect(text.locator('.cm-style-italic')).toHaveText(['both']);
   await expect(text.locator('.cm-style-underline')).toHaveText(['under']);
@@ -300,9 +315,72 @@ test('a Google Doc opens as read-only Notework text with its styles', async ({ p
   await expect(text).not.toContainText('page header');
   await text.click(); await page.keyboard.type('x');
   await expect(text.locator('.cm-line').first()).toHaveText('My plan');
-  await page.getByRole('group', { name: 'viewer toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
+  await exit(page).click();
   await expect(page.getByRole('heading', { name: 'Plan.ntw', exact: true })).toBeVisible();
   expect(drive.writes).toEqual([]);
+});
+
+const planDrive = () => fakeDrive([
+  { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
+  { id: 'DOC', name: 'Plan', parent: 'NOTES', native: 'document', doc: new FakeDoc([
+    { text: ['My plan'], named: 'HEADING_1' }, { text: ['some ', { image: 'cat' }, ['bold', { bold: true }], ' text'] },
+    { text: ['one'], list: 'L' }, { text: ['two'], list: 'L' }, { table: [[['a'], ['b']]] }, { text: ['end'] }]) }
+]);
+
+test('editing a Google Doc sends only the edits, and keeps what Notework does not show', async ({ page }) => {
+  const drive = planDrive(), doc = drive.items.get('DOC')!.doc!;
+  await account(page, 'google');
+  await google(page, drive);
+  await link(page, 'Google Drive', 'Notes');
+  await action(page, 'Plan.ntw').click(); await action(page, 'open').click();
+  const text = editor(page, 'Plan.ntw');
+  await expect(text.locator('.cm-line')).toHaveText(['\\bold[My plan]', 'some bold text', '•one', '•two', 'ab', 'end', '']);
+  await text.press('ControlOrMeta+End'); await page.keyboard.press('ArrowUp'); await page.keyboard.press('End'); await page.keyboard.type(' of it');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.getByText('saved on Google Drive')).toBeVisible();
+  expect(doc.batches).toEqual([[{ insertText: { location: { index: expect.any(Number), tabId: 't.0' }, text: ' of it' } }]]);
+  // Drive then reports this app's own save. It is not mistaken for someone else's.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.keyboard.press('Enter'); await page.keyboard.type('\\bold[new] line');
+  await exit(page).click();
+  await expect(page.getByRole('heading', { name: 'Plan.ntw', exact: true })).toBeVisible();
+  await expect(page.locator('.file-preview')).toContainText('new line');
+  expect(doc.units.filter((unit) => unit.k === 'image')).toHaveLength(1);
+  expect(JSON.stringify(doc.json())).toContain('HEADING_1');
+  expect(drive.writes).toEqual([]);
+
+  // A change made in Google Docs meanwhile is never overwritten.
+  await action(page, 'open').click();
+  await expect(text).toContainText('new line');
+  doc.apply([{ insertText: { location: { index: 1 }, text: 'Their ' } }]);
+  await text.press('ControlOrMeta+End'); await page.keyboard.type('!');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect(page.getByText('changed on Google Drive since you opened it')).toBeVisible();
+  expect(JSON.stringify(doc.json())).toContain('Their My plan');
+  expect(JSON.stringify(doc.json())).not.toContain('line!');
+});
+
+test('a Google Doc converts to a .ntw file in its place', async ({ page }) => {
+  const drive = planDrive();
+  await account(page, 'google');
+  await google(page, drive);
+  await link(page, 'Google Drive', 'Notes');
+  await action(page, 'Plan.ntw').click();
+  await action(page, 'configure file').click();
+  await action(page, 'convert to .ntw').click();
+  const dialog = page.getByRole('dialog', { name: 'convert Plan.ntw?' });
+  expect(drive.items.get('DOC')!.trashed).toBeFalsy();
+  await dialog.getByRole('button', { name: 'convert to .ntw' }).click();
+  await expect(page.getByText('converted Plan.ntw.')).toBeVisible();
+  expect(drive.items.get('DOC')!.trashed).toBe(true);
+  const file = [...drive.items.values()].find((entry) => entry.name === 'Plan.ntw')!;
+  expect(file).toMatchObject({ parent: 'NOTES', content: '\\bold[My plan]\nsome \\bold[bold] text\n\\list.bullet[\n  one\n  two\n]\n\\table 2 [\na, b\n]\nend\n' });
+  await action(page, 'open').click();
+  await editor(page, 'Plan.ntw').press('ControlOrMeta+End'); await page.keyboard.type('more');
+  await exit(page).click();
+  await expect.poll(() => drive.writes.map(({ id }) => id)).toEqual([file.id]);
+  await action(page, 'configure file').click();
+  await expect(action(page, 'convert to .ntw')).toHaveCount(0);
 });
 
 test('the folder picker is a hierarchy with choose beside every folder', async ({ page }) => {

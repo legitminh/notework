@@ -98,7 +98,7 @@
   import { bracketMatching, indentUnit } from '@codemirror/language';
   import { setDiagnostics } from '@codemirror/lint';
   import { closeSearchPanel, openSearchPanel, searchKeymap, highlightSelectionMatches } from '@codemirror/search';
-  import { parentId, ROOT, type Workspace, type StateNode } from '../workspace';
+  import { parentId, ROOT, storageLabel, type Workspace, type StateNode } from '../workspace';
   import { isMissing, type LocalFile } from '../filesystem';
   import { decodedChunks, encodedChunks, inspectTextFile, type TextFormat } from '../text-resource';
   import { writeBrowserContent } from '../browser-documents';
@@ -188,6 +188,8 @@
   let handle: LocalFile;
   let format: TextFormat;
   let loading = $state(true);
+  /** Why this file can be read but not changed. */
+  let readOnly = $state<string>();
   let dirty = $state(false);
   /** The same file open in other tabs: edits pass between them as they are typed. */
   let textLink: ReturnType<typeof textSync> | undefined;
@@ -340,7 +342,7 @@
   }
 
   async function insertDrawing(kind: 'svg' | ImageFormat = 'svg', imported?: File, size?: CanvasSize) {
-    if (!view || saving || githubPublishing || inlineDrawing) return;
+    if (!view || readOnly || saving || githubPublishing || inlineDrawing) return;
     error = '';
     try {
       // Brush explicitly creates a sibling SVG, so acquire directory write access
@@ -883,6 +885,7 @@
         const file = await handle.getFile();
         if (!active) return;
         if (handle instanceof GitHubFile) releaseGitHubFile = handle.repository.retainFile(handle.path, file);
+        readOnly = handle.readOnly;
         const detected = await inspectTextFile(file, workspace.format(node.id));
         if (!detected) throw new Error('this resource is not decodable text.');
         format = detected;
@@ -941,6 +944,7 @@
             isMarkdownName(node.name) ? markdownDisplay() : [blockDisplay(), styleDisplay()],
             pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, catalog, ancestors: [node.id], context: pageContext,
               onOpen: (id, location) => { void followPage(id, location); } }), textLock.of([]),
+            readOnly ? [EditorState.readOnly.of(true), EditorState.changeFilter.of(() => false)] : [],
             wrapLines ? EditorView.lineWrapping : [],
             showLineNumbers ? lineNumbers() : [], showLineIndex ? lineIndex : [], drawSelection(), highlightActiveLine(), history(),
             bracketMatching(), closeBrackets(), highlightSelectionMatches(),
@@ -1061,8 +1065,8 @@
       <Control persistent onclick={() => windowPanes.manage(paneTab ?? HOST_TAB)} aria-label="window management"><Icon name="window-split" /></Control>
       {#if onVisualEditor}<Control onclick={() => { void saveForNavigation().then((saved) => { if (saved) onVisualEditor?.(); }); }} disabled={saving || githubPublishing}>visual editor</Control>{/if}
       <Control aria-keyshortcuts={vimMode ? undefined : 'Control+F'} onclick={find} disabled={loading || githubPublishing}><span class="visually-hidden">find and replace</span><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m14.5 14.5 5 5" /></svg>{#if !vimMode}<span class="shortcut-hint" aria-hidden="true">Ctrl+F</span>{/if}</Control>
-      <Control onclick={() => { choseDrawingFormat = false; rasterFormat = undefined; choosingDrawing = true; formatDialog.showModal(); }} disabled={loading || saving || githubPublishing}>draw…<span class="shortcut-hint" aria-hidden="true">Command+B · SVG</span></Control>
-      <Control onclick={() => imagePicker.click()} disabled={loading || saving || githubPublishing}>insert image</Control>
+      <Control onclick={() => { choseDrawingFormat = false; rasterFormat = undefined; choosingDrawing = true; formatDialog.showModal(); }} disabled={loading || !!readOnly || saving || githubPublishing}>draw…<span class="shortcut-hint" aria-hidden="true">Command+B · SVG</span></Control>
+      <Control onclick={() => imagePicker.click()} disabled={loading || !!readOnly || saving || githubPublishing}>insert image</Control>
       <Control onclick={() => { if (view) foldLine(view); }} disabled={loading || githubPublishing}>fold</Control>
       <Control onclick={() => openExport()} disabled={loading || githubPublishing}>export</Control>
       {#if isTypst && typstRuntime}
@@ -1100,11 +1104,12 @@
     <p class="muted" role="status" aria-live="polite" style:visibility={githubPublishing ? 'hidden' : undefined}>
       {#if loading}loading text…{loadedBytes ? ` ${Math.round(loadedBytes / 1024)} KB` : ''}
       {:else if saving}saving…
+      {:else if readOnly}{readOnly}
       {:else if waitingForPermission}autosave is waiting for write permission; exit to save
       {:else if dirty}unsaved changes
       {:else if githubPending}draft saved in this browser · exit to sync to GitHub
       {:else if !error && node.storage === 'github'}saved on GitHub
-      {:else if !error}saved {node.storage === 'browser' || node.storage === 'native' ? 'in native storage' : 'on your computer'}{/if}
+      {:else if !error}saved {node.storage === 'browser' || node.storage === 'native' ? 'in native storage' : node.storage === 'gdrive' || node.storage === 'onedrive' ? `on ${storageLabel(node.storage)}` : 'on your computer'}{/if}
     </p>
     {#if error}<StorageNotice {error} />{/if}
     <div class="raster-inline-slot" hidden={!inlineDrawing} bind:this={rasterHost}></div>

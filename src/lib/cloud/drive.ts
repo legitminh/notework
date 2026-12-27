@@ -3,7 +3,8 @@
 // contents download on first read and stay cached. Writes go straight to the provider
 // and are refused when the file changed there since this app last read it.
 import type { LocalDirectory, LocalFile, LocalHandle } from '../filesystem';
-import { CloudApiError, driveApi, type DriveApi } from './api';
+import { CloudApiError, CloudChanged, driveApi, type DriveApi } from './api';
+import { editGoogleDoc, type EditableDoc } from './google-docs-edit';
 import { viewedMedia } from '../media';
 import { providerLabel, type CloudConnection } from './providers';
 import { readBlob, readSnapshot, storeBlob, storeSnapshot, type CloudItem, type CloudSnapshot } from './storage';
@@ -19,6 +20,11 @@ const validName = (name: string) => {
 /** Git metadata is never shown, like in every other source. */
 const hidden = (item: CloudItem) => item.name.toLowerCase() === '.git';
 
+/** A Google Doc as this app last read it. */
+interface DocState { version: string; text: string; modified: number; doc?: EditableDoc; readOnly?: string; /** When it was read. */ read: number }
+/** How long a document stays read-only before asking again, in case access was given meanwhile. */
+const ASK_AGAIN = 60_000;
+
 export class CloudDrive {
   readonly root: CloudDirectory;
   private api: DriveApi;
@@ -32,6 +38,8 @@ export class CloudDrive {
   private reads = new Map<string, Promise<Blob>>();
   /** The version of each file this app last read or wrote. A save over any other version is refused. */
   private seen = new Map<string, string>();
+  private docs = new Map<string, DocState>();
+  private docReads = new Map<string, Promise<DocState>>();
   private closed = false;
 
   constructor(readonly id: string, readonly connection: CloudConnection, snapshot?: CloudSnapshot) {
@@ -55,7 +63,7 @@ export class CloudDrive {
     return drive;
   }
 
-  disconnect() { this.closed = true; this.items.clear(); this.reads.clear(); this.seen.clear(); this.index = undefined; this.cursor = ''; }
+  disconnect() { this.closed = true; this.items.clear(); this.reads.clear(); this.seen.clear(); this.docs.clear(); this.index = undefined; this.cursor = ''; }
 
   private install(snapshot: CloudSnapshot) {
     this.items = new Map(snapshot.items.map((item) => [item.id, item]));
@@ -193,10 +201,90 @@ export class CloudDrive {
     await this.ensure();
     const item = this.item(id);
     if (!item || item.folder) throw missing();
+    if (item.exported === 'text') {
+      const { text, modified } = await this.document(item);
+      return new File([text], item.name, { lastModified: modified, type: 'text/plain' });
+    }
     const blob = await this.contents(item);
     this.seen.set(id, item.version);
     // One version always has the same identity, so editors can tell an outside change.
     return new File([blob], item.name, { lastModified: item.modified });
+  }
+
+  /** Why a file cannot be saved here, as far as it is known. */
+  readOnly(id: string) {
+    const exported = this.item(id)?.exported;
+    return exported === 'pdf' ? 'this is a Google file. edit it on Google Drive.' : exported ? this.docs.get(id)?.readOnly : undefined;
+  }
+
+  /** A Google Doc's text. It keeps its date while the text stays the same, so an open editor is told only about real changes. */
+  private document(item: CloudItem, again = false): Promise<DocState> {
+    const known = this.docs.get(item.id);
+    if (!again && known?.version === item.version && (known.doc || Date.now() - known.read < ASK_AGAIN)) return Promise.resolve(known);
+    const reading = !again && this.docReads.get(item.id);
+    if (reading) return reading;
+    const read = (async () => {
+      let next: DocState;
+      try {
+        const { text, doc, readOnly } = await this.api.document!(item);
+        const last = this.docs.get(item.id);
+        // A save finished while this was being read, so this may be the document from before it.
+        if (!again && last && last !== known) return last;
+        next = { version: item.version, text, doc, readOnly, read: Date.now(), modified: last?.text === text ? last.modified : Math.max(item.modified, (last?.modified ?? 0) + 1) };
+        await storeBlob(this.id, item.id, item.version, new Blob([text], { type: 'text/plain' })).catch(() => {});
+      } catch (error) {
+        const cached = !again && await readBlob(this.id, item.id, item.version).catch(() => undefined);
+        if (!cached || error instanceof CloudApiError) throw error;
+        return { version: '', text: await cached.text(), modified: known?.modified ?? item.modified, read: Date.now() };
+      }
+      this.docs.set(item.id, next);
+      return next;
+    })().finally(() => { if (this.docReads.get(item.id) === read) this.docReads.delete(item.id); });
+    this.docReads.set(item.id, read);
+    return read;
+  }
+
+  /** Save text over a Google Doc by sending only what changed, if the document is still the one that was read. */
+  private async writeDocument(item: CloudItem, text: string) {
+    const changed = () => new CloudChanged(this.connection.provider, item.name);
+    let state = this.docs.get(item.id) ?? await this.document(item);
+    for (let attempt = 0; ; attempt++) {
+      if (state.readOnly) throw new Error(state.readOnly);
+      if (!state.doc) throw new Error(`${this.label} is offline. cached files stay readable until you reconnect.`);
+      const requests = editGoogleDoc(state.doc, text);
+      if (!requests.length) return;
+      let revision: string | undefined;
+      try { revision = await this.api.editDocument!(item.id, state.doc.revision, requests); }
+      catch (error) {
+        if (!(error instanceof CloudApiError && error.status === 400)) throw error;
+        // Refused, with nothing applied: either the document is newer, or Google does not allow the edit.
+        const before = state.doc.revision;
+        const { text: read } = state;
+        state = await this.document(item, true);
+        if (state.doc?.revision === before || attempt > 1) throw new Error('Google Docs refused this edit, so nothing was changed. undo the last change, or make it in Google Docs.');
+        if (state.text === read || (state.doc && !editGoogleDoc(state.doc, text).length)) continue;
+        throw changed();
+      }
+      const saved = await this.document(item, true);
+      // Someone else's change arrived right after this save. Saving again would undo it.
+      if (saved.doc && revision && saved.doc.revision !== revision && editGoogleDoc(saved.doc, text).length) throw changed();
+      return;
+    }
+  }
+
+  /** Put a Notework text file with the same words where a Google Doc is, and move the document to the drive's trash. */
+  async convertDocument(id: string) {
+    await this.ensure();
+    const item = this.item(id);
+    if (!item?.parent || item.exported !== 'text') throw missing();
+    if ([...this.items.values()].some((other) => other.id !== id && other.parent === item.parent && other.name === item.name)) throw new Error(`another file here is already named “${item.name}”. rename it first.`);
+    const { text } = await this.document(item, true);
+    const blob = new Blob([text], { type: 'text/plain' });
+    const file = await this.api.createFile(item.parent, item.name, blob);
+    try { await this.api.remove(id); }
+    catch (error) { await this.api.remove(file.id).catch(() => {}); throw error; }
+    this.forget(id); this.docs.delete(id);
+    return this.record(file, blob);
   }
 
   /** Whether an item is, or a folder holds, a Google file. Copying one and removing the original would replace it with an exported copy. */
@@ -246,7 +334,8 @@ export class CloudDrive {
   async write(id: string, blob: Blob) {
     const item = this.item(id);
     if (!item || item.folder) throw missing();
-    if (item.exported) throw new Error('this file is read-only here. edit it on Google Drive.');
+    if (item.exported === 'text') return this.writeDocument(item, await blob.text());
+    if (item.exported) throw new Error(this.readOnly(id));
     // Compare against what this app read, not a newer listing that arrived since.
     const saved = await this.api.upload({ ...item, version: this.seen.get(id) ?? item.version }, blob);
     this.record(saved, blob);
@@ -284,8 +373,10 @@ abstract class CloudHandle {
 export class CloudFile extends CloudHandle implements LocalFile {
   readonly kind = 'file';
   /** Known without reading, so listing a folder does not download every PDF, video and Google Doc in it. */
-  get known() { return this.readOnly && !viewedMedia(this.name) ? 'text' : viewedMedia(this.name) ? 'media' : undefined; }
-  get readOnly() { return !!this.drive.item(this.id)?.exported; }
+  get known() { return this.googleDoc ? 'text' : viewedMedia(this.name) ? 'media' : undefined; }
+  /** A Google Doc: shown as text, and saved by sending only the edits. */
+  get googleDoc() { return this.drive.item(this.id)?.exported === 'text'; }
+  get readOnly() { return this.drive.readOnly(this.id); }
   getFile() { return this.drive.file(this.id); }
   async stat() {
     const item = this.drive.item(this.id);

@@ -7,7 +7,7 @@ Until the IDs are filled in, the Google Drive and OneDrive screens say login is 
 ## Google Drive
 
 1. Open the [Google Cloud console](https://console.cloud.google.com/) and create a project, for example `Notework`.
-2. **APIs & Services → Library**: enable the **Google Drive API**.
+2. **APIs & Services → Library**: enable the **Google Drive API** and the **Google Docs API**. Without the second, Google Docs open read-only.
 3. **Google Auth Platform → Branding**: set the app name, support email, and developer contact. Add `legitminh.github.io` under authorized domains.
 4. **Google Auth Platform → Audience**: choose **External**. Leave the publishing status at **Testing** and add each Google account that will use Notework as a **test user** (up to 100).
 5. **Google Auth Platform → Data Access → Add or remove scopes**: add `https://www.googleapis.com/auth/drive`.

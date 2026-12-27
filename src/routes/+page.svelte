@@ -43,7 +43,6 @@
   import { AUTOSAVE_SECONDS_KEY, DEFAULT_AUTOSAVE_SECONDS, MIN_AUTOSAVE_SECONDS, normalizeAutosaveSeconds, readAutosaveSeconds } from '../lib/autosave-preferences';
   import { createAsset } from '../lib/create-asset';
   import type { AssetType } from '../lib/asset-types';
-  import DocumentViewer from '../lib/components/DocumentViewer.svelte';
   import MediaViewer from '../lib/components/MediaViewer.svelte';
   import TextEditor from '../lib/components/TextEditor.svelte';
   import StandaloneDrawing from '../lib/components/StandaloneDrawing.svelte';
@@ -282,6 +281,9 @@
   let settingsSection = $state<SettingsSection | null>(null);
   let settingsElement = $state<HTMLDivElement>();
   let renameDialog: HTMLDialogElement;
+  let convertDialog: HTMLDialogElement;
+  let convertTarget = $state.raw<StateNode | null>(null);
+  let convertError = $state.raw<unknown>();
   let renameForm: HTMLFormElement;
   let renameName = $state('');
   let renameError = $state.raw<unknown>();
@@ -868,6 +870,30 @@
     renameName = current.name;
     renameError = '';
     renameDialog.showModal();
+  }
+
+  function askConvert() {
+    if (!current?.googleDoc || busy) return;
+    convertTarget = current; convertError = '';
+    convertDialog.showModal();
+  }
+  /** Replace a Google Doc with a .ntw file of the same name, so links to it keep working. */
+  async function convertCurrent() {
+    const node = convertTarget;
+    if (!node || busy || current?.id !== node.id) return;
+    busy = true; convertError = '';
+    refreshVersion++;
+    try {
+      const handle = await workspace.handle(node.id);
+      if (!(handle instanceof CloudFile)) throw new Error('this file is no longer a Google Doc.');
+      await handle.drive.convertDocument(handle.id);
+      workspace.clearCaches(); workspace.revision++;
+      current = await workspace.node(node.id);
+      convertDialog.close();
+      await refresh();
+      message = `converted ${node.name}. the Google Doc is in your Google Drive trash.`;
+    } catch (error) { convertError = error; }
+    finally { busy = false; }
   }
 
   async function renameCurrent() {
@@ -1977,8 +2003,6 @@
         {#key current.uri}
           {#if current.media}
             <MediaViewer bind:this={activeEditor} {workspace} node={current} onExit={exitEditor} />
-          {:else if current.readOnly}
-            <DocumentViewer bind:this={activeEditor} {workspace} node={current} {wrapLines} {prettyFontSize} {prettyMargin} {showLineNumbers} onExit={exitEditor} onOpenReference={(target, location) => { void openLinkedFile(target, location); }} />
           {:else if current.drawing && rawTextId !== id}
             <StandaloneDrawing initialPoint={previewLocation?.id === id && previewLocation.location.kind === 'drawing' ? previewLocation.location.point : undefined} bind:this={activeEditor} {pdfMargins} {stylusOnly} autosaveMs={autosaveSeconds * 1000} {workspace} node={current} onExit={exitDrawing} onDelete={drawingReturn?.drawingId === id ? deleteNoteDrawing : undefined} onMissing={() => { void unavailableCurrent(id, 'missing'); }}
               onRawText={isVisualName(current.name) ? () => { rawTextId = id; } : undefined} />
@@ -2022,6 +2046,9 @@
             {:else if cloudRoot}
               <Action label={`${storageLabel(current.storage)} settings`} onSelect={() => { cloudProvider = current!.storage === 'gdrive' ? 'google' : 'microsoft'; void togglePanel('cloud'); }} disabled={busy || loading} />
             {:else}
+              {#if current.googleDoc && !current.missing}
+                <ToolHelp label="convert to .ntw" text={toolHelp.convert}><Action label="convert to .ntw" onSelect={askConvert} disabled={busy || loading} /></ToolHelp>
+              {/if}
               <ToolHelp label="rename" text={toolHelp.rename(resourceType)}><Action label="rename" onSelect={askRename} disabled={busy || loading || current.missing} /></ToolHelp>
               <ToolHelp label={`delete this ${resourceType}`} text={toolHelp.delete(resourceType)}><Action label={`delete this ${resourceType}`} onSelect={confirmDelete} disabled={busy || !canDeleteCurrent} /></ToolHelp>
             {/if}
@@ -2237,6 +2264,16 @@
     <div class="editor-controls">
       <Control onclick={() => relocateDialog.close()} disabled={busy || loading}>no</Control>
       <Control onclick={finishRelocate} disabled={busy || loading}>yes</Control>
+    </div>
+  </dialog>
+  <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={convertDialog} aria-labelledby="convert-heading"
+    oncancel={(event) => { if (busy) event.preventDefault(); }}>
+    <h2 id="convert-heading">convert {convertTarget?.name}?</h2>
+    <p class="muted">this puts an ordinary .ntw file with the same name and text in place of the Google Doc, and moves the Google Doc to your Google Drive trash. images, comments, headers, fonts, version history and sharing stay only in the trashed document.</p>
+    {#if convertError}<StorageNotice error={convertError} />{/if}
+    <div class="editor-controls">
+      <Control exit aria-label="cancel" onclick={() => convertDialog.close()} disabled={busy || loading} />
+      <Control onclick={convertCurrent} disabled={busy || loading}>convert to .ntw</Control>
     </div>
   </dialog>
   <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={deleteDialog} aria-labelledby="delete-heading"
