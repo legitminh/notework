@@ -3,6 +3,7 @@
 // never pass through the relay or any Notework server.
 import { accountToken, CloudLoginExpired } from './auth';
 import { providerLabel, type CloudConnection, type CloudProvider } from './providers';
+import { DOCX, googleDocText } from './google-docs';
 import type { CloudItem } from './storage';
 
 export class CloudApiError extends Error {
@@ -94,15 +95,21 @@ const GOOGLE_FIELDS = 'id,name,mimeType,parents,size,modifiedTime,headRevisionId
 type GoogleFile = { id: string; name: string; mimeType: string; parents?: string[]; size?: string; modifiedTime?: string;
   headRevisionId?: string; md5Checksum?: string; trashed?: boolean };
 
-/** Google's own formats have no file contents, but Google makes PDFs of these. */
+/** Google's own formats have no file contents, but Google exports these: Docs as text, the others as PDFs. */
 const EXPORTED: Record<string, string> = { document: 'Google Docs', spreadsheet: 'Google Sheets', presentation: 'Google Slides', drawing: 'Google Drawings' };
 const googleApp = (file: GoogleFile) => EXPORTED[/^application\/vnd\.google-apps\.(.+)$/.exec(file.mimeType)?.[1] ?? ''];
 /** Shortcuts, forms and other Google-only types have nothing to show. */
 const googleSupported = (file: GoogleFile) => file.mimeType === FOLDER || !file.mimeType.startsWith('application/vnd.google-apps.') || !!googleApp(file);
+const isDoc = (file: GoogleFile) => googleApp(file) === EXPORTED.document;
+const googleName = (file: GoogleFile) => {
+  if (!googleApp(file)) return file.name;
+  const name = file.name.replace(/[/\\]/g, '-');
+  return isDoc(file) ? `${name}.ntw` : `${name} (${googleApp(file)}).pdf`;
+};
 const googleItem = (file: GoogleFile, parent: string | null = file.parents?.[0] ?? null): CloudItem => ({
-  id: file.id, name: googleApp(file) ? `${file.name.replace(/[/\\]/g, '-')} (${googleApp(file)}).pdf` : file.name, parent, folder: file.mimeType === FOLDER,
+  id: file.id, name: googleName(file), parent, folder: file.mimeType === FOLDER,
   version: file.headRevisionId ?? file.md5Checksum ?? file.modifiedTime ?? '', size: Number(file.size ?? 0),
-  modified: Date.parse(file.modifiedTime ?? '') || 0, ...(googleApp(file) ? { exported: true } : {})
+  modified: Date.parse(file.modifiedTime ?? '') || 0, ...(googleApp(file) ? { exported: isDoc(file) ? 'text' as const : 'pdf' as const } : {})
 });
 const quote = (value: string) => `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 
@@ -154,9 +161,12 @@ export class GoogleDrive implements DriveApi {
   }
   async download(item: CloudItem) {
     if (item.exported) {
-      try { return await (await this.http.send(`${DRIVE}/files/${encodeURIComponent(item.id)}/export?mimeType=${encodeURIComponent('application/pdf')}`, 'read the file')).blob(); }
+      try {
+        const file = await (await this.http.send(`${DRIVE}/files/${encodeURIComponent(item.id)}/export?mimeType=${encodeURIComponent(item.exported === 'text' ? DOCX : 'application/pdf')}`, 'read the file')).blob();
+        return item.exported === 'text' ? new Blob([await googleDocText(file)], { type: 'text/plain' }) : file;
+      }
       catch (error) {
-        if (error instanceof CloudApiError && error.status === 403) throw new Error('Google Drive did not make a PDF of this file. it may be over Google’s 10 MB limit, or its owner may not allow downloads. open it on Google Drive instead.');
+        if (error instanceof CloudApiError && error.status === 403) throw new Error('Google Drive did not export this file. it may be over Google’s 10 MB limit, or its owner may not allow downloads. open it on Google Drive instead.');
         throw error;
       }
     }

@@ -1,11 +1,25 @@
 import { expect, test, type Page } from '@playwright/test';
+import { strToU8, zipSync } from 'fflate';
 
 const action = (page: Page, name: string) => page.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
 const editor = (page: Page, file: string) => page.getByRole('textbox', { name: `edit ${file}`, exact: true });
 const exit = (page: Page) => page.getByRole('group', { name: 'editor toolbar' }).getByRole('button', { name: 'exit', exact: true });
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-Match', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS' };
 
-interface Entry { id: string; name: string; parent: string; folder?: boolean; content?: string; version: number; trashed?: boolean; native?: boolean }
+interface Entry { id: string; name: string; parent: string; folder?: boolean; content?: string; version: number; trashed?: boolean; native?: 'document' | 'spreadsheet'; docx?: string }
+
+/** A document as Google exports it, with a header that Notework leaves out. */
+function docx(body: string) {
+  const w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const level = (index: number, format: string) => `<w:lvl w:ilvl="${index}"><w:numFmt w:val="${format}"/></w:lvl>`;
+  return Buffer.from(zipSync(Object.fromEntries(Object.entries({
+    'word/document.xml': `<?xml version="1.0"?><w:document ${w}><w:body>${body}<w:sectPr><w:headerReference r:id="h"/></w:sectPr></w:body></w:document>`,
+    'word/header1.xml': `<w:hdr ${w}><w:p><w:r><w:t>page header</w:t></w:r></w:p></w:hdr>`,
+    'word/numbering.xml': `<w:numbering ${w}><w:abstractNum w:abstractNumId="0">${level(0, 'bullet')}${level(1, 'bullet')}</w:abstractNum><w:abstractNum w:abstractNumId="1">${level(0, 'decimal')}</w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>`,
+    'word/_rels/document.xml.rels': '<Relationships><Relationship Id="site" Target="https://example.com/a"/></Relationships>'
+  }).map(([name, text]) => [name, strToU8(text)]))));
+}
 
 /** An in-memory drive. `changes` are what the provider's change feed reports next. */
 function fakeDrive(entries: Omit<Entry, 'version'>[]) {
@@ -43,7 +57,7 @@ async function account(page: Page, provider: 'google' | 'microsoft') {
 
 async function google(page: Page, drive: ReturnType<typeof fakeDrive>) {
   const file = (entry: Entry) => ({ id: entry.id, name: entry.name, parents: [entry.parent], trashed: !!entry.trashed,
-    mimeType: entry.folder ? 'application/vnd.google-apps.folder' : entry.native ? 'application/vnd.google-apps.document' : 'text/plain',
+    mimeType: entry.folder ? 'application/vnd.google-apps.folder' : entry.native ? `application/vnd.google-apps.${entry.native}` : 'text/plain',
     modifiedTime: new Date(Date.UTC(2026, 0, 1, 0, entry.version)).toISOString(), size: String(entry.content?.length ?? 0),
     ...(entry.folder || entry.native ? {} : { headRevisionId: `rev${entry.version}` }) });
   await page.route(/^https:\/\/www\.googleapis\.com\//, async (route) => {
@@ -84,6 +98,10 @@ async function google(page: Page, drive: ReturnType<typeof fakeDrive>) {
     if (path.endsWith('/export')) {
       const source = drive.items.get(path.split('/').at(-2)!)!;
       drive.reads.push(source.id);
+      if (source.native === 'document') {
+        expect(url.searchParams.get('mimeType')).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        return route.fulfill({ status: 200, body: docx(source.docx ?? '<w:p><w:r><w:t>plain</w:t></w:r></w:p>'), headers: cors });
+      }
       expect(url.searchParams.get('mimeType')).toBe('application/pdf');
       return route.fulfill({ status: 200, body: source.content ?? '%PDF-1.4', contentType: 'application/pdf', headers: cors });
     }
@@ -158,7 +176,7 @@ test('a Google Drive folder links at home, saves edits, and follows remote chang
     { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
     { id: 'OTHER', name: 'Other', parent: 'ROOT', folder: true },
     { id: 'F1', name: 'hello.ntw', parent: 'NOTES', content: 'from drive' },
-    { id: 'DOC', name: 'Plan', parent: 'NOTES', native: true },
+    { id: 'DOC', name: 'Plan', parent: 'NOTES', native: 'document' },
     { id: 'SUB', name: 'deep', parent: 'NOTES', folder: true },
     { id: 'F2', name: 'inner.ntw', parent: 'SUB', content: 'inner' },
     { id: 'F3', name: 'outside.ntw', parent: 'OTHER', content: 'not linked' }
@@ -186,18 +204,18 @@ test('a Google Drive folder links at home, saves edits, and follows remote chang
   await expect(action(page, 'outside.ntw')).toHaveCount(0);
 });
 
-test('Google Docs appear as read-only PDFs, are read only when opened, and cannot be replaced by a copy', async ({ page }) => {
+test('Google Sheets appear as read-only PDFs, are read only when opened, and cannot be replaced by a copy', async ({ page }) => {
   const drive = fakeDrive([
     { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
-    { id: 'DOC', name: 'Plan 1/2', parent: 'NOTES', native: true },
+    { id: 'DOC', name: 'Plan 1/2', parent: 'NOTES', native: 'spreadsheet' },
     { id: 'FILM', name: 'film.mp4', parent: 'NOTES', content: 'x' },
     { id: 'SUB', name: 'deep', parent: 'NOTES', folder: true },
-    { id: 'DOC2', name: 'Inner', parent: 'SUB', native: true }
+    { id: 'DOC2', name: 'Inner', parent: 'SUB', native: 'document' }
   ]);
   await account(page, 'google');
   await google(page, drive);
   await link(page, 'Google Drive', 'Notes');
-  const plan = 'Plan 1-2 (Google Docs).pdf';
+  const plan = 'Plan 1-2 (Google Sheets).pdf';
   await expect(action(page, plan)).toBeVisible();
   await expect(action(page, 'film.mp4')).toBeVisible();
   expect(drive.reads).toEqual([]);
@@ -221,12 +239,12 @@ test('Google Docs appear as read-only PDFs, are read only when opened, and canno
 test('a folder linked before Google Docs were shown lists them after an update', async ({ page }) => {
   const drive = fakeDrive([
     { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
-    { id: 'DOC', name: 'Plan', parent: 'NOTES', native: true }
+    { id: 'DOC', name: 'Plan', parent: 'NOTES', native: 'document' }
   ]);
   await account(page, 'google');
   await google(page, drive);
   await link(page, 'Google Drive', 'Notes');
-  await expect(action(page, 'Plan (Google Docs).pdf')).toBeVisible();
+  await expect(action(page, 'Plan.ntw')).toBeVisible();
   // Put back what the earlier version saved: no Google files and no listing version.
   await page.goto('about:blank');
   await page.route('**/blank-for-test', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
@@ -242,7 +260,49 @@ test('a folder linked before Google Docs were shown lists them after an update',
   }));
   await page.goto('/');
   await action(page, 'Notes/').click();
-  await expect(action(page, 'Plan (Google Docs).pdf')).toBeVisible();
+  await expect(action(page, 'Plan.ntw')).toBeVisible();
+});
+
+test('a Google Doc opens as read-only Notework text with its styles', async ({ page }) => {
+  const run = (text: string, style = '') => `<w:r><w:rPr>${style}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const p = (content: string, style = '') => `<w:p><w:pPr>${style}</w:pPr>${content}</w:p>`;
+  const item = (id: number, level: number) => `<w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${id}"/></w:numPr>`;
+  const drive = fakeDrive([
+    { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
+    { id: 'DOC', name: 'Plan', parent: 'NOTES', native: 'document', docx: [
+      p(run('My plan'), '<w:pStyle w:val="Heading1"/>'),
+      p(run('some ') + run('bo', '<w:b w:val="1"/>') + run('ld', '<w:b w:val="1"/>') + run(' and ') + run('both', '<w:b w:val="1"/><w:i w:val="1"/>') + run(' ') + run('not', '<w:b w:val="0"/>')),
+      p(run('under', '<w:u w:val="single"/>') + run(' ') + run('marked', '<w:shd w:val="clear" w:fill="ffff00"/>') + run(' ') + run('sky', '<w:shd w:val="clear" w:fill="9be7ff"/>') + run(' ') + run('red', '<w:color w:val="cc0000"/>') + run(' ') + run('black', '<w:color w:val="000000"/>')),
+      p(run('one'), item(1, 0)), p(run('inner'), item(1, 1)), p(run('first'), item(2, 0)), p(run('second'), item(2, 0)),
+      p(run('see ') + `<w:hyperlink r:id="site">${run('the site', '<w:color w:val="1155cc"/><w:u w:val="single"/>')}</w:hyperlink>`),
+      p(run('a \\alpha path') + run(' [x', '<w:b/>')),
+      `<w:tbl><w:tr><w:tc>${p(run('a'))}</w:tc><w:tc>${p(run('b'))}</w:tc></w:tr></w:tbl>`
+    ].join('') }
+  ]);
+  await account(page, 'google');
+  await google(page, drive);
+  await link(page, 'Google Drive', 'Notes');
+  await expect(action(page, 'Plan.ntw')).toBeVisible();
+  expect(drive.reads).toEqual([]);
+  await action(page, 'Plan.ntw').click();
+  await expect(page.locator('.file-preview')).toContainText('some bold and both not');
+  await action(page, 'open').click();
+  await expect(page.getByText('Plan.ntw · read-only')).toBeVisible();
+  const text = page.getByRole('document', { name: 'Plan.ntw' });
+  await expect(text.locator('.cm-line')).toHaveText(['My plan', 'some bold and both not', 'under marked sky red black', '- one', '  - inner', '1. first', '2. second',
+    'see the site (https://example.com/a)', 'a \\alpha path [x', 'a | b', '']);
+  await expect(text.locator('.cm-style-bold')).toHaveText(['My plan', 'bold', 'both', 'x']);
+  await expect(text.locator('.cm-style-italic')).toHaveText(['both']);
+  await expect(text.locator('.cm-style-underline')).toHaveText(['under']);
+  await expect(text.locator('.cm-style-highlight')).toHaveText(['marked', 'sky']);
+  await expect(text.locator('.cm-style-color')).toHaveText(['red']);
+  await expect(text.locator('.cm-style-color')).toHaveCSS('color', 'rgb(204, 0, 0)');
+  await expect(text).not.toContainText('page header');
+  await text.click(); await page.keyboard.type('x');
+  await expect(text.locator('.cm-line').first()).toHaveText('My plan');
+  await page.getByRole('group', { name: 'viewer toolbar' }).getByRole('button', { name: 'exit', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Plan.ntw', exact: true })).toBeVisible();
+  expect(drive.writes).toEqual([]);
 });
 
 test('the folder picker is a hierarchy with choose beside every folder', async ({ page }) => {

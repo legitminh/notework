@@ -59,6 +59,8 @@ export interface StateNode {
   drawing?: boolean;
   /** Binary media, shown in a read-only viewer. */
   media?: MediaKind;
+  /** Text shown in a read-only viewer, such as a Google Doc. */
+  readOnly?: boolean;
   modified?: number;
   storage: Storage;
   uri: string;
@@ -114,6 +116,7 @@ export class Workspace {
       id: nodeId(sourceId, path), sourceId, path, name: handle.name, kind: handle.kind,
       drawing: this.drawings.has(nodeId(sourceId, path)),
       ...(this.media.has(nodeId(sourceId, path)) ? { media: mediaKind(handle.name) } : {}),
+      ...(handle.kind === 'file' && handle.readOnly ? { readOnly: true } : {}),
       storage: source.storage ?? 'local',
       uri: source.uri! + (path.length ? '/' + path.map(encodeURIComponent).join('/') : '')
     };
@@ -208,7 +211,8 @@ export class Workspace {
         return;
       }
       this.drawings.delete(id);
-      if (handle.viewed) { this.media.add(id); return; }
+      if (handle.known === 'media') { this.media.add(id); return; }
+      if (handle.known === 'text') { this.media.delete(id); return; }
       const format = await inspectText(handle, this.formats.get(id) ?? this.data.formats?.[id]);
       // Text is decided by content: a PDF's text source stays text. Binary media are shown read-only.
       if (format) { this.media.delete(id); this.setFormat(id, format); return; }
@@ -502,7 +506,7 @@ export class Workspace {
       const resource = resources.get(id);
       // Images, video and audio have no text to search; a PDF may be text source.
       const kind = resource && mediaKind(resource.handle.name);
-      if (resource?.handle.kind === 'file' && !resource.handle.viewed && !imageFormat(resource.handle.name) && (!kind || kind === 'pdf')) {
+      if (resource?.handle.kind === 'file' && resource.handle.known !== 'media' && !imageFormat(resource.handle.name) && (!kind || kind === 'pdf')) {
         const { source, path, handle } = resource;
         // Unvalidated metadata stays out of the shared, validated node cache.
         files.push({ node: { id, sourceId: source.id, path, name: handle.name, kind: 'file',

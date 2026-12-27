@@ -161,8 +161,14 @@ export async function captureDisplay(host: HTMLElement, background: string, sign
     const style = getComputedStyle(element);
     if (style.display === 'none' || style.visibility === 'hidden') continue;
     if (element instanceof HTMLElement && !transparent(style.backgroundColor) && style.backgroundColor !== pageBackground) {
-      const rect = element.getBoundingClientRect();
-      if (rect.width && rect.height) boxes.push({ ...at(rect), width: rect.width, height: rect.height, color: style.backgroundColor });
+      // Text that wraps has one box on each row.
+      for (const rect of style.display === 'inline' ? element.getClientRects() : [element.getBoundingClientRect()]) {
+        if (rect.width && rect.height) boxes.push({ ...at(rect), width: rect.width, height: rect.height, color: style.backgroundColor });
+      }
+    }
+    if (element.classList.contains('cm-style-underline')) {
+      const thickness = Math.max(1, parseFloat(style.fontSize) / 16);
+      for (const rect of element.getClientRects()) if (rect.width) boxes.push({ x: at(rect).x, y: at(rect).y + rect.height - thickness * 2, width: rect.width, height: thickness, color: style.color });
     }
     if (element instanceof HTMLImageElement && element.complete) {
       const rect = element.getBoundingClientRect();

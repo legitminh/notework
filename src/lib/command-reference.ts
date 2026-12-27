@@ -3,6 +3,7 @@
 import { directiveReference } from './command-completion';
 import { symbolShorthands } from './symbol-shorthand';
 import { visualReference } from './visual-embeds';
+import { styleReference } from './text-styles';
 import { functionReference } from './functions';
 
 export const COMMANDS_FILE = 'notework.commands.ntw';
@@ -23,6 +24,8 @@ export function commandSections() {
       entries: directiveReference.map(({ usage, detail, nextLine }) => [usage, detail + (nextLine ? ' (applies to the lines after it)' : '')]) },
     { title: 'visuals', about: 'visuals can go anywhere in a line. a URL (https://…) works in place of a file.',
       entries: visualReference.map(({ usage, detail }) => [usage, detail]) },
+    { title: 'text styles', about: 'styles can go anywhere in a line and inside each other, e.g. \\bold[\\italic[text]].',
+      entries: styleReference.map(({ usage, detail }) => [usage, detail]) },
     { title: 'functions', about: 'functions can go anywhere in a document.',
       entries: functionReference.map(({ usage, detail }) => [usage, detail]) },
     { title: 'anywhere in a line', about: '',
@@ -54,7 +57,7 @@ const literal = (text: string) => text.replace(/\\(?=[A-Za-z])/g, '\\\\');
 export function commandReferenceDocument() {
   return ['\\pretty', 'Notework commands',
     '  every \\ command a document can use. agents connected over MCP receive this same list.',
-    ...commandSections().flatMap(({ title, about, entries }) => ['', `  ${title}`, ...(about ? [`    ${about}`] : []),
+    ...commandSections().flatMap(({ title, about, entries }) => ['', `  ${title}`, ...(about ? [`    ${literal(about)}`] : []),
       // A bullet first, so a usage such as \tag[…] or \pretty is never itself a directive line.
       ...entries.map(([usage, detail]) => `    · ${literal(usage)}: ${literal(detail)}`)]),
     ''].join('\n');

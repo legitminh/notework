@@ -8,8 +8,8 @@ import { viewedMedia } from '../media';
 import { providerLabel, type CloudConnection } from './providers';
 import { readBlob, readSnapshot, storeBlob, storeSnapshot, type CloudItem, type CloudSnapshot } from './storage';
 
-/** 2: Google Docs, Sheets, Slides and Drawings are listed. */
-const LISTING = 2;
+/** 2: Google Sheets, Slides and Drawings are listed as PDFs. 3: Google Docs are listed as .ntw text. */
+const LISTING = 3;
 const missing = () => new DOMException('the cloud item is no longer present.', 'NotFoundError');
 const wrongKind = () => new DOMException('a different kind of cloud item has this name.', 'TypeMismatchError');
 const validName = (name: string) => {
@@ -199,7 +199,7 @@ export class CloudDrive {
     return new File([blob], item.name, { lastModified: item.modified });
   }
 
-  /** Whether an item is, or a folder holds, a Google file. Copying one and removing the original would replace it with a PDF. */
+  /** Whether an item is, or a folder holds, a Google file. Copying one and removing the original would replace it with an exported copy. */
   holdsExported(id: string) {
     if (this.item(id)?.exported) return true;
     return [...this.items.values()].some((item) => item.exported && this.path(id, item.id) !== null);
@@ -283,8 +283,9 @@ abstract class CloudHandle {
 
 export class CloudFile extends CloudHandle implements LocalFile {
   readonly kind = 'file';
-  /** Known by name, so listing a folder does not download every PDF, video and recording in it. */
-  get viewed() { return viewedMedia(this.name); }
+  /** Known without reading, so listing a folder does not download every PDF, video and Google Doc in it. */
+  get known() { return this.readOnly && !viewedMedia(this.name) ? 'text' : viewedMedia(this.name) ? 'media' : undefined; }
+  get readOnly() { return !!this.drive.item(this.id)?.exported; }
   getFile() { return this.drive.file(this.id); }
   async stat() {
     const item = this.drive.item(this.id);

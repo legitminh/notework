@@ -65,7 +65,7 @@ async function transferResourceInternal(workspace: Workspace, source: StateNode,
     ...(target?.storage === 'local' && selected ? [requireWrite(selected as unknown as FileSystemDirectoryHandle)] : [])
   ]);
   const original = await workspace.handle(source.id);
-  // This copies and then removes the original, which would leave a PDF where the Google file was.
+  // This copies and then removes the original, which would leave an exported copy where the Google file was.
   if ((original instanceof CloudFile || original instanceof CloudDirectory) && original.drive.holdsExported(original.id)) {
     throw new Error(`${original.kind === 'file' ? 'this is' : 'this folder holds'} a Google Docs, Sheets, Slides or Drawings file, which Notework only shows. rename or move it on Google Drive.`);
   }

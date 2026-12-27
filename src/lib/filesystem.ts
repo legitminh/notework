@@ -13,8 +13,10 @@ export interface LocalFile extends HandleBase {
   getFile(): Promise<File>;
   /** Size and modification time without the contents, where `getFile` would read the whole file. */
   stat?(): Promise<{ size: number; modified: number }>;
-  /** Media shown by its name alone, where reading it only to list it would download it. */
-  readonly viewed?: boolean;
+  /** What the file holds when that is known without reading it, where reading it only to list it would download it. */
+  readonly known?: 'text' | 'media';
+  /** Can be shown but never saved. */
+  readonly readOnly?: boolean;
 }
 export interface LocalDirectory extends HandleBase {
   kind: 'directory';

@@ -89,13 +89,20 @@ const visualCommands: readonly EditorCommand[] = [
   { name: 'inline', detail: 'place a visual in the line like a large character', placement: 'brackets', inline: true },
   { name: 'func', detail: 'define a function: \\func[name params][body]', placement: 'brackets', inline: true }
 ];
+const styleCommands: readonly EditorCommand[] = [
+  { name: 'bold', detail: 'bold text', placement: 'brackets', inline: true },
+  { name: 'italic', detail: 'italic text', placement: 'brackets', inline: true },
+  { name: 'underline', detail: 'underlined text', placement: 'brackets', inline: true },
+  { name: 'highlight', detail: 'highlighted text: \\highlight[text] or \\highlight[text, #9be7ff]', placement: 'brackets', inline: true },
+  { name: 'color', detail: 'colored text: \\color[text, red]', placement: 'brackets', inline: true }
+];
 /** Sizes, offered only as the second part of \width[…, size] or \height[…, size]. */
 const sizeCommands: readonly EditorCommand[] = [
   { name: 'minbox', detail: 'min-boxes', placement: 'brackets' }, { name: 'px', detail: 'pixels', placement: 'brackets' },
   { name: 'em', detail: 'text size', placement: 'brackets' }, { name: 'cm', detail: 'centimeters', placement: 'brackets' },
   { name: 'inch', detail: 'inches', placement: 'brackets' }
 ];
-const commands: readonly EditorCommand[] = [...directives, ...visualCommands, ...sizeCommands, ...Array.from(symbolShorthands, ([name, symbol]) => ({ name, detail: symbol }))];
+const commands: readonly EditorCommand[] = [...directives, ...visualCommands, ...styleCommands, ...sizeCommands, ...Array.from(symbolShorthands, ([name, symbol]) => ({ name, detail: symbol }))];
 
 /** How each editor directive is written, for people and agents: `\tag[…]`, or `\pretty` before the lines it formats. */
 export const directiveReference = directives.map(({ name, detail, targets, placement, example }) => ({

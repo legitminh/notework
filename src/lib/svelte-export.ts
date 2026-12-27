@@ -15,6 +15,7 @@ import { onlineUrl, onlineKindFromName } from './online-resources';
 import { loadDrawingReference } from './drawing-files';
 import { canvasBlob, composite } from './images';
 import { mediaKind } from './media';
+import { lineStyles, styleCss } from './text-styles';
 import { findMainFile, isMainName, withoutNtw } from './notework-files';
 import { decodedChunks, inspectTextFile } from './text-resource';
 import type { LocalFile } from './filesystem';
@@ -119,8 +120,17 @@ export async function exportSvelte(workspace: Workspace, target: StateNode, cata
     };
     const line = (markup: string) => out.push(`${'  '.repeat(open + 1)}${markup}`);
 
-    /** A line's text with its visuals as images. */
-    async function inline(raw: string) {
+    /** A line's text with its styles as spans and its visuals as images. */
+    async function inline(raw: string): Promise<string> {
+      let result = '', position = 0;
+      for (const item of markdown ? [] : lineStyles(raw)) {
+        result += await visuals(raw.slice(position, item.from)) + `<span style=${literal(styleCss(item))}>${await inline(raw.slice(item.textFrom, item.textTo))}</span>`;
+        position = item.to;
+      }
+      return result + await visuals(raw.slice(position));
+    }
+
+    async function visuals(raw: string) {
       let result = '', position = 0;
       for (const visual of lineVisuals(raw)) {
         result += await links(raw.slice(position, visual.from)) + await visualMarkup(visual);

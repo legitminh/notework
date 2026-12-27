@@ -12,8 +12,8 @@ export interface CloudItem {
   version: string;
   size: number;
   modified: number;
-  /** A Google Docs, Sheets, Slides or Drawings file, read as a PDF that Google makes. It cannot be written or copied back. */
-  exported?: boolean;
+  /** A Google file: Docs are read as Notework text; Sheets, Slides and Drawings as a PDF that Google makes. It cannot be written or copied back. */
+  exported?: 'text' | 'pdf';
 }
 /** `format` is the listing's version; an older one is listed again in full. */
 export interface CloudSnapshot { rootName: string; cursor: string; items: CloudItem[]; format?: number }
@@ -78,7 +78,11 @@ export const readAccount = (provider: CloudProvider) => get<CloudAccount>(`accou
 export const storeAccount = (provider: CloudProvider, account?: CloudAccount) => put(`account:${provider}`, account);
 export const readSnapshot = (id: string) => get<CloudSnapshot>(`snapshot:${id}`);
 export const storeSnapshot = (id: string, snapshot: CloudSnapshot) => put(`snapshot:${id}`, snapshot);
-export const readBlob = (id: string, item: string, version: string) => get<Blob>(`blob:${id}:${item}:${version}`);
+/** The cached copy, read into memory: a stored blob whose data was lost fails here, and callers fetch the file again. */
+export const readBlob = async (id: string, item: string, version: string) => {
+  const blob = await get<Blob>(`blob:${id}:${item}:${version}`);
+  return blob && new Blob([await blob.arrayBuffer()], { type: blob.type });
+};
 /** Keep only the newest cached version of each file. */
 export async function storeBlob(id: string, item: string, version: string, blob: Blob) {
   await removePrefix([`blob:${id}:${item}:`]);
