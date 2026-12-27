@@ -12,8 +12,11 @@ export interface CloudItem {
   version: string;
   size: number;
   modified: number;
+  /** A Google Docs, Sheets, Slides or Drawings file, read as a PDF that Google makes. It cannot be written or copied back. */
+  exported?: boolean;
 }
-export interface CloudSnapshot { rootName: string; cursor: string; items: CloudItem[] }
+/** `format` is the listing's version; an older one is listed again in full. */
+export interface CloudSnapshot { rootName: string; cursor: string; items: CloudItem[]; format?: number }
 export interface CloudAccount {
   provider: CloudProvider;
   id: string;

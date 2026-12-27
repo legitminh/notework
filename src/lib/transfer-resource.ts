@@ -7,6 +7,7 @@ import { Workspace, ROOT, appOwned, nodeId, type StateNode } from './workspace';
 import { appBucket } from './create-asset';
 import { isNativeApp } from './native-fs';
 import { GitHubDirectory, GitHubFile, withGitHubRepositories, type GitHubRepository } from './github/repository';
+import { CloudDirectory, CloudFile } from './cloud/drive';
 import { GitHubWriteUncertain } from './github/api';
 import { cleanFilename, invalidFilenameMessage } from './filenames';
 import { remapAgentAccess } from './agent-settings';
@@ -64,6 +65,10 @@ async function transferResourceInternal(workspace: Workspace, source: StateNode,
     ...(target?.storage === 'local' && selected ? [requireWrite(selected as unknown as FileSystemDirectoryHandle)] : [])
   ]);
   const original = await workspace.handle(source.id);
+  // This copies and then removes the original, which would leave a PDF where the Google file was.
+  if ((original instanceof CloudFile || original instanceof CloudDirectory) && original.drive.holdsExported(original.id)) {
+    throw new Error(`${original.kind === 'file' ? 'this is' : 'this folder holds'} a Google Docs, Sheets, Slides or Drawings file, which Notework only shows. rename or move it on Google Drive.`);
+  }
   const folder = cachedParent as unknown as FileSystemDirectoryHandle | undefined
     ?? await containingFolder(workspace, source, original as LocalFile);
   if (source.storage === 'local' && !cachedParent) await requireWrite(folder);

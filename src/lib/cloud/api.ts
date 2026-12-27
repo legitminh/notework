@@ -94,12 +94,15 @@ const GOOGLE_FIELDS = 'id,name,mimeType,parents,size,modifiedTime,headRevisionId
 type GoogleFile = { id: string; name: string; mimeType: string; parents?: string[]; size?: string; modifiedTime?: string;
   headRevisionId?: string; md5Checksum?: string; trashed?: boolean };
 
-/** Docs, Sheets, shortcuts and other Google-only types have no file contents to edit. */
-const googleSupported = (file: GoogleFile) => file.mimeType === FOLDER || !file.mimeType.startsWith('application/vnd.google-apps.');
+/** Google's own formats have no file contents, but Google makes PDFs of these. */
+const EXPORTED: Record<string, string> = { document: 'Google Docs', spreadsheet: 'Google Sheets', presentation: 'Google Slides', drawing: 'Google Drawings' };
+const googleApp = (file: GoogleFile) => EXPORTED[/^application\/vnd\.google-apps\.(.+)$/.exec(file.mimeType)?.[1] ?? ''];
+/** Shortcuts, forms and other Google-only types have nothing to show. */
+const googleSupported = (file: GoogleFile) => file.mimeType === FOLDER || !file.mimeType.startsWith('application/vnd.google-apps.') || !!googleApp(file);
 const googleItem = (file: GoogleFile, parent: string | null = file.parents?.[0] ?? null): CloudItem => ({
-  id: file.id, name: file.name, parent, folder: file.mimeType === FOLDER,
+  id: file.id, name: googleApp(file) ? `${file.name.replace(/[/\\]/g, '-')} (${googleApp(file)}).pdf` : file.name, parent, folder: file.mimeType === FOLDER,
   version: file.headRevisionId ?? file.md5Checksum ?? file.modifiedTime ?? '', size: Number(file.size ?? 0),
-  modified: Date.parse(file.modifiedTime ?? '') || 0
+  modified: Date.parse(file.modifiedTime ?? '') || 0, ...(googleApp(file) ? { exported: true } : {})
 });
 const quote = (value: string) => `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 
@@ -150,6 +153,13 @@ export class GoogleDrive implements DriveApi {
     }
   }
   async download(item: CloudItem) {
+    if (item.exported) {
+      try { return await (await this.http.send(`${DRIVE}/files/${encodeURIComponent(item.id)}/export?mimeType=${encodeURIComponent('application/pdf')}`, 'read the file')).blob(); }
+      catch (error) {
+        if (error instanceof CloudApiError && error.status === 403) throw new Error('Google Drive did not make a PDF of this file. it may be over Google’s 10 MB limit, or its owner may not allow downloads. open it on Google Drive instead.');
+        throw error;
+      }
+    }
     return (await this.http.send(`${DRIVE}/files/${encodeURIComponent(item.id)}?alt=media&supportsAllDrives=true`, 'read the file')).blob();
   }
   async upload(item: CloudItem, blob: Blob) {

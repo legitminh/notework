@@ -30,8 +30,8 @@ importers:
         specifier: ^6.43.15
         version: 6.43.15
       '@legitminh/keyflow':
-        specifier: github:legitminh/keyflow#0e228b3c5d50f289bd2f4b1e24a5e3d09d605bc3
-        version: https://codeload.github.com/legitminh/keyflow/tar.gz/0e228b3c5d50f289bd2f4b1e24a5e3d09d605bc3(svelte@5.57.3(@typescript-eslint/types@8.71.0))
+        specifier: github:legitminh/keyflow#72998282e2d4f041d011a2ba03c98e7a0e328d6b
+        version: https://codeload.github.com/legitminh/keyflow/tar.gz/72998282e2d4f041d011a2ba03c98e7a0e328d6b(svelte@5.57.3(@typescript-eslint/types@8.71.0))
       '@pdf-lib/fontkit':
         specifier: 1.1.1
         version: 1.1.1
@@ -127,9 +127,9 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/0e228b3c5d50f289bd2f4b1e24a5e3d09d605bc3':
-    resolution: {gitHosted: true, integrity: sha512-11UroSBBc892pSEInNpshl/ERcn/FXe6gakgMDP3Tfd3jT9POaKM6jNlhWWHQa2+bTmaGs5SFIYqpx6CPrWIYA==, tarball: https://codeload.github.com/legitminh/keyflow/tar.gz/0e228b3c5d50f289bd2f4b1e24a5e3d09d605bc3}
-    version: 0.40.0
+  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/72998282e2d4f041d011a2ba03c98e7a0e328d6b':
+    resolution: {gitHosted: true, integrity: sha512-Movt3mUOvVY9hm6quSXcTrdZ1aX77xjfbX09rjd3YxzGXvH0scHzBbeQyuh8a+/cp57OX0diJVLukIC12IfE8Q==, tarball: https://codeload.github.com/legitminh/keyflow/tar.gz/72998282e2d4f041d011a2ba03c98e7a0e328d6b}
+    version: 0.40.1
     engines: {node: '>=22'}
     peerDependencies:
       svelte: ^5.56.10
@@ -725,7 +725,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/0e228b3c5d50f289bd2f4b1e24a5e3d09d605bc3(svelte@5.57.3(@typescript-eslint/types@8.71.0))':
+  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/72998282e2d4f041d011a2ba03c98e7a0e328d6b(svelte@5.57.3(@typescript-eslint/types@8.71.0))':
     dependencies:
       svelte: 5.57.3(@typescript-eslint/types@8.71.0)
 

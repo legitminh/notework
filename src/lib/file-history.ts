@@ -28,7 +28,8 @@ export const githubHistory = (repository: GitHubRepository, path: string): FileH
 const DRIVE_PAGE = 30;
 /** Versions of a Google Drive file. OneDrive files have none here yet. */
 export function driveHistory({ drive, id }: CloudFile): FileHistory | undefined {
-  if (!drive.keepsVersions) return undefined;
+  // Google serves versions of its own formats only as edits on its site.
+  if (!drive.keepsVersions || drive.item(id)?.exported) return undefined;
   // Drive's order is not documented, so the whole list is read before it is shown newest first.
   let all: Promise<FileVersion[]> | undefined;
   return {

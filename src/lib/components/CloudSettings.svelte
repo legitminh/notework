@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { TreeEditor, tree_find, tree_parent, tree_update, type TreeNode } from '@legitminh/keyflow';
   import Control from './Control.svelte';
   import StorageNotice from './StorageNotice.svelte';
   import type { Source } from '../workspace';
   import { cloudLoginUnavailable, CloudLoginExpired, forgetCloudAccount, savedCloudAccount, startCloudLogin } from '../cloud/auth';
-  import { CloudApiError, driveApi, type FolderChoice } from '../cloud/api';
+  import { CloudApiError, driveApi } from '../cloud/api';
   import { providerLabel, type CloudConnection, type CloudProvider } from '../cloud/providers';
   import type { CloudAccount } from '../cloud/storage';
 
@@ -19,12 +20,14 @@
   let account = $state<CloudAccount>();
   let working = $state(false);
   let loginError = $state<unknown>();
-  /** The folders opened so far, from the drive's top folder down. */
-  let trail = $state<FolderChoice[]>([]);
-  let folders = $state<FolderChoice[]>();
+  /** The drive's folders. One without `children` has not been opened yet. */
+  interface FolderNode extends TreeNode { name: string; children?: FolderNode[] }
+  let tree = $state.raw<FolderNode>();
+  /** The folder opened last. It and the folders around it show what they hold. */
+  let opened = $state('');
   let driveId = $state<string>();
+  let linking = $state('');
 
-  const here = $derived(trail.at(-1));
   const linked = $derived(new Set(sources.map(({ cloud }) => cloud?.rootId)));
 
   onMount(async () => {
@@ -38,25 +41,34 @@
     catch (cause) {
       loginError = cause;
       // The saved login is gone; offer to log in again instead of a list that can't load.
-      if (cause instanceof CloudLoginExpired || (cause instanceof CloudApiError && cause.status === 401)) { account = undefined; trail = []; folders = undefined; }
+      if (cause instanceof CloudLoginExpired || (cause instanceof CloudApiError && cause.status === 401)) { account = undefined; tree = undefined; }
     }
     finally { working = false; }
+  }
+
+  async function load(id: string): Promise<FolderNode[]> {
+    return (await driveApi({ provider, driveId }).folders(id)).map((folder) => ({ ...folder, branch: true }));
   }
 
   function openTop() {
     return guard(async () => {
       const top = await driveApi({ provider }).item('root');
       driveId = top.driveId;
-      trail = [{ id: top.id, name: top.name }];
-      folders = await driveApi({ provider, driveId }).folders(top.id);
+      tree = { id: top.id, name: top.name, children: await load(top.id) };
+      opened = top.id;
     });
   }
 
-  function open(index: number, folder?: FolderChoice) {
+  /** Open a folder in place, or close the one opened last. */
+  function open(id: string) {
+    if (working || !tree) return;
+    if (id === opened) { opened = tree_parent(tree, id)?.id ?? id; return; }
+    if (tree_find(tree, id)?.children) { opened = id; return; }
     return guard(async () => {
-      const next = folder ? [...trail.slice(0, index + 1), folder] : trail.slice(0, index + 1);
-      folders = await driveApi({ provider, driveId }).folders(next.at(-1)!.id);
-      trail = next;
+      const children = await load(id);
+      if (!tree) return;
+      tree = tree_update(tree, id, (folder) => ({ ...folder, children }));
+      opened = id;
     });
   }
 
@@ -73,13 +85,14 @@
   async function logOut() {
     if (!confirm(`log out of ${label} in Notework? linked folders stop syncing until you log in again.`)) return;
     await forgetCloudAccount(provider);
-    account = undefined; trail = []; folders = undefined;
+    account = undefined; tree = undefined;
   }
 
-  async function link() {
-    if (!account || !here || busy) return;
-    const whole = trail.length === 1;
-    await onLink({ provider, account: account.id, rootId: here.id, driveId, name: here.name, ...(whole ? { whole } : {}) });
+  async function choose({ id, name }: FolderNode) {
+    if (!account || busy || working) return;
+    linking = name;
+    try { await onLink({ provider, account: account.id, rootId: id, driveId, name, ...(id === tree?.id ? { whole: true } : {}) }); }
+    finally { linking = ''; }
   }
 </script>
 
@@ -100,27 +113,32 @@
       <Control class="small-button" onclick={() => { void logOut(); }} disabled={working || busy}>log out</Control>
     </div>
     <h3>choose what to link</h3>
-    {#if trail.length}
-      <nav class="trail" aria-label="folder path">
-        {#each trail as folder, index (folder.id)}
-          {#if index}<span aria-hidden="true">/</span>{/if}
-          <Control class="small-button" onclick={() => { void open(index); }} disabled={working || index === trail.length - 1}>{folder.name}</Control>
-        {/each}
-      </nav>
-      <Control onclick={() => { void link(); }} disabled={busy || working || !here || linked.has(here.id)}>
-        {here && linked.has(here.id) ? `${here.name} is linked` : trail.length === 1 ? `link whole ${label}` : `link ${here?.name}`}
-      </Control>
-      {#if folders?.length}
-        <div class="folder-list" role="group" aria-label={`folders in ${here?.name}`}>
-          {#each folders as folder (folder.id)}
-            <Control class="folder" onclick={() => { void open(trail.length - 1, folder); }} disabled={working}>{folder.name}/</Control>
-          {/each}
-        </div>
-      {:else if folders}
-        <p class="muted">{here?.name} has no folders.</p>
-      {/if}
+    <p class="muted">open a folder to see the folders in it. choose links that folder and everything inside it.</p>
+    {#if tree}
+      <div class="folder-tree">
+        <TreeEditor root={tree} selected={opened} onselect={open} onmove={() => {}} move_tool={false} depth={1} name={(folder) => folder.name} disabled={working || busy} label={`${label} folders`}>
+          {#snippet tools()}
+            <Control onclick={() => { void openTop(); }} disabled={working || busy}>refresh list</Control>
+          {/snippet}
+          {#snippet row(folder, info)}
+            <div class="file-navigation-row">
+              <div class="action">
+                <Control aria-label={linked.has(folder.id) ? `${folder.name} is linked` : `choose ${folder.name}`} onclick={() => { void choose(folder); }}
+                  disabled={working || busy || linked.has(folder.id)}>{linked.has(folder.id) ? 'linked' : 'choose'}</Control>
+              </div>
+              <div class="action">
+                <Control aria-label={`${folder.name}/`} onclick={info.choose} disabled={info.disabled}>{folder.name}/{#if info.collapsed}<span aria-hidden="true"> ▸</span>{/if}</Control>
+              </div>
+            </div>
+            {#if info.selected && !folder.children?.length}<p class="muted">no folders inside.</p>{/if}
+          {/snippet}
+        </TreeEditor>
+      </div>
+    {:else}
+      <Control onclick={() => { void openTop(); }} disabled={working || busy}>refresh list</Control>
     {/if}
-    <Control onclick={() => { void (here ? open(trail.length - 1) : openTop()); }} disabled={working || busy}>refresh list</Control>
+    {#if linking}<p class="muted" role="status">linking {linking}. a large folder can take a while to list…</p>
+    {:else if working}<p class="muted" role="status">loading folders…</p>{/if}
   {/if}
   {#if loginError}<StorageNotice error={loginError} />{/if}
   <p class="muted">your {label} login is saved in this app so it can sync next time. Notework sends it only to {provider === 'google' ? 'Google' : 'Microsoft'} and its login relay, and file contents go only between this app and {label}.</p>
@@ -138,6 +156,6 @@
 </section>
 
 <style>
-  .trail { display: flex; flex-wrap: wrap; align-items: center; gap: .25em; margin-block: .5em; }
-  .folder-list { display: grid; gap: .25em; margin-block: .5em; }
+  .folder-tree { margin-block: .5em; overflow-wrap: anywhere; }
+  .folder-tree .muted { margin: 0; }
 </style>

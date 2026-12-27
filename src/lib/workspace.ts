@@ -208,6 +208,7 @@ export class Workspace {
         return;
       }
       this.drawings.delete(id);
+      if (handle.viewed) { this.media.add(id); return; }
       const format = await inspectText(handle, this.formats.get(id) ?? this.data.formats?.[id]);
       // Text is decided by content: a PDF's text source stays text. Binary media are shown read-only.
       if (format) { this.media.delete(id); this.setFormat(id, format); return; }
@@ -501,7 +502,7 @@ export class Workspace {
       const resource = resources.get(id);
       // Images, video and audio have no text to search; a PDF may be text source.
       const kind = resource && mediaKind(resource.handle.name);
-      if (resource?.handle.kind === 'file' && !imageFormat(resource.handle.name) && (!kind || kind === 'pdf')) {
+      if (resource?.handle.kind === 'file' && !resource.handle.viewed && !imageFormat(resource.handle.name) && (!kind || kind === 'pdf')) {
         const { source, path, handle } = resource;
         // Unvalidated metadata stays out of the shared, validated node cache.
         files.push({ node: { id, sourceId: source.id, path, name: handle.name, kind: 'file',

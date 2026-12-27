@@ -11,12 +11,14 @@ interface Entry { id: string; name: string; parent: string; folder?: boolean; co
 function fakeDrive(entries: Omit<Entry, 'version'>[]) {
   const items = new Map<string, Entry>(entries.map((entry) => [entry.id, { ...entry, version: 1 }]));
   const changed: string[] = [];
+  /** Files whose contents were downloaded or exported. */
+  const reads: string[] = [];
   const writes: { id: string; body: string; precondition?: string }[] = [];
   /** Kept versions of files. One without content is refused, like one not marked keep forever. */
   const revisions = new Map<string, { id: string; minute: number; content?: string }[]>();
   let next = 100;
   return {
-    items, writes, changed, revisions,
+    items, reads, writes, changed, revisions,
     edit(id: string, content: string) { const item = items.get(id)!; item.content = content; item.version++; changed.push(id); },
     add(entry: Omit<Entry, 'version'>) { items.set(entry.id, { ...entry, version: 1 }); changed.push(entry.id); },
     create(entry: Omit<Entry, 'version' | 'id'>) { const id = `new${++next}`; items.set(id, { ...entry, id, version: 1 }); return items.get(id)!; },
@@ -79,6 +81,12 @@ async function google(page: Page, drive: ReturnType<typeof fakeDrive>) {
       const found = kept.find(({ id }) => id === revision[2]);
       return found?.content === undefined ? respond({}, found ? 403 : 404) : route.fulfill({ status: 200, body: found.content, headers: cors });
     }
+    if (path.endsWith('/export')) {
+      const source = drive.items.get(path.split('/').at(-2)!)!;
+      drive.reads.push(source.id);
+      expect(url.searchParams.get('mimeType')).toBe('application/pdf');
+      return route.fulfill({ status: 200, body: source.content ?? '%PDF-1.4', contentType: 'application/pdf', headers: cors });
+    }
     const id = decodeURIComponent(path.split('/').at(-1)!);
     const entry = drive.items.get(id);
     if (!entry) return respond({}, 404);
@@ -88,6 +96,7 @@ async function google(page: Page, drive: ReturnType<typeof fakeDrive>) {
       return respond(file(entry));
     }
     if (request.method() === 'PATCH') { entry.trashed = true; return respond({ id }); }
+    if (url.searchParams.get('alt') === 'media') drive.reads.push(id);
     if (url.searchParams.get('alt') === 'media') return route.fulfill({ status: 200, body: entry.content ?? '', headers: cors });
     return respond(file(entry));
   });
@@ -139,13 +148,12 @@ async function link(page: Page, provider: string, folder: string) {
   await action(page, 'app settings').click(); await action(page, 'link resource').click();
   await action(page, provider).click();
   await expect(page.getByText('logged in as person@example.com')).toBeVisible();
-  await page.getByRole('button', { name: `${folder}/`, exact: true }).click();
-  await page.getByRole('button', { name: `link ${folder}`, exact: true }).click();
+  await page.getByRole('button', { name: `choose ${folder}`, exact: true }).click();
   await expect(action(page, `${folder}/`)).toBeEnabled();
   await action(page, `${folder}/`).click();
 }
 
-test('a Google Drive folder links at home, hides Google-only files, saves edits, and follows remote changes', async ({ page }) => {
+test('a Google Drive folder links at home, saves edits, and follows remote changes', async ({ page }) => {
   const drive = fakeDrive([
     { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
     { id: 'OTHER', name: 'Other', parent: 'ROOT', folder: true },
@@ -160,7 +168,6 @@ test('a Google Drive folder links at home, hides Google-only files, saves edits,
   await link(page, 'Google Drive', 'Notes');
   await expect(action(page, 'hello.ntw')).toBeVisible();
   await expect(action(page, 'deep/')).toBeVisible();
-  await expect(action(page, 'Plan')).toHaveCount(0);
 
   await action(page, 'hello.ntw').click();
   await action(page, 'open').click();
@@ -177,6 +184,99 @@ test('a Google Drive folder links at home, hides Google-only files, saves edits,
   await expect(action(page, 'added.ntw')).toBeVisible();
   await expect(action(page, 'elsewhere.ntw')).toHaveCount(0);
   await expect(action(page, 'outside.ntw')).toHaveCount(0);
+});
+
+test('Google Docs appear as read-only PDFs, are read only when opened, and cannot be replaced by a copy', async ({ page }) => {
+  const drive = fakeDrive([
+    { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
+    { id: 'DOC', name: 'Plan 1/2', parent: 'NOTES', native: true },
+    { id: 'FILM', name: 'film.mp4', parent: 'NOTES', content: 'x' },
+    { id: 'SUB', name: 'deep', parent: 'NOTES', folder: true },
+    { id: 'DOC2', name: 'Inner', parent: 'SUB', native: true }
+  ]);
+  await account(page, 'google');
+  await google(page, drive);
+  await link(page, 'Google Drive', 'Notes');
+  const plan = 'Plan 1-2 (Google Docs).pdf';
+  await expect(action(page, plan)).toBeVisible();
+  await expect(action(page, 'film.mp4')).toBeVisible();
+  expect(drive.reads).toEqual([]);
+  // Renaming copies and removes the original, so it is refused before anything changes, for the folder around one too.
+  for (const [name, folder] of [[plan, false], ['deep/', true]] as const) {
+    await action(page, name).click();
+    await action(page, `configure ${folder ? 'folder' : 'file'}`).click(); await action(page, 'rename').click();
+    const dialog = page.getByRole('dialog', { name: `rename ${folder ? 'folder' : 'file'}`, exact: true });
+    await dialog.getByRole('textbox').fill(folder ? 'other' : 'other.pdf');
+    await dialog.getByRole('button', { name: 'rename and update links', exact: true }).click();
+    await expect(dialog).toContainText('rename or move it on Google Drive');
+    await page.reload(); await action(page, 'Notes/').click();
+  }
+  expect(drive.items.size).toBe(5); expect([...drive.items.values()].some((item) => item.trashed)).toBe(false);
+  await action(page, plan).click(); await action(page, 'open').click();
+  await expect(page.getByText(`${plan} · read-only`)).toBeVisible();
+  await expect.poll(() => drive.reads).toContain('DOC');
+  expect(drive.reads).not.toContain('FILM'); expect(drive.writes).toEqual([]);
+});
+
+test('a folder linked before Google Docs were shown lists them after an update', async ({ page }) => {
+  const drive = fakeDrive([
+    { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
+    { id: 'DOC', name: 'Plan', parent: 'NOTES', native: true }
+  ]);
+  await account(page, 'google');
+  await google(page, drive);
+  await link(page, 'Google Drive', 'Notes');
+  await expect(action(page, 'Plan (Google Docs).pdf')).toBeVisible();
+  // Put back what the earlier version saved: no Google files and no listing version.
+  await page.goto('about:blank');
+  await page.route('**/blank-for-test', (route) => route.fulfill({ contentType: 'text/html', body: '' }));
+  await page.goto('/blank-for-test');
+  await page.evaluate(() => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open('notework-cloud', 1);
+    request.onsuccess = () => {
+      const tx = request.result.transaction('data', 'readwrite'), store = tx.objectStore('data');
+      const cursor = store.openCursor(IDBKeyRange.bound('snapshot:', 'snapshot:~'));
+      cursor.onsuccess = () => { const { rootName, cursor: at } = cursor.result!.value; cursor.result!.update({ rootName, cursor: at, items: [] }); };
+      tx.oncomplete = () => { request.result.close(); resolve(); }; tx.onabort = () => reject(tx.error);
+    };
+  }));
+  await page.goto('/');
+  await action(page, 'Notes/').click();
+  await expect(action(page, 'Plan (Google Docs).pdf')).toBeVisible();
+});
+
+test('the folder picker is a hierarchy with choose beside every folder', async ({ page }) => {
+  const drive = fakeDrive([
+    { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
+    { id: 'OTHER', name: 'Other', parent: 'ROOT', folder: true },
+    { id: 'SUB', name: 'deep', parent: 'NOTES', folder: true },
+    { id: 'F2', name: 'inner.ntw', parent: 'SUB', content: 'inner' }
+  ]);
+  await account(page, 'google');
+  await google(page, drive);
+  await page.reload();
+  await action(page, 'app settings').click(); await action(page, 'link resource').click(); await action(page, 'Google Drive').click();
+  const tree = page.getByRole('list', { name: 'Google Drive folders' });
+  const button = (name: string) => tree.getByRole('button', { name, exact: true });
+  for (const name of ['my drive', 'Notes', 'Other']) {
+    const choose = (await button(`choose ${name}`).boundingBox())!, folder = (await button(`${name}/`).boundingBox())!;
+    expect(choose.x + choose.width).toBeLessThanOrEqual(folder.x); expect(Math.abs(choose.y - folder.y)).toBeLessThan(4);
+  }
+  // Folders open in place, under their parent, and close again.
+  await button('Notes/').click();
+  await expect(tree.locator('[data-tree-node="NOTES"] [data-tree-node="SUB"]')).toBeVisible();
+  await expect(button('Other/')).toBeVisible();
+  await button('Notes/').click(); await expect(button('deep/')).toHaveCount(0);
+  await button('Notes/').click(); await button('deep/').click();
+  await expect(tree).toContainText('no folders inside.');
+  await button('choose deep').click();
+  await action(page, 'deep/').click();
+  await expect(action(page, 'inner.ntw')).toBeVisible();
+  // A linked folder says so instead of offering itself again.
+  await action(page, 'home').click();
+  await action(page, 'app settings').click(); await action(page, 'link resource').click(); await action(page, 'Google Drive').click();
+  await button('Notes/').click();
+  await expect(button('deep is linked')).toBeDisabled();
 });
 
 test('file history lists and shows the versions Google Drive keeps', async ({ page }) => {
@@ -246,7 +346,7 @@ test('returning from a Google login finishes it through the relay and opens Goog
   await page.evaluate(() => sessionStorage.setItem('notework:cloud-login', JSON.stringify({ provider: 'google', state: 'S1', verifier: 'V1', redirect: location.origin + '/' })));
   await page.goto('/?code=C1&state=S1&scope=drive');
   await expect(page.getByText('logged in as person@example.com')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'link whole Google Drive', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'choose my drive', exact: true })).toBeEnabled();
   expect(exchanged).toEqual([expect.objectContaining({ grant_type: 'authorization_code', code: 'C1', code_verifier: 'V1', redirect_uri: 'http://127.0.0.1:5173/' })]);
   // The address loses the one-time code, and GitHub never saw the return.
   await expect.poll(() => new URL(page.url()).search).toBe('');

@@ -4,9 +4,12 @@
 // and are refused when the file changed there since this app last read it.
 import type { LocalDirectory, LocalFile, LocalHandle } from '../filesystem';
 import { CloudApiError, driveApi, type DriveApi } from './api';
+import { viewedMedia } from '../media';
 import { providerLabel, type CloudConnection } from './providers';
 import { readBlob, readSnapshot, storeBlob, storeSnapshot, type CloudItem, type CloudSnapshot } from './storage';
 
+/** 2: Google Docs, Sheets, Slides and Drawings are listed. */
+const LISTING = 2;
 const missing = () => new DOMException('the cloud item is no longer present.', 'NotFoundError');
 const wrongKind = () => new DOMException('a different kind of cloud item has this name.', 'TypeMismatchError');
 const validName = (name: string) => {
@@ -22,6 +25,8 @@ export class CloudDrive {
   private items = new Map<string, CloudItem>();
   private index?: Map<string, Map<string, CloudItem>>;
   private cursor = '';
+  /** The saved listing was made by an older Notework, which left some files out. */
+  private outdated = false;
   private rootName: string;
   private syncing?: Promise<boolean>;
   private reads = new Map<string, Promise<Blob>>();
@@ -55,18 +60,19 @@ export class CloudDrive {
   private install(snapshot: CloudSnapshot) {
     this.items = new Map(snapshot.items.map((item) => [item.id, item]));
     this.cursor = snapshot.cursor;
+    this.outdated = this.connection.provider === 'google' && snapshot.format !== LISTING;
     this.rootName = snapshot.rootName || this.rootName;
     this.index = undefined;
   }
 
-  private snapshot(): CloudSnapshot { return { rootName: this.rootName, cursor: this.cursor, items: [...this.items.values()] }; }
+  private snapshot(): CloudSnapshot { return { rootName: this.rootName, cursor: this.cursor, items: [...this.items.values()], format: this.outdated ? undefined : LISTING }; }
   private persist() { return storeSnapshot(this.id, this.snapshot()).catch(() => {}); }
 
   /** Bring the listing up to date. Returns whether anything changed. */
   sync() {
     if (this.closed) return Promise.resolve(false);
     if (!navigator.onLine) return Promise.reject(new Error(`${this.label} is offline. cached files stay readable until you reconnect.`));
-    return this.syncing ??= (this.cursor ? this.incremental() : this.full()).finally(() => { this.syncing = undefined; });
+    return this.syncing ??= (this.cursor && !this.outdated ? this.incremental() : this.full()).finally(() => { this.syncing = undefined; });
   }
 
   private async full() {
@@ -75,7 +81,7 @@ export class CloudDrive {
     const root = await this.api.item(this.connection.rootId);
     const items = await this.tree(this.connection.rootId);
     if (this.closed) return false;
-    this.install({ rootName: root.name || this.rootName, cursor, items: [...items.values()] });
+    this.install({ rootName: root.name || this.rootName, cursor, items: [...items.values()], format: LISTING });
     await this.persist();
     return true;
   }
@@ -193,6 +199,12 @@ export class CloudDrive {
     return new File([blob], item.name, { lastModified: item.modified });
   }
 
+  /** Whether an item is, or a folder holds, a Google file. Copying one and removing the original would replace it with a PDF. */
+  holdsExported(id: string) {
+    if (this.item(id)?.exported) return true;
+    return [...this.items.values()].some((item) => item.exported && this.path(id, item.id) !== null);
+  }
+
   /** Whether this service's file versions can be read here. */
   get keepsVersions() { return !!this.api.versions; }
   versions(id: string) { return this.api.versions!(id); }
@@ -234,6 +246,7 @@ export class CloudDrive {
   async write(id: string, blob: Blob) {
     const item = this.item(id);
     if (!item || item.folder) throw missing();
+    if (item.exported) throw new Error('this file is read-only here. edit it on Google Drive.');
     // Compare against what this app read, not a newer listing that arrived since.
     const saved = await this.api.upload({ ...item, version: this.seen.get(id) ?? item.version }, blob);
     this.record(saved, blob);
@@ -270,6 +283,8 @@ abstract class CloudHandle {
 
 export class CloudFile extends CloudHandle implements LocalFile {
   readonly kind = 'file';
+  /** Known by name, so listing a folder does not download every PDF, video and recording in it. */
+  get viewed() { return viewedMedia(this.name); }
   getFile() { return this.drive.file(this.id); }
   async stat() {
     const item = this.drive.item(this.id);
@@ -299,13 +314,13 @@ export class CloudDirectory extends CloudHandle implements LocalDirectory {
     for (const item of await this.drive.list(this.id)) yield item.folder ? new CloudDirectory(this.drive, item.id) : new CloudFile(this.drive, item.id);
   }
   async getDirectoryHandle(name: string, options?: { create?: boolean }) {
-    const item = await this.drive.child(this.id, validName(name));
+    const item = await this.drive.child(this.id, name);
     if (item && !item.folder) throw wrongKind();
     if (!item && !options?.create) throw missing();
     return new CloudDirectory(this.drive, (item ?? await this.drive.create(this.id, name, 'directory')).id);
   }
   async getFileHandle(name: string, options?: { create?: boolean }) {
-    const item = await this.drive.child(this.id, validName(name));
+    const item = await this.drive.child(this.id, name);
     if (item?.folder) throw wrongKind();
     if (!item && !options?.create) throw missing();
     return new CloudFile(this.drive, (item ?? await this.drive.create(this.id, name, 'file')).id);
