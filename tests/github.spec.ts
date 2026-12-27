@@ -66,7 +66,22 @@ async function github(page: Page, initial: FixtureFiles) {
     expect(request.headers().authorization).toMatch(/^Bearer test-token/);
     if (request.headers().authorization !== `Bearer ${token}`) return respond({}, 401);
     if (method === 'GET' && !path) return respond({ default_branch: 'main', permissions: { push: true } });
-    if (method === 'GET' && path === '/commits') return respond([{ commit: { committer: { date: '2026-01-01T00:00:00Z' } } }]);
+    if (method === 'GET' && path === '/commits') {
+      const query = new URL(request.url()).searchParams;
+      const file = query.get('path')!, size = Number(query.get('per_page')), page = Number(query.get('page') ?? 1);
+      const at = (id?: string) => id ? trees.get(commits.get(id)!.tree)!.get(file) : undefined;
+      const changed: unknown[] = [];
+      for (let id: string | undefined = query.get('sha')!; id; id = commits.get(id)!.parent) {
+        const { parent, message } = commits.get(id)!;
+        if (at(id) !== at(parent)) changed.push({ sha: id, author: { login: 'octocat' }, commit: { message, committer: { date: '2026-01-01T00:00:00Z' } } });
+      }
+      return respond(changed.slice((page - 1) * size, page * size));
+    }
+    if (method === 'GET' && path.startsWith('/contents/')) {
+      const commit = commits.get(new URL(request.url()).searchParams.get('ref')!)!;
+      const value = trees.get(commit.tree)!.get(decodeURIComponent(path.slice('/contents/'.length)));
+      return value ? respond({ type: 'file', sha: value }) : respond({}, 404);
+    }
     if (method === 'GET' && path === '/git/ref/heads/main') {
       let observedHead = head;
       if (lagging && lagging.reads-- > 0) observedHead = lagging.head;
@@ -193,6 +208,39 @@ async function openNote(page: Page, name = 'note.txt') {
   await action(page, name).click();
   await action(page, 'open').click();
 }
+
+test('file history lists and shows the published versions of a file', async ({ page }) => {
+  const repo = await github(page, { 'my notes/a #1.txt': 'first', 'other.txt': 'Other', 'dot.png': binaryImage });
+  repo.upstream({ 'my notes/a #1.txt': null });
+  repo.upstream({ 'my notes/a #1.txt': 'second' });
+  repo.upstream({ 'other.txt': 'unrelated' });
+  for (let i = 0; i < 30; i++) repo.upstream({ 'my notes/a #1.txt': `edit ${i}` });
+  await connect(page);
+  await expect(action(page, 'file history')).toHaveCount(0);
+  await action(page, 'my notes/').click();
+  await expect(action(page, 'file history')).toHaveCount(0);
+  await action(page, 'a #1.txt').click();
+  await action(page, 'file history').click();
+  const history = page.getByRole('region', { name: 'file history', exact: true }).last();
+  const versions = history.getByRole('list', { name: 'versions' }).getByRole('listitem');
+  const shown = history.getByRole('region', { name: 'chosen version' });
+  await expect(versions).toHaveCount(30);
+  await expect(versions.first()).toContainText('external edit'); await expect(versions.first()).toContainText('octocat');
+  await versions.nth(1).getByRole('button').click();
+  await expect(versions.nth(1).locator('pre')).toHaveText('edit 28');
+  await action(page, 'older versions').click();
+  await expect(versions).toHaveCount(33);
+  await expect(action(page, 'older versions')).toHaveCount(0);
+  await versions.nth(30).getByRole('button').click(); await expect(shown.locator('pre')).toHaveText('second');
+  await versions.nth(31).getByRole('button').click(); await expect(shown).toContainText('this version deleted the file.');
+  await versions.nth(32).getByRole('button').click(); await expect(shown.locator('pre')).toHaveText('first');
+  await versions.nth(32).getByRole('button').click(); await expect(shown).toHaveCount(0);
+  // Escape leaves the history, and reading it published nothing.
+  await page.keyboard.press('Escape');
+  await expect(versions).toHaveCount(0);
+  await expect(action(page, 'configure file')).toBeVisible();
+  expect(repo.messages).toEqual([]);
+});
 
 test('setup instructions fit a narrow screen and GitHub form actions have keyboard shortcuts', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

@@ -13,6 +13,8 @@
   import ContentSearchDialog from '../lib/components/ContentSearch.svelte';
   import TagSearch from '../lib/components/TagSearch.svelte';
   import { ContentSearch } from '../lib/content-search';
+  import FileHistory from '../lib/components/FileHistory.svelte';
+  import { githubHistory } from '../lib/file-history';
   import GitHubSyncProgress from '../lib/components/GitHubSyncProgress.svelte';
   import { DEFAULT_GITHUB_POLL_SECONDS, GITHUB_POLL_SECONDS_KEY, readGitHubPollSeconds } from '../lib/github/poll-preferences';
   import { BackgroundSync, setBackgroundSync } from '../lib/github/background.svelte';
@@ -102,7 +104,7 @@
   let mainFiles = $state.raw(new Map<string, StateNode>());
   let rootIds = $state.raw<string[]>([]);
   let permissions = $state<Record<string, PermissionState>>({});
-  let panel = $state<'settings' | 'configure' | 'selection' | 'github' | null>(null);
+  let panel = $state<'settings' | 'configure' | 'selection' | 'github' | 'history' | null>(null);
   let loading = $state(true);
   let busy = $state(false);
   let picking = $state(false);
@@ -369,6 +371,12 @@
   const source = $derived(workspace.data.sources.find((item) => item.id === current?.sourceId));
   const connectedSources = $derived.by(() => { graphRevision; return [...workspace.data.sources]; });
   const githubSources = $derived(connectedSources.filter((item) => item.storage === 'github'));
+  /** Versions of the current file, when the storage it syncs with keeps them. */
+  const fileHistory = $derived.by(() => {
+    if (current?.kind !== 'file' || current.missing || current.storage !== 'github' || unavailableGitHub.has(current.sourceId)) return undefined;
+    const repository = workspace.github(current.sourceId);
+    return repository && githubHistory(repository, current.path.join('/'));
+  });
   const githubRoot = $derived(current?.storage === 'github' && !current.path.length);
   const needsPermission = $derived(source?.storage === 'local' && permissions[source.id] !== 'granted');
   const canDeleteCurrent = $derived(!!current && (current.missing || canDeleteResource(workspace, current)));
@@ -1952,10 +1960,16 @@
                 {#snippet children()}{@render panelContents()}{/snippet}
               </Menu>
             {:else if current}
-              <Menu label={`configure ${resourceType}`} open={panel !== null} disabled={(busy || loading) && panel === null}
+              <Menu label={`configure ${resourceType}`} open={panel !== null && panel !== 'history'} disabled={(busy || loading) && panel === null}
                 onopen={() => { void togglePanel('configure'); }} onclose={() => { panel = null; }}>
                 {#snippet children()}{@render panelContents()}{/snippet}
               </Menu>
+              {#if fileHistory && !choosing}
+                <Menu label="file history" open={panel === 'history'} disabled={(busy || loading) && panel === null}
+                  onopen={() => { panel = 'history'; }} onclose={() => { if (panel === 'history') panel = null; }}>
+                  {#snippet children()}{#key current!.uri}<FileHistory history={fileHistory!} name={current!.name} {wrapLines} />{/key}{/snippet}
+                </Menu>
+              {/if}
               {#if current.kind === 'directory'}
                 <Action label="+ file/folder" onSelect={startCreating} disabled={loading || busy || !canCreateHere} />
               {/if}
