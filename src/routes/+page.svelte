@@ -14,7 +14,7 @@
   import TagSearch from '../lib/components/TagSearch.svelte';
   import { ContentSearch } from '../lib/content-search';
   import FileHistory from '../lib/components/FileHistory.svelte';
-  import { githubHistory } from '../lib/file-history';
+  import { driveHistory, githubHistory } from '../lib/file-history';
   import GitHubSyncProgress from '../lib/components/GitHubSyncProgress.svelte';
   import { DEFAULT_GITHUB_POLL_SECONDS, GITHUB_POLL_SECONDS_KEY, readGitHubPollSeconds } from '../lib/github/poll-preferences';
   import { BackgroundSync, setBackgroundSync } from '../lib/github/background.svelte';
@@ -31,7 +31,7 @@
   import CreateAsset from '../lib/components/CreateAsset.svelte';
   import GitHubSettings from '../lib/components/GitHubSettings.svelte';
   import CloudSettings from '../lib/components/CloudSettings.svelte';
-  import { CloudDirectory, CloudDrive } from '../lib/cloud/drive';
+  import { CloudDirectory, CloudDrive, CloudFile } from '../lib/cloud/drive';
   import { clearDrive } from '../lib/cloud/storage';
   import { claimCloudRedirect } from '../lib/cloud/auth';
   import { cloudUri, isCloudStorage, providerStorage, type CloudConnection, type CloudProvider } from '../lib/cloud/providers';
@@ -398,7 +398,8 @@
   /** Versions of the current file, when the storage it syncs with keeps them. */
   const fileHistory = $derived.by(() => {
     if (current?.kind !== 'file' || current.missing || unavailableGitHub.has(current.sourceId)) return undefined;
-    if (current.storage !== 'github') return undefined;
+    const handle = workspace.cachedHandle(current.id);
+    if (handle instanceof CloudFile) return driveHistory(handle);
     const repository = workspace.github(current.sourceId);
     return repository && githubHistory(repository, current.path.join('/'));
   });

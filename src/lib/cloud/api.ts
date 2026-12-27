@@ -26,6 +26,7 @@ export class CloudChanged extends Error {
 
 /** One page of changes since `cursor`. `reset` means the cursor expired and a full listing is needed. */
 export interface CloudChanges { items: CloudItem[]; removed: string[]; cursor: string; reset?: boolean }
+export interface CloudVersion { id: string; author: string; date: number }
 export interface FolderChoice { id: string; name: string }
 
 export interface DriveApi {
@@ -43,6 +44,9 @@ export interface DriveApi {
   /** Move to the provider's trash or recycle bin. */
   remove(id: string): Promise<void>;
   folders(parent: string): Promise<FolderChoice[]>;
+  /** Kept versions of a file, newest first, where Notework can read them. */
+  versions?(id: string): Promise<CloudVersion[]>;
+  downloadVersion?(id: string, version: string): Promise<Blob>;
 }
 
 type Body = BodyInit | undefined;
@@ -177,6 +181,23 @@ export class GoogleDrive implements DriveApi {
     const q = encodeURIComponent(`${quote(parent)} in parents and mimeType = '${FOLDER}' and trashed = false`);
     const files = await this.page<GoogleFile>(`${DRIVE}/files?q=${q}&orderBy=name&pageSize=1000&fields=nextPageToken,files(id,name)`, 'list folders', 'files');
     return files.map(({ id, name }) => ({ id, name }));
+  }
+  async versions(id: string) {
+    type Revision = { id: string; modifiedTime?: string; lastModifyingUser?: { displayName?: string } };
+    const revisions = await this.page<Revision>(`${DRIVE}/files/${encodeURIComponent(id)}/revisions?pageSize=1000` +
+      '&fields=nextPageToken,revisions(id,modifiedTime,lastModifyingUser(displayName))', 'read the file history', 'revisions');
+    return revisions.map(({ id, modifiedTime, lastModifyingUser }) => ({ id, author: lastModifyingUser?.displayName ?? '', date: Date.parse(modifiedTime ?? '') || 0 }))
+      .sort((a, b) => b.date - a.date);
+  }
+  async downloadVersion(id: string, version: string) {
+    try {
+      return await (await this.http.send(`${DRIVE}/files/${encodeURIComponent(id)}/revisions/${encodeURIComponent(version)}?alt=media`, 'read this version')).blob();
+    } catch (error) {
+      // Google documents downloads only for versions marked keep forever. Marking one changes the person's drive, so that stays theirs to do.
+      if (error instanceof CloudApiError && error.status === 403) throw new Error('Google Drive did not let Notework read this version. it may need to be marked keep forever: open the file’s version history on Google Drive to see or mark it.');
+      if (error instanceof CloudApiError && error.status === 404) throw new Error('Google Drive no longer keeps this version.');
+      throw error;
+    }
   }
 }
 

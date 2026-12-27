@@ -22,7 +22,7 @@
   let request = 0;
 
   const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-  const title = (version: FileVersion) => `${version.date ? dates.format(version.date) : 'unknown date'} · ${version.message}`;
+  const title = (version: FileVersion) => `${version.date ? dates.format(version.date) : 'unknown date'}${version.message ? ` · ${version.message}` : ''}`;
   const release = () => { if (view && 'url' in view) URL.revokeObjectURL(view.url); view = undefined; };
 
   async function load() {
@@ -73,7 +73,7 @@
 
 <section class="panel" aria-labelledby="history-heading">
   <h2 id="history-heading">file history</h2>
-  <p class="muted">versions of {name} on {history.service}, newest first. versions from before a rename or move are listed under the old name only.</p>
+  <p class="muted">versions of {name} on {history.service}, newest first. {history.note}</p>
   {#if history.unpublished()}<p class="notice">this file has changes that are not on {history.service} yet, so they are not listed.</p>{/if}
   <ol aria-label="versions">
     {#each versions as version (version.id)}

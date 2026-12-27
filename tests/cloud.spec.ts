@@ -12,9 +12,11 @@ function fakeDrive(entries: Omit<Entry, 'version'>[]) {
   const items = new Map<string, Entry>(entries.map((entry) => [entry.id, { ...entry, version: 1 }]));
   const changed: string[] = [];
   const writes: { id: string; body: string; precondition?: string }[] = [];
+  /** Kept versions of files. One without content is refused, like one not marked keep forever. */
+  const revisions = new Map<string, { id: string; minute: number; content?: string }[]>();
   let next = 100;
   return {
-    items, writes, changed,
+    items, writes, changed, revisions,
     edit(id: string, content: string) { const item = items.get(id)!; item.content = content; item.version++; changed.push(id); },
     add(entry: Omit<Entry, 'version'>) { items.set(entry.id, { ...entry, version: 1 }); changed.push(entry.id); },
     create(entry: Omit<Entry, 'version' | 'id'>) { const id = `new${++next}`; items.set(id, { ...entry, id, version: 1 }); return items.get(id)!; },
@@ -64,6 +66,18 @@ async function google(page: Page, drive: ReturnType<typeof fakeDrive>) {
       const body = request.postData() ?? '';
       const metadata = JSON.parse(/\{.*?\}(?=\r\n--)/s.exec(body)![0]) as { name: string; parents: string[] };
       return respond(file(drive.create({ name: metadata.name, parent: metadata.parents[0], content: '' })));
+    }
+    const revision = /^\/drive\/v3\/files\/([^/]+)\/revisions(?:\/(.+))?$/.exec(path);
+    if (revision) {
+      const kept = drive.revisions.get(revision[1]) ?? [];
+      if (!revision[2]) {
+        // Two pages, oldest first.
+        const second = url.searchParams.has('pageToken'), half = Math.ceil(kept.length / 2);
+        return respond({ revisions: (second ? kept.slice(half) : kept.slice(0, half)).map(({ id, minute }) => ({ id,
+          modifiedTime: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(), lastModifyingUser: { displayName: 'Ada' } })), ...(second ? {} : { nextPageToken: 'next' }) });
+      }
+      const found = kept.find(({ id }) => id === revision[2]);
+      return found?.content === undefined ? respond({}, found ? 403 : 404) : route.fulfill({ status: 200, body: found.content, headers: cors });
     }
     const id = decodeURIComponent(path.split('/').at(-1)!);
     const entry = drive.items.get(id);
@@ -165,6 +179,34 @@ test('a Google Drive folder links at home, hides Google-only files, saves edits,
   await expect(action(page, 'outside.ntw')).toHaveCount(0);
 });
 
+test('file history lists and shows the versions Google Drive keeps', async ({ page }) => {
+  const drive = fakeDrive([
+    { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
+    { id: 'F1', name: 'hello.ntw', parent: 'NOTES', content: 'newest' }
+  ]);
+  // The file itself is at rev1; its older versions have other ids.
+  drive.revisions.set('F1', [{ id: 'old0', minute: 0 }, ...Array.from({ length: 30 }, (_, i) => ({ id: `old${i + 1}`, minute: i + 1, content: `version ${i + 1}` })), { id: 'rev1', minute: 40 }]);
+  await account(page, 'google');
+  await google(page, drive);
+  await link(page, 'Google Drive', 'Notes');
+  await expect(action(page, 'file history')).toHaveCount(0);
+  await action(page, 'hello.ntw').click();
+  await action(page, 'file history').click();
+  const versions = page.getByRole('list', { name: 'versions' }).getByRole('listitem');
+  await expect(versions).toHaveCount(30);
+  await expect(versions.first()).toContainText('Ada');
+  await versions.first().getByRole('button').click();
+  await expect(versions.first().locator('pre')).toHaveText('newest');
+  await versions.nth(1).getByRole('button').click();
+  await expect(versions.nth(1).locator('pre')).toHaveText('version 30');
+  await action(page, 'older versions').click();
+  await expect(versions).toHaveCount(32);
+  await expect(action(page, 'older versions')).toHaveCount(0);
+  await versions.last().getByRole('button').click();
+  await expect(versions.last()).toContainText('marked keep forever');
+  expect(drive.writes).toEqual([]);
+});
+
 test('a OneDrive edit made elsewhere is not overwritten by a stale editor', async ({ page }) => {
   const drive = fakeDrive([
     { id: 'NOTES', name: 'Notes', parent: 'ROOT', folder: true },
@@ -174,6 +216,8 @@ test('a OneDrive edit made elsewhere is not overwritten by a stale editor', asyn
   await onedrive(page, drive);
   await link(page, 'OneDrive', 'Notes');
   await action(page, 'hello.ntw').click();
+  await expect(action(page, 'configure file')).toBeVisible();
+  await expect(action(page, 'file history')).toHaveCount(0);
   await action(page, 'open').click();
   await expect(editor(page, 'hello.ntw')).toContainText('from onedrive');
   // Someone else saves first; this app has not seen that version.

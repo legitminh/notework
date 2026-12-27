@@ -193,6 +193,15 @@ export class CloudDrive {
     return new File([blob], item.name, { lastModified: item.modified });
   }
 
+  /** Whether this service's file versions can be read here. */
+  get keepsVersions() { return !!this.api.versions; }
+  versions(id: string) { return this.api.versions!(id); }
+  /** A file's bytes in one version. The newest is read like the file itself. */
+  contentAt(id: string, version: string) {
+    const item = this.item(id);
+    return item?.version === version ? this.contents(item) : this.api.downloadVersion!(id, version);
+  }
+
   private contents(item: CloudItem) {
     const key = `${item.id}:${item.version}`;
     let read = this.reads.get(key);
