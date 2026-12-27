@@ -112,10 +112,6 @@ html.editor-locked, html.editor-locked body { overflow: hidden; overscroll-behav
   flex-wrap: wrap; align-content: flex-start; margin: 0; gap: 2px 4px;
 }
 .editor-toolbar-slot .editor-controls button, .drawing-bar .editor-controls button { border: 0; padding: 0; line-height: var(--min-box); }
-/* While the text takes input the toolbar and its key labels stay out of sight, in place so the text
-   does not move. Escape (or the pointer) brings it back. */
-.editor-toolbar-slot > .editor-controls { transition: opacity .12s; }
-.editor-toolbar-slot.typing:not(:hover, :focus-within) > .editor-controls { opacity: 0; }
 .editor-scroll, .standalone-drawing-editor > .drawing-surface {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;

@@ -1051,7 +1051,7 @@
 </script>
 
 <div class="document-editor">
-  <div class="editor-toolbar-slot" class:typing={!usingTools && !inlineDrawing}>
+  <div class="editor-toolbar-slot">
     {#if !inlineDrawing}
     <div class="editor-controls" role="group" aria-label="editor toolbar" tabindex="-1" bind:this={toolbar}
       use:preserveContentFocus={() => !usingTools && !!view?.hasFocus}>

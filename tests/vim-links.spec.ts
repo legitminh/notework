@@ -49,14 +49,17 @@ test('Vim yanks to the system clipboard and puts from it', async ({ page }) => {
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('second\n');
 });
 
-test('the text editor toolbar stays out of sight while typing and returns with Escape', async ({ page }) => {
+test('the text editor toolbar stays in sight while typing', async ({ page }) => {
   await createFile(page, 'quiet.txt');
   await action(page, 'open').click();
   const editor = page.getByRole('textbox', { name: 'edit quiet.txt', exact: true });
   await expect(editor).toBeFocused();
   const controls = page.locator('.editor-toolbar-slot > .editor-controls');
   await page.mouse.move(400, 500);
-  await expect(controls).toHaveCSS('opacity', '0');
+  await page.keyboard.type('ihello');
+  await expect(controls).toBeVisible();
+  await expect(controls).toHaveCSS('opacity', '1');
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await expect(tools(page)).toBeFocused();
   await expect(controls).toHaveCSS('opacity', '1');
