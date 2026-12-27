@@ -235,7 +235,10 @@ button, .drawing-bar { -webkit-user-select: none; user-select: none; -webkit-tou
 .drawing-bar .drawing-menu button { font-size: inherit; }
 .drawing-bar button { line-height: var(--min-box); }
 /* With two editors side by side only one shows Escape's keypath; the other's exit would be an empty, zero-wide button. */
-.drawing-bar .editor-controls button[aria-label="finish the transform"]:not(:has(.pending_route, .keyflow-exit-symbol))::before { content: '⎋'; }
+.drawing-bar .editor-controls button[aria-label="finish the transform"]:not(:has(.pending_route, .keyflow-exit-symbol))::before {
+  content: ''; display: inline-block; width: .9em; height: .9em; vertical-align: -.1em; background: currentColor;
+  mask: var(--keyflow-escape-icon) center / contain no-repeat;
+}
 .drawing-tools { flex-wrap: wrap !important; align-items: center; row-gap: 0; }
 .drawing-tools > * { flex: none; }
 .visual-title { font-weight: 600; padding-inline: 4px; display: inline-flex; align-items: center; }
