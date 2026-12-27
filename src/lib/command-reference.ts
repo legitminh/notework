@@ -3,6 +3,7 @@
 import { directiveReference } from './command-completion';
 import { symbolShorthands } from './symbol-shorthand';
 import { visualReference } from './visual-embeds';
+import { blockReference } from './text-blocks';
 import { styleReference } from './text-styles';
 import { functionReference } from './functions';
 
@@ -26,6 +27,8 @@ export function commandSections() {
       entries: visualReference.map(({ usage, detail }) => [usage, detail]) },
     { title: 'text styles', about: 'styles can go anywhere in a line and inside each other, e.g. \\bold[\\italic[text]].',
       entries: styleReference.map(({ usage, detail }) => [usage, detail]) },
+    { title: 'lists and tables', about: 'these span several lines and start on their own line. write \\[ and \\] for brackets that have no partner.',
+      entries: blockReference.map(({ usage, detail }) => [usage, detail]) },
     { title: 'functions', about: 'functions can go anywhere in a document.',
       entries: functionReference.map(({ usage, detail }) => [usage, detail]) },
     { title: 'anywhere in a line', about: '',

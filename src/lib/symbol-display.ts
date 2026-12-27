@@ -1,4 +1,5 @@
 import { Decoration, EditorView, MatchDecorator, ViewPlugin, WidgetType, type ViewUpdate } from '@codemirror/view';
+import { showsSource } from './block-display';
 import { symbolPattern, symbolShorthands } from './symbol-shorthand';
 
 class SymbolWidget extends WidgetType {
@@ -21,7 +22,7 @@ export function symbolDisplay() {
       const symbol = symbolShorthands.get(match[1]);
       if (!symbol) return null;
       const to = from + match[0].length;
-      if (!view.state.readOnly && view.state.selection.ranges.some((range) => range.from <= to && range.to >= from)) return null;
+      if (showsSource(view.state, from, to) || !view.state.readOnly && view.state.selection.ranges.some((range) => range.from <= to && range.to >= from)) return null;
       return Decoration.replace({ widget: new SymbolWidget(match[0], symbol) });
     }
   });
@@ -29,7 +30,7 @@ export function symbolDisplay() {
   const escapes = new MatchDecorator({
     regexp: /(?<!\\)\\(?=\\[A-Za-z])/g,
     decoration(match, view, from) {
-      if (!view.state.readOnly && view.state.selection.ranges.some((range) => range.from <= from + 2 && range.to >= from)) return null;
+      if (showsSource(view.state, from, from + 2) || !view.state.readOnly && view.state.selection.ranges.some((range) => range.from <= from + 2 && range.to >= from)) return null;
       return Decoration.replace({});
     }
   });

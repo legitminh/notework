@@ -1,6 +1,7 @@
 // Shows \bold[…] and the other text styles as styled text. A style the cursor is in shows its source.
 import type { Range } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { showsSource } from './block-display';
 import { allLineStyles, styleCss } from './text-styles';
 
 const hide = Decoration.replace({});
@@ -16,7 +17,7 @@ function decorate(view: EditorView): DecorationSet {
         if (item.textTo > item.textFrom) {
           ranges.push(Decoration.mark({ class: `cm-style-${item.style}`, attributes: { style: styleCss(item) } }).range(item.textFrom, item.textTo));
         }
-        if (!readOnly && selection.ranges.some((range) => range.from <= item.to && range.to >= item.from)) continue;
+        if (showsSource(view.state, item.from, item.to) || !readOnly && selection.ranges.some((range) => range.from <= item.to && range.to >= item.from)) continue;
         ranges.push(hide.range(item.from, item.textFrom), hide.range(item.textTo, item.to));
       }
     }

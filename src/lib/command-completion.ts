@@ -59,7 +59,7 @@ interface EditorCommand {
   name: string;
   detail: string;
   targets?: typeof drawingTargets;
-  placement?: 'next-line' | 'brackets';
+  placement?: 'next-line' | 'brackets' | 'lines';
   /** Written anywhere in a line, not only at its start. */
   inline?: boolean;
   /** How it is written, when the argument needs showing. */
@@ -80,6 +80,13 @@ const directives: readonly EditorCommand[] = [
   { name: 'summary', detail: 'summarize this document for retrieval', placement: 'brackets', example: '\\summary[a short description]' },
   { name: 'index', detail: 'include or exclude this document from retrieval', placement: 'brackets', example: '\\index[exclude]' },
   { name: 'extension', detail: 'show this document in an added extension: the diary places it on its timeline at a time written as precisely as known (2026, 2026-12-19, 2026-12-19 14:05, or a span 14:05..15:30)', example: '\\extension diary[2026-12-19 14:05]' }
+];
+/** Written over several lines, with the cursor at their first item or cell. */
+const blockCommands: readonly EditorCommand[] = [
+  { name: 'list.bullet', detail: 'a list with bullets', placement: 'lines' },
+  { name: 'list.indexed', detail: 'a numbered list from 0', placement: 'lines' },
+  { name: 'list.oneindexed', detail: 'a numbered list from 1', placement: 'lines' },
+  { name: 'table', detail: 'a table: \\table 2 [a, b] has 2 columns', placement: 'lines' }
 ];
 const visualCommands: readonly EditorCommand[] = [
   { name: 'visual', detail: 'show an image, drawing, or visual document', inline: true,
@@ -102,7 +109,7 @@ const sizeCommands: readonly EditorCommand[] = [
   { name: 'em', detail: 'text size', placement: 'brackets' }, { name: 'cm', detail: 'centimeters', placement: 'brackets' },
   { name: 'inch', detail: 'inches', placement: 'brackets' }
 ];
-const commands: readonly EditorCommand[] = [...directives, ...visualCommands, ...styleCommands, ...sizeCommands, ...Array.from(symbolShorthands, ([name, symbol]) => ({ name, detail: symbol }))];
+const commands: readonly EditorCommand[] = [...directives, ...blockCommands, ...visualCommands, ...styleCommands, ...sizeCommands, ...Array.from(symbolShorthands, ([name, symbol]) => ({ name, detail: symbol }))];
 
 /** How each editor directive is written, for people and agents: `\tag[…]`, or `\pretty` before the lines it formats. */
 export const directiveReference = directives.map(({ name, detail, targets, placement, example }) => ({
@@ -117,6 +124,16 @@ const commandOptions = commands.map(({ name, detail, targets, placement }): Comp
     const suffix = editor.state.sliceDoc(to, editor.state.doc.lineAt(to).to);
     const rest = /^[a-z0-9-]*/i.exec(suffix)![0].length;
     const label = completion.label;
+    if (placement === 'lines') {
+      const indent = /^[ \t]*/.exec(editor.state.doc.lineAt(from).text)![0], table = name === 'table';
+      const before = table ? `${label} 2 [\n${indent}` : `${label}[\n${indent}  `;
+      editor.dispatch({
+        changes: { from, to, insert: `${before}${table ? ', ' : ''}\n${indent}]` },
+        selection: { anchor: from + before.length },
+        annotations: [pickedCompletion.of(completion), Transaction.userEvent.of('input.complete')], scrollIntoView: true
+      });
+      return;
+    }
     const brackets = !!targets || placement === 'brackets';
     const nextLine = placement === 'next-line';
     const end = to + (nextLine && /^(?:\[\])?[ \t]*$/.test(suffix.slice(rest)) ? suffix.length : rest);
@@ -175,11 +192,11 @@ export function commandCompletion(workspace: Workspace, source: StateNode, catal
   return (context: CompletionContext) => {
     const argument = commandArgument(context);
     if (argument) return catalog().then((files) => context.aborted ? null : argumentResult(argument, files)).catch(() => null);
-    const match = context.matchBefore(/\\[a-z0-9-]*$/i);
+    const match = context.matchBefore(/\\(?:list\.[a-z]*|[a-z0-9-]*)$/i);
     if (!match) return null;
     const line = context.state.doc.lineAt(match.from);
     const before = line.text.slice(0, match.from - line.from);
     const options = inSizeField(before) ? sizeOptions : before.trim() ? inlineOptions : lineStartOptions;
-    return { from: match.from, options, validFor: /\\[a-z0-9-]*/i };
+    return { from: match.from, options, validFor: /^\\(?:list\.[a-z]*|[a-z0-9-]*)$/i };
   };
 }

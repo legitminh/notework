@@ -16,6 +16,7 @@ import { loadDrawingReference } from './drawing-files';
 import { canvasBlob, composite } from './images';
 import { mediaKind } from './media';
 import { lineStyles, styleCss } from './text-styles';
+import { listItems, textBlocks } from './text-blocks';
 import { findMainFile, isMainName, withoutNtw } from './notework-files';
 import { decodedChunks, inspectTextFile } from './text-resource';
 import type { LocalFile } from './filesystem';
@@ -202,10 +203,28 @@ export async function exportSvelte(workspace: Workspace, target: StateNode, cata
     // Pretty headings: a line whose next line is more indented. Depth counts enclosing levels.
     const ancestry: number[] = [];
     // Like compiling a Typst file: apply functions first, then read the result.
-    const lines = compileFunctions(text).split('\n');
+    const compiled = compileFunctions(text), lines = compiled.split('\n');
+    const blocks = new Map((markdown ? [] : textBlocks(compiled)).map((block) => [block.from, block]));
+    let offset = 0;
     for (let index = 0; index < lines.length; index++) {
-      const raw = lines[index];
+      const raw = lines[index], start = offset;
+      offset += raw.length + 1;
       options.signal?.throwIfAborted();
+      const listed = blocks.get(start);
+      if (listed) {
+        indent(0); ancestry.length = 0;
+        const said = async (spans: { from: number; to: number }[]) => (await Promise.all(spans.flatMap(({ from, to }) => compiled.slice(from, to).split('\n'))
+          .map((part) => inline(part.replace(/\\([[\]])/g, '$1'))))).join('<br />');
+        if (listed.type === 'list') for (const { item, list } of listItems(listed)) {
+          line(`<LineText><span class="notework-item" style="--level: ${list.level}"><span>${item.marker}</span><span>${await said(item.lines)}</span></span></LineText>`);
+        } else {
+          line(`<div class="notework-table" style="--columns: ${listed.columns}">`);
+          for (const row of listed.rows) for (const [column, cell] of row.cells.entries()) line(`  <div style="grid-column: ${column % listed.columns + 1}">${await said([cell.text])}</div>`);
+          line('</div>');
+        }
+        while (offset <= listed.to) offset += lines[++index].length + 1;
+        continue;
+      }
       const toggle = modeSwitch.exec(raw);
       if (toggle) { pretty = /^(pretty|prettify)$/i.test(toggle[1]); ancestry.length = 0; continue; }
       const block = blockOpen.exec(raw);
@@ -290,6 +309,8 @@ export async function exportSvelte(workspace: Workspace, target: StateNode, cata
     ];
     return [...script, `<section class="notework-page" data-notework=${literal(withoutNtw(node.name))}>`, ...out, `</section>`, ``,
       `<style>`, `  .notework-raw { white-space: pre-wrap; }`,
+      `  .notework-item { display: flex; gap: 1ch; padding-left: calc(var(--level) * 3ch); }`,
+      `  .notework-table { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: 0 1ch; overflow-wrap: anywhere; }`,
       `  /* visuals: on their own row, or inline like a large character. */`,
       `  :global(.notework-visual) { display: block; }`, `  :global(.notework-visual-inline) { display: inline-block; vertical-align: text-top; }`,
       `</style>`, ``].join('\n');

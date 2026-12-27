@@ -123,6 +123,7 @@
   import { prettyDisplay } from '../pretty-display';
   import { symbolDisplay } from '../symbol-display';
   import { styleDisplay } from '../style-display';
+  import { blockDisplay } from '../block-display';
   import Menu from './Menu.svelte';
   import { GitHubFile, gitBlobSha } from '../github/repository';
   import { draftQueue } from '../github/storage';
@@ -937,7 +938,7 @@
             vimMode && vimNavigatePhysical ? vimPhysicalNavigation() : [],
             vimMode ? Prec.highest(EditorView.domEventHandlers({ keydown: putFromClipboard })) : [],
             indentFolding, wikiDisplay(leaveEditor), symbolDisplay(), functionDisplay(), pageWidgets.field, prettyDisplay(prettyFontSize, prettyMargin), typstColors,
-            isMarkdownName(node.name) ? markdownDisplay() : styleDisplay(),
+            isMarkdownName(node.name) ? markdownDisplay() : [blockDisplay(), styleDisplay()],
             pageReferences({ workspace, source: node, wrapLines, prettyFontSize, prettyMargin, catalog, ancestors: [node.id], context: pageContext,
               onOpen: (id, location) => { void followPage(id, location); } }), textLock.of([]),
             wrapLines ? EditorView.lineWrapping : [],
