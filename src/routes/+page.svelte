@@ -2545,7 +2545,7 @@
 {/snippet}
 {#snippet fontLibrary()}
   <h2>fonts</h2>
-  <p class="muted">default: Noto Sans Mono. choose any font installed on this computer, or upload a font file (TTF, OTF, WOFF or WOFF2). uploaded fonts stay on this device.</p>
+  <p class="muted">included: Noto Sans (default) and Noto Sans Mono. choose any font installed on this computer, or upload a font file (TTF, OTF, WOFF or WOFF2). uploaded fonts stay on this device.</p>
   <input class="visually-hidden" type="file" accept={FONT_FILE_TYPES} multiple tabindex="-1" aria-hidden="true"
     bind:this={fontInput} onchange={(event) => { void uploadFonts(event.currentTarget); }} />
   <Action label="upload font" onSelect={() => fontInput?.click()} />

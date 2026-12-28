@@ -24,16 +24,33 @@ test.beforeEach(async ({ page }) => {
   await expect(action(page, 'app settings')).toBeEnabled({ timeout: 30_000 });
 });
 
-test('fonts default to Noto Sans Mono everywhere', async ({ page }) => {
-  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Mono"?,/);
-  expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono'/);
-  expect(await page.evaluate(() => document.fonts.check('16px "Noto Sans Mono"'))).toBe(true);
-  // The default font shows a slashed zero in the app and the editor.
-  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFeatureSettings)).toBe('"zero"');
-  expect(await variable(page, '--notework-editor-features')).toBe('"zero"');
+test('fonts default to Noto Sans everywhere', async ({ page }) => {
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Variable"?,/);
+  expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Variable'/);
+  await expect.poll(() => page.evaluate(async () => { await document.fonts.load('16px "Noto Sans Variable"'); return document.fonts.check('16px "Noto Sans Variable"'); })).toBe(true);
+  expect(await page.evaluate(() => getComputedStyle(document.body).fontFeatureSettings)).toBe('normal');
+  expect(await variable(page, '--notework-editor-features')).toBe('normal');
   await openSection(page, 'appearance');
   await expect(choiceMenu(page, 'app font')).toHaveAttribute('data-value', 'default');
-  await expect(choiceMenu(page, 'app font').locator('.subkeyframe-trigger')).toContainText('Noto Sans Mono (default)');
+  await expect(choiceMenu(page, 'app font').locator('.subkeyframe-trigger')).toContainText('Noto Sans (default)');
+});
+
+test('Noto Sans Mono ships as a choice with the slashed zero', async ({ page }) => {
+  await openSection(page, 'appearance');
+  await chooseMenu(page, 'app font', 'mono');
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Mono"?,/);
+  expect(await page.evaluate(() => document.fonts.check('16px "Noto Sans Mono"'))).toBe(true);
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFeatureSettings)).toBe('"zero"');
+  // The text editor keeps its own font until it is chosen there too.
+  expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Variable'/);
+  await page.reload();
+  await expect(action(page, 'app settings')).toBeEnabled({ timeout: 30_000 });
+  await openSection(page, 'text editor');
+  await chooseMenu(page, 'text editor font', 'mono');
+  await expect.poll(() => variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono'/);
+  expect(await variable(page, '--notework-editor-features')).toBe('"zero"');
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Mono"?,/);
 });
 
 test('installed fonts can be listed and applied to the app at once', async ({ page }) => {
@@ -44,9 +61,9 @@ test('installed fonts can be listed and applied to the app at once', async ({ pa
   await expect.poll(() => variable(page, '--keyflow-text-font')).toMatch(/^"Mock Mono", 'Noto Sans Mono'/);
   expect(await variable(page, '--keyflow-keypath-font')).toMatch(/^"Mock Mono"/);
   expect(await page.evaluate(() => getComputedStyle(document.body).fontFeatureSettings)).toBe('normal');
-  expect(await variable(page, '--notework-editor-features')).toBe('"zero"');
+  expect(await variable(page, '--notework-editor-features')).toBe('normal');
   // The text editor keeps its own font.
-  expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono'/);
+  expect(await variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Variable'/);
   await page.reload();
   await expect.poll(() => variable(page, '--keyflow-text-font')).toMatch(/^"Mock Mono"/);
 });
@@ -64,7 +81,7 @@ test('uploaded fonts can be used for the text editor and deleted', async ({ page
   expect(id).toBeTruthy();
   await page.locator(`[data-choice-option=${JSON.stringify(id)}]`).click();
   await expect.poll(() => variable(page, '--notework-editor-font')).toMatch(/^"notework-uploaded-/);
-  expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Mono"?,/);
+  expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^"?Noto Sans Variable"?,/);
   expect(await page.evaluate(() => [...document.fonts].some((face) => face.family.includes('notework-uploaded-')))).toBe(true);
 
   // Uploads survive a reload.
@@ -74,7 +91,7 @@ test('uploaded fonts can be used for the text editor and deleted', async ({ page
   await page.getByRole('button', { name: 'delete My Font' }).click();
   await expect(page.getByText('deleted My Font.')).toBeVisible();
   await expect(page.locator('[data-uploaded-font]')).toHaveCount(0);
-  await expect.poll(() => variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Mono'/);
+  await expect.poll(() => variable(page, '--notework-editor-font')).toMatch(/^'Noto Sans Variable'/);
   await expect(choiceMenu(page, 'text editor font')).toHaveAttribute('data-value', 'default');
 });
 

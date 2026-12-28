@@ -1,6 +1,8 @@
 :root {
-  /* Keyflow's Noto Sans Mono is the default app font; app settings can change it (see fonts.svelte.ts). */
+  /* Noto Sans is the default app font, and Keyflow's Noto Sans Mono is bundled too; app settings can change it (see fonts.svelte.ts). */
   --font-geist-sans: var(--font-mono);
+  --keyflow-text-font: 'Noto Sans Variable', 'Noto Sans', system-ui, sans-serif;
+  --keyflow-keypath-font: 'Noto Sans Variable', 'Noto Sans', system-ui, sans-serif;
   --min-box: 40px;
   /* Editor tools (page toolbars, inline drawing toolbars and in-canvas tool buttons) all size their text
      from the min-box setting, the single source of truth for type. A bordered tool button is one min-box. */
@@ -8,8 +10,8 @@
   --tool-line-height: calc(var(--min-box) - 2px);
   --page-max-width: calc(var(--min-box) * 32);
 }
-/* The editor's default font uses the slashed zero, like Keyflow's text; other fonts keep their own. */
-:root { --notework-editor-features: "zero"; }
+/* Noto Sans Mono uses the slashed zero, like Keyflow's text; other fonts, including the default Noto Sans, keep their own. */
+:root { --keyflow-text-features: normal; --keyflow-keypath-features: normal; --notework-editor-features: normal; }
 * { box-sizing: border-box; }
 body { min-width: 280px; }
 button, input, select, a { -webkit-tap-highlight-color: transparent; }
