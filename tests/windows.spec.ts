@@ -1,4 +1,5 @@
 import { test, expect, type Page, type FrameLocator } from '@playwright/test';
+import { BORDER, dragOnto } from './menu-helpers';
 
 const action = (scope: Page | FrameLocator, name: string) => scope.locator(`[data-action=${JSON.stringify(name)}] button, [data-action=${JSON.stringify('child: ' + name)}] button, button[data-action=${JSON.stringify(name)}]`);
 const manager = (page: Page) => page.getByRole('region', { name: 'window management' });
@@ -128,4 +129,26 @@ test('only the clicked tab takes input and shows keypaths, and window management
   await expect(manager(page)).toHaveCount(0);
   await expect(first.locator('.route').first()).toBeVisible();
   await expect(page.locator('.window-host .route')).toHaveCount(0);
+});
+
+test('the mouse drags a tab into a layout, and through its border back beside it', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto('/');
+  await action(page, 'window management').click();
+  const outline = page.getByRole('list', { name: 'tabs' });
+  await tools(page).getByRole('button', { name: named('tab') }).click();
+  await tools(page).getByRole('button', { name: named('layout') }).click();
+  const layout = outline.locator('li').filter({ has: page.getByRole('button', { name: named('vertical layout') }) }).last();
+  const host = outline.getByRole('button', { name: named('this tab · home') });
+  const vertical = outline.getByRole('button', { name: named('vertical layout') });
+  await expect(layout.locator('ul li')).toHaveCount(1);
+  await dragOnto(page, host, vertical);
+  await expect(layout.locator('ul li')).toHaveCount(2);
+  await dragOnto(page, host, vertical, BORDER);
+  await expect(layout.locator('ul li')).toHaveCount(1);
+  await expect(host).toBeVisible();
+  // Tabs that trade places trade their 0 to f keys too.
+  expect(errors).toEqual([]);
 });

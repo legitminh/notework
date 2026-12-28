@@ -301,8 +301,10 @@
   let assistantPick = $state<'scope' | null>(null);
   /** A folder chosen for a setting, such as the diary's folders; settings reopen afterwards. */
   let folderPick = $state<{ prompt: string; allowHome: boolean; resolve: (node: StateNode | null | undefined) => void } | null>(null);
+  /** The mouse dropped the item where it goes, so there is no place to choose: the page stays as it is. */
+  let relocateDropped = $state(false);
   /** Relocating, linking, and folder selection use nav mode instead of opening files. */
-  const choosing = $derived(!!relocateTarget || linking || !!assistantPick || !!folderPick);
+  const choosing = $derived(!!relocateTarget && !relocateDropped || linking || !!assistantPick || !!folderPick);
   /** Items chosen in multiselect; null when not multiselecting. */
   let selection = $state.raw<StateNode[] | null>(null);
   const selecting = $derived(selection !== null);
@@ -961,9 +963,15 @@
   function navCanEnter(id: string, target: string) {
     const moved = relocateTargets.length ? relocateTargets.map((node) => node.id) : [id];
     if (moved.some((node) => isWithin(target, node))) return false;
-    if (target === ROOT) return true;
+    if (target === ROOT || (current && target === parentId(current))) return true;
     const node = target === currentId ? current : workspace.known.get(target);
     return node?.kind === 'directory' && !node.missing;
+  }
+  /** The mouse drags what lies in a folder here; links and connected sources are not children, so they stay. */
+  function navCanDrag(id: string) {
+    if (selection || choosing || creating || relocateTarget) return false;
+    const node = workspace.known.get(id);
+    return !!node && !node.missing && (deeperParent.has(id) || isChild(node));
   }
   /** Moves go through relocation, which asks before crossing storage. */
   async function moveNav(id: string, move: TreeMove) {
@@ -971,12 +979,19 @@
     if (!relocateTargets.length) {
       const node = id === current?.id ? current : workspace.known.get(id);
       if (!node) return;
+      // The tools move the current place; a row below it was dragged.
+      relocateDropped = id !== currentId;
       relocateTargets = [node]; relocateOrigin = node.id;
     }
     const target = move === 'out' ? tree_parent(navTree, tree_parent(navTree, id)?.id ?? ROOT)?.id : move.into;
     if (!target) return;
     try { chooseLocation(target === ROOT ? null : target === currentId ? current : await workspace.node(target)); }
-    catch (error) { message = error; }
+    catch (error) { endDrop(); message = error; }
+  }
+  /** A drop that was refused or declined leaves nothing being relocated. */
+  function endDrop() {
+    if (!relocateDropped) return;
+    relocateTargets = []; relocateDestination = null; relocateDropped = false;
   }
   // The tree editor's relocate and Notework's relocation are one state: either side starting or ending it ends both.
   let seenRelocating: string | undefined, seenTarget: string | undefined;
@@ -987,7 +1002,7 @@
         if (relocating && !target) startRelocate();
         else if (!relocating && target && !busy && !relocateDialog?.open) void cancelRelocate();
       } else if (target !== seenTarget) {
-        if (target && !relocating) navEditor?.relocate(target, relocateTargets.length === 1 ? relocateTarget!.name : itemCount(relocateTargets.length));
+        if (target && !relocating && !relocateDropped) navEditor?.relocate(target, relocateTargets.length === 1 ? relocateTarget!.name : itemCount(relocateTargets.length));
         else if (!target && relocating) navRelocating = undefined;
       }
       seenRelocating = navRelocating; seenTarget = relocateTarget?.id;
@@ -1022,11 +1037,14 @@
         relocateDialog.close();
         relocateTargets = []; relocateDestination = null;
         permissions[result.node.sourceId] = 'granted';
-        await navigate(result.node.id);
+        // A dropped item leaves the person where they are.
+        if (relocateDropped) { relocateDropped = false; await refresh(); }
+        else await navigate(result.node.id);
         message = result.warning;
         void updateStorage();
       } catch (error) {
         relocateDialog.close();
+        endDrop();
         message = error;
       } finally { busy = false; }
       return;
@@ -2087,8 +2105,8 @@
       <nav aria-label="state navigation">
         <!-- Tools read as one horizontal stream; the outline of files and folders stays a vertical list below. -->
         <TreeEditor bind:this={navEditor} root={navTree} selected={currentId} view={currentId} reroot ordered={false} label="files" bind:moving={navMoving} bind:relocating={navRelocating} bind:relocating_name={navRelocatingName}
-          move_tool={!!current && !current.missing && !githubRoot && !cloudRoot && !selection && !choosing} disabled={busy || loading} can_enter={navCanEnter}
-          name={(item) => item.node ? item.node.name + (item.node.kind === 'directory' ? '/' : '') : 'home'}
+          move_tool={!!current && !current.missing && !githubRoot && !cloudRoot && !selection && !choosing} disabled={busy || loading} can_enter={navCanEnter} can_drag={navCanDrag}
+          name={(item) => item.node ? item.node.name + (item.node.kind === 'directory' ? '/' : '') : dropLabel(item.id)}
           onselect={(id) => { void navigate(id); }} onmove={moveNav}>
           {#snippet tools()}
             <Action label="search" onSelect={() => { searchMenu = true; }} disabled={loading || busy} />
@@ -2120,11 +2138,12 @@
             {/if}
           {/snippet}
           {#snippet up()}
-            <Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading} dropFolder={ROOT} dropActive={dropHover === ROOT}>
+            <!-- Rows dragged by the mouse land here too: .. is the way up itself, home is marked. -->
+            <div data-tree-target={ROOT}><Action label="home" iconOnly onSelect={() => navigate(ROOT)} disabled={busy || loading} dropFolder={ROOT} dropActive={dropHover === ROOT}>
               <svg class="action-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="m3 11 9-8 9 8" /><path d="M5 10v11h14V10" /><path d="M9 21v-7h6v7" />
               </svg>
-            </Action>
+            </Action></div>
             <Action label=".." onSelect={() => navigate(parentId(current!))} disabled={busy || loading}
               dropFolder={parentId(current!)} dropActive={dropHover === parentId(current!)} />
           {/snippet}
@@ -2253,6 +2272,7 @@
     </form>
   </dialog>
   <dialog use:dialogShortcuts class="local-picker editor-exit" bind:this={relocateDialog} aria-labelledby="relocate-heading"
+    onclose={() => { if (!busy) endDrop(); }}
     oncancel={(event) => { if (busy) event.preventDefault(); }}>
     {#if relocateTargets.length > 1}
       <h2 id="relocate-heading">relocate {itemCount(relocateTargets.length)} to {storageLabel(relocateDestination?.storage ?? homeStorage)}?</h2>

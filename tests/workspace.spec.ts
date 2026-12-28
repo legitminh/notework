@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { lineStroke, serializeDrawing } from '../src/lib/drawing';
 import { drawOnPage, fileStrokes, pagePaints, pagePoint, pageStrokes } from './raster-helpers';
+import { BORDER, dragOnto } from './menu-helpers';
 import type { WorkspaceData } from '../src/lib/workspace';
 
 declare global {
@@ -3156,6 +3157,63 @@ test('relocate within computer storage moves the file without confirmation', asy
   await expect(button(page, 'readme.txt')).toHaveCount(0);
   await button(page, 'Adobe/').click(); await button(page, 'readme.txt').click(); await openEditor(page);
   await expect(page.getByRole('textbox', { name: 'edit readme.txt' })).toContainText('Welcome to Notework.');
+});
+
+test('the mouse drags files and folders into a folder, through its border into its parent, and up to ..', async ({ page }) => {
+  await connectDocuments(page); await button(page, 'Documents/').click();
+  const heading = page.getByRole('heading', { name: 'Documents/', exact: true });
+  const deeper = (name: string) => page.locator(`[data-action="${name} in Adobe/"] button`);
+  await expect(deeper('notes.txt')).toBeVisible();
+  // Inside a folder's button: into that folder. The page stays where it is.
+  await dragOnto(page, button(page, 'readme.txt'), button(page, 'Adobe/'));
+  await expect(deeper('readme.txt')).toBeVisible();
+  await expect(button(page, 'readme.txt')).toHaveCount(0);
+  await expect(heading).toBeVisible();
+  await expect(relocating(page)).toHaveCount(0);
+  // On the border of that button: beside it, in the folder that holds it.
+  await dragOnto(page, deeper('readme.txt'), button(page, 'Adobe/'), BORDER);
+  await expect(button(page, 'readme.txt')).toBeVisible();
+  await expect(deeper('readme.txt')).toHaveCount(0);
+  await expect(heading).toBeVisible();
+  // Dropping it where it already is changes nothing, and does not open it.
+  await dragOnto(page, button(page, 'readme.txt'), button(page, 'Adobe/'), BORDER);
+  await expect(heading).toBeVisible();
+  await expect(button(page, 'readme.txt')).toBeVisible();
+  // .. takes what is dropped on it.
+  await button(page, 'Adobe/').click();
+  await expect(page.getByRole('heading', { name: 'Adobe/', exact: true })).toBeVisible();
+  await dragOnto(page, button(page, 'notes.txt'), button(page, '..'));
+  await expect(button(page, 'notes.txt')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Adobe/', exact: true })).toBeVisible();
+  await page.reload(); await button(page, 'Documents/').click();
+  await expect(button(page, 'notes.txt')).toBeVisible();
+  await button(page, 'notes.txt').click(); await openEditor(page);
+  await expect(page.getByRole('textbox', { name: 'edit notes.txt' })).toContainText('A nested note about semantic roles.');
+});
+
+test('dragging across storage asks first, declining leaves everything in place, and links are not dragged', async ({ page }) => {
+  await connectDocuments(page);
+  await createNote(page, 'crossing.txt');
+  await toolbar(page, 'exit').click();
+  await button(page, 'home').click();
+  const home = page.getByRole('heading', { name: 'home', exact: true });
+  await expect(home).toBeVisible();
+  const dialog = page.getByRole('dialog', { name: 'relocate file to computer storage?' });
+  await dragOnto(page, button(page, 'crossing.txt'), button(page, 'Documents/'));
+  await dialog.getByRole('button', { name: 'no', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(relocating(page)).toHaveCount(0);
+  await expect(button(page, 'crossing.txt')).toBeVisible();
+  // A connected folder is not a child of home, so it stays.
+  await dragOnto(page, button(page, 'Documents/'), button(page, 'crossing.txt'));
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.goto('/');
+  await dragOnto(page, button(page, 'crossing.txt'), button(page, 'Documents/'));
+  await dialog.getByRole('button', { name: 'yes', exact: true }).click();
+  await expect(button(page, 'crossing.txt')).toHaveCount(0);
+  await expect(home).toBeVisible();
+  await button(page, 'Documents/').click();
+  await expect(button(page, 'crossing.txt')).toBeVisible();
 });
 
 test('relocate across storage sources requires Yes and supports moving back to home', async ({ page }) => {

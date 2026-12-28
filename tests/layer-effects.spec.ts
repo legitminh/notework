@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { layerTool } from './menu-helpers';
+import { BORDER, dragOnto, layerTool } from './menu-helpers';
 import { rasterPoint, pixel, seedImage } from './raster-helpers';
 import { readFile } from 'node:fs/promises';
 import { unzipSync, strFromU8 } from 'fflate';
@@ -256,6 +256,22 @@ async function oraFileXml(page: Page, name: string) {
   }, name);
   return bytes.length ? strFromU8(unzipSync(new Uint8Array(bytes))['stack.xml']) : '';
 }
+
+test('the mouse drags a layer into a folder, and through its border back out, as one undo step each', async ({ page }) => {
+  const canvas = await createVisual(page, 'dragged');
+  const shape = () => editor(canvas, (e) => JSON.stringify(e.root.map(function shape(node: Node): unknown { return node.children ? { [node.entry.name!]: node.children.map(shape) } : node.entry.name; })));
+  await button(page, 'layer').click();
+  await layerTool(page, '+ layer').click();
+  await layerTool(page, '+ folder').click();
+  await expect.poll(shape).toBe('["Layer 1",{"folder 1":["layer 2"]}]');
+  await dragOnto(page, layerRow(page, 'Layer 1 · raster'), layerRow(page, 'folder 1 · folder'));
+  await expect.poll(shape).toBe('[{"folder 1":["layer 2","Layer 1"]}]');
+  await dragOnto(page, layerRow(page, 'layer 2 · raster'), layerRow(page, 'folder 1 · folder'), BORDER);
+  await expect.poll(shape).toBe('[{"folder 1":["Layer 1"]},"layer 2"]');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(shape).toBe('[{"folder 1":["layer 2","Layer 1"]}]');
+});
 
 test('ORA groups open as folders, keep folder actions, and save back as groups', async ({ page }) => {
   await page.goto('/'); await seedImage(page, 'nested.ora', 200, 100, 2, NESTED); await page.locator('[data-action="open"] button').click();

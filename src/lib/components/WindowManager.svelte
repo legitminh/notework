@@ -131,7 +131,8 @@
       <!-- The tab list chooses tabs by key; the preview is a pointer shortcut to the same choice. -->
       {@const key = tabKeys.get(id)}
       <div class="preview-tab" class:chosen={id === chosen.id} role="presentation" style={shown(rect)} onclick={() => choose(id)}>
-        {#if key}<span class="tab-key"><StaticButton keys={key} label={`go to tab ${key}`} on_close={() => enter(id)}>{keypath_visibility.visible ? '' : key}</StaticButton></span>{/if}
+        <!-- A new key is a new button: tabs trading keys give up their old ones before either takes its new one. -->
+        {#key key}{#if key}<span class="tab-key"><StaticButton keys={key} label={`go to tab ${key}`} on_close={() => enter(id)}>{keypath_visibility.visible ? '' : key}</StaticButton></span>{/if}{/key}
       </div>
     {/each}
     {#each lines as line (`${line.layout}:${line.index}`)}

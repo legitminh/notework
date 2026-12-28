@@ -2,4 +2,4 @@ packages:
   - '.'
 allowBuilds:
   esbuild: true
-  "@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/72998282e2d4f041d011a2ba03c98e7a0e328d6b": true
+  "@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/7506d474664217a1fc85a1678b3110c8c6c1b868": true

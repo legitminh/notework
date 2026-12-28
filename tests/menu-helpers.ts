@@ -25,3 +25,16 @@ export async function expectChoiceCount(scope: Page | Locator, label: string, co
   // The exit on top; a list that scrolls has another at its end.
   await menu.locator('.subkeyframe-back-top').click();
 }
+
+/** Drag one button with the mouse onto a point of another, given as fractions of its size: its middle, or its border. */
+export const INSIDE = { x: .5, y: .5 }, BORDER = { x: .5, y: .05 };
+export async function dragOnto(page: Page, from: Locator, to: Locator, at = INSIDE) {
+  await expect(from).toBeEnabled();
+  // The mouse only reaches what is on screen, and clicks scroll there by themselves.
+  await to.scrollIntoViewIfNeeded(); await from.scrollIntoViewIfNeeded();
+  const start = (await from.boundingBox())!, end = (await to.boundingBox())!;
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(end.x + end.width * at.x, end.y + end.height * at.y, { steps: 5 });
+  await page.mouse.up();
+}
