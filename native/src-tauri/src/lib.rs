@@ -76,7 +76,9 @@ fn open_external(url: &Url) {
     }
 }
 
+#[cfg(desktop)]
 const NEW_WINDOW: &str = "new-window";
+#[cfg(desktop)]
 const NEW_TAB: &str = "new-tab";
 
 /// Opens another Notework window on the same app origin, so it shares saved roots,
@@ -414,7 +416,7 @@ pub fn run() {
     }));
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
-    builder
+    let builder = builder
         .manage(VimAtextual::default())
         .manage(updater::Updates::default())
         .manage(fs::Dropped::default())
@@ -466,8 +468,10 @@ pub fn run() {
             extensions::extension_read,
             extensions::extension_remove,
             extensions::extension_reveal,
-        ])
-        .on_menu_event(|app, event| {
+        ]);
+    // Menus exist only on desktop.
+    #[cfg(desktop)]
+    let builder = builder.on_menu_event(|app, event| {
             if event.id() == NEW_WINDOW {
                 let _ = open_and_focus(app);
             } else if event.id() == NEW_TAB {
@@ -476,7 +480,8 @@ pub fn run() {
                     let _ = window.eval("document.dispatchEvent(new CustomEvent('notework-new-tab'));");
                 }
             }
-        })
+        });
+    builder
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let state = window.state::<VimAtextual>();

@@ -25,12 +25,27 @@ pub struct ChatRequest {
     messages: Vec<Message>,
 }
 
-fn entry(id: &str) -> Result<keyring::Entry, String> {
+// keyring has no default store on iOS, so iOS uses the keychain's protected data store.
+#[cfg(not(target_os = "ios"))]
+type Entry = keyring::Entry;
+#[cfg(target_os = "ios")]
+type Entry = keyring_core::Entry;
+
+fn entry(id: &str) -> Result<Entry, String> {
     let id = id.trim();
     if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
         return Err("credential reference is invalid.".into());
     }
-    keyring::Entry::new(SERVICE, id)
+    #[cfg(target_os = "ios")]
+    {
+        static STORE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+        STORE.get_or_init(|| {
+            apple_native_keyring_store::protected::Store::new()
+                .map(|store| keyring_core::set_default_store(store))
+                .map_err(|error| error.to_string())
+        }).clone().map_err(|error| format!("credential store is unavailable: {error}"))?;
+    }
+    Entry::new(SERVICE, id)
         .map_err(|error| format!("credential store is unavailable: {error}"))
 }
 

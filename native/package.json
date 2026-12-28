@@ -15,7 +15,8 @@
     "ios:init": "tauri ios init --ci",
     "ios:dev": "tauri ios dev",
     "ios:open": "tauri ios init --ci && tauri ios build --open",
-    "build:ios": "node scripts/build-ios.mjs"
+    "build:ios": "node scripts/build-ios.mjs",
+    "build:ios:appstore": "NOTEWORK_IOS_APPSTORE=1 node scripts/build-ios.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.6"

@@ -128,5 +128,6 @@ pub fn extension_reveal<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
     #[cfg(target_os = "macos")] let status = std::process::Command::new("open").arg(path).status();
     #[cfg(target_os = "windows")] let status = std::process::Command::new("explorer").arg(path).status();
     #[cfg(target_os = "linux")] let status = std::process::Command::new("xdg-open").arg(path).status();
-    status.map_err(|error| error.to_string()).and_then(|status| if status.success() { Ok(()) } else { Err("the extensions folder could not be shown.".into()) })
+    #[cfg(mobile)] { let _ = path; return Err("the extensions folder can be shown only in the desktop app.".into()); }
+    #[cfg(desktop)] status.map_err(|error| error.to_string()).and_then(|status| if status.success() { Ok(()) } else { Err("the extensions folder could not be shown.".into()) })
 }
