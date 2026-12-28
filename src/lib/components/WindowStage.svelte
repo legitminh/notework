@@ -1,13 +1,14 @@
 <!--
   The window's tabs. With one tab the page is shown as it always was. With several, the host page
   takes its tab's area and every other tab is a frame of the app, placed by the layout; borders
-  between tabs can be dragged. While window management is open, all of it shrinks into the right
+  between tabs can be dragged. Only the active tab takes input: the others are inert, hide their
+  keypaths, and a click on one makes it active. While window management is open, all of it shrinks into the right
   half, keeping its aspect and centered, and the manager takes the left half.
 -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { borders, moveBorder, tabRects, tabs, HOST_TAB, type Border, type Rect } from '../window-layout';
-  import { paneTab, routeQuery, windowPanes } from '../window-panes.svelte';
+  import { paneTab, routeQuery, showKeypaths, windowPanes } from '../window-panes.svelte';
   import WindowManager from './WindowManager.svelte';
 
   let { children }: { children: Snippet } = $props();
@@ -25,6 +26,11 @@
     const added = current.map((tab) => tab.id).filter((id) => !kept.includes(id));
     if (added.length || kept.length !== order.length) order = [...kept, ...added];
   });
+  const active = $derived(windowPanes.split ? windowPanes.active : HOST_TAB);
+  // The host page hides its keypaths while another tab is active. In window management its
+  // keypaths are the manager's, so they stay, and the shrunken host hides its own by style.
+  $effect(() => { if (!paneTab) showKeypaths(managing || active === HOST_TAB); });
+  $effect(() => { void active; void managing; void order; windowPanes.announce(); });
   const frameTab = (id: string) => tabs(windowPanes.root).find((tab) => tab.id === id);
 
   // The shrunken window in the right half: as large as fits with a margin, keeping its aspect.
@@ -67,16 +73,21 @@
 
 <div class="window-stage" class:boxed class:managing class:dragging bind:clientWidth={width} bind:clientHeight={height}>
   <div class="window-screen" style:transform={managing ? `translate(${offset.x}px, ${offset.y}px) scale(${scale})` : undefined}>
-    <div class="window-tab window-host" style={boxed ? place(rects.get(HOST_TAB)) : undefined} inert={managing}>{@render children()}</div>
+    <div class="window-tab window-host" style={boxed ? place(rects.get(HOST_TAB)) : undefined} inert={managing || active !== HOST_TAB}>{@render children()}</div>
     {#if !paneTab}
       {#each order as id (id)}
         {@const tab = frameTab(id)}
         {#if tab}
           <iframe class="window-tab" title={`tab: ${windowPanes.host?.describe(tab.route) ?? 'home'}`} src={routeQuery(tab.id, tab.route)}
-            style={place(rects.get(id))} use:attach={id} inert={managing}></iframe>
+            style={place(rects.get(id))} use:attach={id} inert={managing || active !== id}></iframe>
         {/if}
       {/each}
       {#if windowPanes.split && !managing}
+        {#each [...rects] as [id, rect] (id)}
+          <!-- A pointer shortcut: window management chooses the active tab by key. -->
+          {#if id !== active}<div class="tab-cover" role="presentation" style={place(rect)}
+            onpointerdown={(event) => { if (event.button === 0) { event.preventDefault(); void windowPanes.activate(id); } }}></div>{/if}
+        {/each}
         {#each lines as border (`${border.layout}:${border.index}`)}
           <div class="window-border" class:vertical={border.direction === 'vertical'} role="separator" aria-orientation={border.direction === 'horizontal' ? 'vertical' : 'horizontal'}
             style={`left:${border.rect.x * 100}%;top:${border.rect.y * 100}%;width:${border.rect.width * 100}%;height:${border.rect.height * 100}%`}
@@ -100,6 +111,9 @@
   .boxed iframe.window-tab { background: var(--background); }
   .managing .window-screen { outline: 1px solid var(--tertiary); box-shadow: 0 2px 16px #0003; }
   .dragging iframe { pointer-events: none; }
+  .tab-cover { position: absolute; z-index: 4; }
+  /* Keys go to the manager, so the shrunken host shows no keypaths of its own. */
+  .managing .window-host :global(.route) { visibility: hidden; }
   .window-border { position: absolute; z-index: 5; touch-action: none; cursor: col-resize; margin-left: -4px; padding-inline: 4px;
     background: linear-gradient(var(--tertiary), var(--tertiary)) center / 1px 100% no-repeat; }
   .window-border.vertical { cursor: row-resize; margin-left: 0; margin-top: -4px; padding-inline: 0; padding-block: 4px; background-size: 100% 1px; }

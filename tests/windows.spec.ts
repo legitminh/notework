@@ -75,6 +75,8 @@ test('Cmd/Ctrl+T opens a tab in this window, and editing the same file in two ta
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.insertText(' second');
   await expect(editor).toHaveText('first second');
+  // The first tab is inactive: one click makes it active, then it takes clicks again.
+  await page.mouse.click(10, 400);
   await editor.click();
   await page.keyboard.press('ControlOrMeta+End');
   await page.keyboard.insertText(' third');
@@ -82,9 +84,48 @@ test('Cmd/Ctrl+T opens a tab in this window, and editing the same file in two ta
   // Saving one tab does not make the other report the file as changed elsewhere.
   await page.keyboard.press('ControlOrMeta+s');
   await expect(page.getByText(/^saved/).first()).toBeVisible();
+  await page.mouse.click(1390, 400);
   await copy.click();
   await page.keyboard.insertText('!');
   await page.keyboard.press('ControlOrMeta+s');
   await expect(tab.getByText(/^saved/).first()).toBeVisible();
   await expect(tab.getByText('changed outside')).toHaveCount(0);
+});
+
+test('only the clicked tab takes input and shows keypaths, and window management goes to a tab by its key', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto('/');
+  await action(page, 'window management').click();
+  await tools(page).getByRole('button', { name: named('tab') }).click();
+  await tools(page).getByRole('button', { name: named('tab') }).click();
+  // Tabs are keyed 0 to f, left to right: the host first.
+  const keys = page.locator('.tab-key');
+  await expect(keys).toHaveCount(3);
+  await expect(keys.nth(0)).toContainText('0');
+  await expect(keys.nth(2)).toContainText('2');
+  await expect(page.locator('.window-host .route').first()).toBeHidden();
+  // Its key leaves window management and makes that tab active.
+  await page.keyboard.press('2');
+  await expect(manager(page)).toHaveCount(0);
+  const frames = page.locator('iframe.window-tab');
+  const second = page.frameLocator('iframe.window-tab >> nth=1');
+  const first = page.frameLocator('iframe.window-tab >> nth=0');
+  await expect(second.locator('.route').first()).toBeVisible();
+  await expect(first.locator('.route')).toHaveCount(0);
+  await expect(page.locator('.window-host .route')).toHaveCount(0);
+  await expect(frames.nth(0)).toHaveAttribute('inert', '');
+  // A click on another tab makes it the active one instead of acting inside it.
+  const box = await frames.nth(0).boundingBox();
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await expect(first.locator('.route').first()).toBeVisible();
+  await expect(second.locator('.route')).toHaveCount(0);
+  await expect(frames.nth(1)).toHaveAttribute('inert', '');
+  // Clicking a tab's key in window management goes to it too.
+  await page.mouse.click(10, 400);
+  await expect(page.locator('.window-host .route').first()).toBeVisible();
+  await action(page, 'window management').click();
+  await page.locator('.tab-key button').nth(1).click();
+  await expect(manager(page)).toHaveCount(0);
+  await expect(first.locator('.route').first()).toBeVisible();
+  await expect(page.locator('.window-host .route')).toHaveCount(0);
 });

@@ -1,16 +1,20 @@
-import { tree_find, tree_insert, tree_parent, tree_remove } from '@legitminh/keyflow';
+import { tick } from 'svelte';
+import { keypath_visibility, tree_find, tree_insert, tree_parent, tree_remove } from '@legitminh/keyflow';
 import { defaultWindow, HOST_TAB, newShare, ROOT_LAYOUT, tabs, windowId, type LayoutNode, type Route, type TabNode, type WindowNode } from './window-layout';
 
 /**
  * Tabs in one window. The window's own page is the host tab; every other tab is a frame of the
  * app on the same origin, so it shares saved roots, handles and documents. Frames talk to the
  * host with messages: they ask it to open window management or add a tab, report where they
- * are, and save when the host closes them.
+ * are, and save when the host closes them. Only the active tab, the last one clicked or chosen in
+ * window management, takes input; the others are inert and hide their keypaths, since their keys
+ * would not reach them.
  */
 type PaneMessage =
   | { notework: 'manage' }
   | { notework: 'add-tab'; route: Route }
   | { notework: 'route'; route: Route }
+  | { notework: 'active'; active: boolean }
   | { notework: 'save'; request: number }
   | { notework: 'saved'; request: number; ok: boolean };
 
@@ -26,6 +30,14 @@ export const routeQuery = (tab: string, route: Route) => {
   return `/?${query}`;
 };
 
+/** The person's keypath choice while this page hides its keypaths, so it can come back unchanged. */
+let preferredKeypaths: boolean | undefined;
+/** Hide or restore this page's keypaths without saving it as the person's choice. */
+export function showKeypaths(show: boolean) {
+  if (!show) { preferredKeypaths ??= keypath_visibility.visible; keypath_visibility.visible = false; }
+  else if (show && preferredKeypaths !== undefined) { keypath_visibility.visible = preferredKeypaths; preferredKeypaths = undefined; }
+}
+
 interface Host { route: () => Route; save: () => Promise<boolean>; /** A short name for a place, for the tab list. */ describe: (route: Route) => string }
 
 class WindowPanes {
@@ -33,6 +45,8 @@ class WindowPanes {
   /** The tab or layout the window management tools act on. */
   selected = $state<string>(ROOT_LAYOUT);
   managing = $state(false);
+  /** The tab that takes input. */
+  active = $state<string>(HOST_TAB);
   readonly split = $derived(tabs(this.root).length > 1);
   /** The host page's place and save, set by the page. */
   host?: Host;
@@ -49,7 +63,9 @@ class WindowPanes {
     if (paneTab) {
       window.addEventListener('message', (event) => {
         const message = event.data as PaneMessage;
-        if (event.origin !== location.origin || event.source !== window.parent || message?.notework !== 'save') return;
+        if (event.origin !== location.origin || event.source !== window.parent) return;
+        if (message?.notework === 'active') { showKeypaths(message.active); return; }
+        if (message?.notework !== 'save') return;
         void (this.host?.save() ?? Promise.resolve(true)).then((ok) => this.post({ notework: 'saved', request: message.request, ok }), () => this.post({ notework: 'saved', request: message.request, ok: false }));
       });
       return;
@@ -73,7 +89,11 @@ class WindowPanes {
     if (!tab) return;
     if (message.notework === 'manage') this.manage(tab);
     else if (message.notework === 'add-tab') this.addTab(message.route, tab);
-    else if (message.notework === 'route') { this.ready.add(tab); this.routes.set(tab, message.route); this.remember(); }
+    else if (message.notework === 'route') {
+      // A frame reports once it has started, after Keyflow has set up its keypaths.
+      if (!this.ready.has(tab)) this.announce();
+      this.ready.add(tab); this.routes.set(tab, message.route); this.remember();
+    }
     else if (message.notework === 'saved') { this.requests.get(message.request)?.(message.ok); this.requests.delete(message.request); }
   }
 
@@ -83,10 +103,22 @@ class WindowPanes {
   }
   frame(tab: string) { return this.frames.get(tab); }
 
-  /** The tab whose frame (or the host page) has focus. */
-  focusedTab() {
-    const active = document.activeElement;
-    return [...this.frames].find(([, frame]) => frame === active)?.[0] ?? HOST_TAB;
+  /** The tab that takes input; window management belongs to the host page. */
+  focusedTab() { return !this.managing && this.frames.has(this.active) ? this.active : HOST_TAB; }
+
+  /** Make `tab` the one that takes input, and give it focus. */
+  async activate(tab: string) {
+    this.active = tree_find<WindowNode>(this.root, tab)?.kind === 'tab' ? tab : HOST_TAB;
+    await tick();
+    if (this.managing || this.active !== tab) return;
+    if (tab === HOST_TAB) { (document.activeElement as HTMLElement | null)?.blur?.(); window.focus(); }
+    else this.frames.get(tab)?.focus();
+  }
+
+  /** Tell every frame whether it takes input, so the others hide their keypaths. */
+  announce() {
+    for (const [tab, frame] of this.frames)
+      frame.contentWindow?.postMessage({ notework: 'active', active: !this.managing && tab === this.active } satisfies PaneMessage, location.origin);
   }
 
   routeOf(tab: string): Route {
@@ -117,6 +149,8 @@ class WindowPanes {
     const tab: TabNode = { id: windowId('tab'), kind: 'tab', size: newShare(layout), route };
     this.set(tree_insert<WindowNode>(this.root, layout.id, tab, index) as LayoutNode);
     this.selected = tab.id;
+    // A tab opened from a tab (Cmd/Ctrl+T) is where the person goes next.
+    if (!this.managing) void this.activate(tab.id);
     return tab;
   }
 
@@ -144,7 +178,11 @@ class WindowPanes {
     });
   }
 
-  set(root: LayoutNode) { this.root = root; this.remember(); }
+  set(root: LayoutNode) {
+    this.root = root;
+    if (!tabs(root).some((tab) => tab.id === this.active)) this.active = HOST_TAB;
+    this.remember();
+  }
 
   private remember() {
     try {

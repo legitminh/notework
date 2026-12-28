@@ -2,11 +2,11 @@
   Window management: the left half of the window. Its toolbar acts on the chosen tab or layout,
   and the tabs are leaves of the layout tree below it (Keyflow's tree editor, as for folders and
   layers). The shrunken window on the right shows the result; choosing a tab there chooses it,
-  and its borders can be dragged at any time or chosen and moved in layout settings.
+  and each tab's key, 0 to f in reading order, goes to that tab and leaves. Its borders can be dragged at any time or chosen and moved in layout settings.
 -->
 <script lang="ts">
   import { tick } from 'svelte';
-  import { Button, ExitButton, Icon, InputFrame, NumberBox, TreeEditor, tree_empty_branches, tree_find, tree_move, tree_parent, tree_update, tree_wrap } from '@legitminh/keyflow';
+  import { Button, ExitButton, Icon, InputFrame, NumberBox, StaticButton, TreeEditor, keypath_visibility, tree_empty_branches, tree_find, tree_move, tree_parent, tree_update, tree_wrap } from '@legitminh/keyflow';
   import ChoiceMenu from './ChoiceMenu.svelte';
   import { borderPosition, borders, evenLayout, layoutOf, moveBorder, tabRects, windowId, HOST_TAB, ROOT_LAYOUT, type Border, type Direction, type LayoutNode, type WindowNode } from '../window-layout';
   import { windowPanes } from '../window-panes.svelte';
@@ -24,6 +24,10 @@
   const chosen = $derived(tree_find<WindowNode>(root, windowPanes.selected) ?? root);
   const layout = $derived(layoutOf(root, chosen.id) ?? root);
   const rects = $derived(tabRects(root));
+  /** Tab keys, 0 to f, reading left to right and then top to bottom. */
+  const TAB_KEYS = '0123456789abcdef';
+  const tabKeys = $derived(new Map([...rects].sort(([, a], [, b]) => (a.y - b.y) || (a.x - b.x))
+    .slice(0, TAB_KEYS.length).map(([id], index) => [id, TAB_KEYS[index]])));
   const lines = $derived(borders(root));
   const chosenBorder = $derived(border ? lines.find((line) => line.layout === border!.layout && line.index === border!.index) : undefined);
   const holdsHost = (node: WindowNode): boolean => node.kind === 'tab' ? !!node.host : node.children.some(holdsHost);
@@ -43,12 +47,15 @@
       windowPanes.selected = empty[0].id;
       return;
     }
-    const tab = chosen.kind === 'tab' ? chosen.id : HOST_TAB;
+    const tab = chosen.kind === 'tab' ? chosen.id : windowPanes.active;
     windowPanes.managing = false;
     await tick();
     // Return to the chosen tab, so the next keys go to it.
-    if (tab === HOST_TAB) window.focus(); else windowPanes.frame(tab)?.focus();
+    await windowPanes.activate(tab);
   }
+
+  /** Go to a tab: choose it, leave window management, and make it the active tab. */
+  function enter(id: string) { choose(id); void leave(); }
 
   function addTab() { windowPanes.addTab({}, chosen.id); alert = ''; }
   function addLayout() {
@@ -122,7 +129,10 @@
   <div class="window-preview" bind:this={overlay}>
     {#each [...rects] as [id, rect] (id)}
       <!-- The tab list chooses tabs by key; the preview is a pointer shortcut to the same choice. -->
-      <div class="preview-tab" class:chosen={id === chosen.id} role="presentation" style={shown(rect)} onclick={() => choose(id)}></div>
+      {@const key = tabKeys.get(id)}
+      <div class="preview-tab" class:chosen={id === chosen.id} role="presentation" style={shown(rect)} onclick={() => choose(id)}>
+        {#if key}<span class="tab-key"><StaticButton keys={key} label={`go to tab ${key}`} on_close={() => enter(id)}>{keypath_visibility.visible ? '' : key}</StaticButton></span>{/if}
+      </div>
     {/each}
     {#each lines as line (`${line.layout}:${line.index}`)}
       {@const at = line.rect}
@@ -142,7 +152,15 @@
     background: var(--background); border-right: 1px solid var(--tertiary); display: flex; flex-direction: column; gap: calc(var(--min-box) / 4); }
   .window-preview { position: absolute; inset: 0; z-index: 10; pointer-events: none; }
   .preview-tab, .preview-border { position: absolute; pointer-events: auto; }
-  .preview-tab { box-sizing: border-box; cursor: pointer; }
+  .preview-tab { box-sizing: border-box; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  /* Only the key, in a soft circle of its theme color that fades out into the tab behind it. */
+  .tab-key :global(button) { background: transparent; border: 0; box-shadow: none; padding: 0; }
+  .tab-key :global(.button) { display: grid; place-items: center; width: calc(var(--min-box) * 2.5); height: calc(var(--min-box) * 2.5);
+    border-radius: 50%; font-size: calc(var(--min-box) * 0.8);
+    background: radial-gradient(circle closest-side, var(--shortcut-pending, var(--background)) 50%, color-mix(in srgb, var(--shortcut-pending, var(--background)) 50%, transparent) 75%, transparent); }
+  .tab-key :global(.route) { color: var(--primary); }
+  .tab-key :global(.button > *) { grid-area: 1 / 1; }
+  .tab-key :global(.button > *), .tab-key :global(.route > *) { background: transparent !important; }
   .preview-tab.chosen { outline: 3px solid var(--primary); outline-offset: -3px; background: color-mix(in srgb, var(--primary) 8%, transparent); }
   .preview-border { z-index: 1; touch-action: none; cursor: col-resize; margin-left: -6px; padding-inline: 6px; display: flex; align-items: center; justify-content: center; }
   .preview-border.vertical { cursor: row-resize; margin-left: 0; margin-top: -6px; padding-inline: 0; padding-block: 6px; }
