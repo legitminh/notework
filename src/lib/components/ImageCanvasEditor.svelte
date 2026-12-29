@@ -4,7 +4,7 @@
   import VisualCanvas from './VisualCanvas.svelte';
   import ImageLoading from './ImageLoading.svelte';
   import StorageNotice from './StorageNotice.svelte';
-  import { exportLayers, importLayers, type ImageDocument } from '../images';
+  import { exportLayers, importLayers, type ImageDocument, type LayerPngCache } from '../images';
   import { DRAWING_COMPRESSION, type Point } from '../drawing';
 
   /** PNG/JPEG/HEIC/ORA images edited through the visual.editor engine; saved back in their own format. */
@@ -27,8 +27,9 @@
   export function resumeEditing() { canvas?.resumeEditing(); }
 
   /** Engine layers are bottom→top; ImageDocument layers are top→bottom. ORA groups are folders. */
+  const encoded: LayerPngCache = new WeakMap();
   async function toImage(source: VisualEditor): Promise<ImageDocument> {
-    return { width: source.width, height: source.height, layers: await exportLayers(source) };
+    return { width: source.width, height: source.height, layers: await exportLayers(source, source.root, encoded) };
   }
 
   onMount(() => {

@@ -18,8 +18,10 @@
   import { flattenToImage, importBrushFile, openVisualDocument, publishVisualDocument, saveBrush, saveVisualDocument } from '../visual-documents';
 
   /** Editor for a `.visual` page-folder document (layers are sibling assets of the main file). */
-  let { resource, stylusOnly, autosaveMs, pdfMargins, onExit, onSaved, onDelete, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
+  let { resource, stylusOnly, autosaveMs, pdfMargins, preview = true, onExit, onSaved, onDelete, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
     resource: DrawingResource; stylusOnly: boolean; autosaveMs: number; pdfMargins: PdfMargins;
+    /** Give `onSaved` a fresh flattened picture when editing ends (a note shows it in place of the editor). */
+    preview?: boolean;
     onExit: () => void | Promise<void>; onSaved?: (resource: DrawingResource) => void; onDelete?: () => void | Promise<void>;
     onRawText?: () => void; surfaceTarget?: HTMLElement; usingTools?: boolean; initialPoint?: Point;
   } = $props();
@@ -38,10 +40,17 @@
   }
   export function resumeEditing() { canvas?.resumeEditing(); }
 
+  /** The preview is drawn when editing ends, not on every autosave: it is only seen once the editor closes. */
+  let previewStale = false;
   async function persist(requestWrite: boolean) {
     await saveVisualDocument(context, editor!, requestWrite);
-    const { image, preview } = await flattenToImage(editor!);
-    onSaved?.({ ...resource, image, preview, file: await resource.handle.getFile() });
+    previewStale = true;
+  }
+  async function finish() {
+    if (!previewStale || !editor || !preview) return;
+    previewStale = false;
+    const flat = await flattenToImage(editor);
+    onSaved?.({ ...resource, ...flat, file: await resource.handle.getFile() });
   }
   /** The whole project, or one folder alone: a flat image for PDF/PNG/JPEG and a layered ORA. */
   async function exportFor(source: VisualEditor, folder?: LayerNode): Promise<PdfSource> {
@@ -94,7 +103,7 @@
     <VisualCanvas bind:this={canvas} bind:usingTools {editor} name={resource.handle.name} documentMode layered {missingBrushes}
       library={{ import: (file) => importBrushFile(context.workspace, file), save: (reference, brush) => saveBrush(context, reference, brush) }}
       initialDraft={github && context.pendingGitHub.size + context.removedGitHub.size > 0} {stylusOnly} {autosaveMs} {surfaceTarget} {initialPoint}
-      onSave={persist} onCommit={github ? async () => { void sync.defer(() => publishVisualDocument(context, (node, file) => sync.enqueue(node, file), (node, file) => sync.enqueueRemoval(node, file))); } : undefined}
+      onSave={persist} onFinish={finish} onCommit={github ? async () => { void sync.defer(() => publishVisualDocument(context, (node, file) => sync.enqueue(node, file), (node, file) => sync.enqueueRemoval(node, file))); } : undefined}
       {onExit} {onDelete} {onRawText} onExport={() => { void exportImage().catch((cause) => error = cause); }} />
   {:else if error}<Control onclick={onExit}>exit</Control><StorageNotice {error} />
   {:else}<ImageLoading />{/if}

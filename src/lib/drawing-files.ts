@@ -1,5 +1,5 @@
 import type { CanvasSize } from './canvas-size';
-import { imageFormat, readImage, composite, canvasBlob, encodeImage, blankImage, type ImageDocument } from './images';
+import { imageFormat, readImage, composite, encodeImage, blankImage, previewOf, type ImageDocument } from './images';
 import type { LocalFile } from './filesystem';
 import { isMissing } from './filesystem';
 import { nodeId, parentId, ROOT, type StateNode, type Storage, type Workspace } from './workspace';
@@ -38,11 +38,13 @@ export function hasDrawingDraft(resource?: DrawingResource) {
   return resource?.handle instanceof GitHubFile && !!resource.handle.repository.draft(resource.handle.path);
 }
 
-export async function loadDrawing(handle: LocalFile, storage: Storage, context?: DrawingContext): Promise<DrawingResource> {
+/** `preview: false` (a visual document opened straight into its editor): leave out its flattened picture. */
+export async function loadDrawing(handle: LocalFile, storage: Storage, context?: DrawingContext, options: { preview?: boolean } = {}): Promise<DrawingResource> {
   const file = await handle.getFile();
   if (isVisualName(handle.name)) {
     if (!context) throw new Error('open this visual document from its folder.');
     const visual = await visualContext(context.workspace, context.node, handle, context.folder);
+    if (options.preview === false) return { handle, file, strokes: [], storage, visual };
     const { image, preview } = await visualPreview(visual);
     return { handle, file, strokes: [], storage, image, preview, visual };
   }
@@ -51,12 +53,8 @@ export async function loadDrawing(handle: LocalFile, storage: Storage, context?:
   const githubBase = handle instanceof GitHubFile ? (draft ? draft.base : githubBasedOn) : undefined;
   if (imageFormat(file.name)) {
     const image = await readImage(file);
-    const preview = await new Promise<string>(async (resolve, reject) => {
-      try {
-        const reader = new FileReader(); reader.onload = () => resolve(reader.result as string); reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(await canvasBlob(await composite(image)));
-      } catch (error) { reject(error); }
-    });
+    const flat = await composite(image), preview = await previewOf(flat);
+    flat.width = flat.height = 0;
     return { handle, file, strokes: [], storage, githubBase, githubBasedOn, image, preview };
   }
   return { handle, file, strokes: await readDrawing(file), storage, githubBase, githubBasedOn };
@@ -196,7 +194,10 @@ export async function prepareSvgPages(
 
 export async function saveImage(resource: DrawingResource, image: ImageDocument, requestWrite: boolean) {
   if (resource.storage === 'local') await requireWrite(resource.handle, requestWrite);
-  const content = await encodeImage(image, imageFormat(resource.handle.name)!);
+  // One composite for both the file and its preview, taken before JPEG encoding fills its background.
+  const flat = await composite(image), preview = await previewOf(flat);
+  const content = await encodeImage(image, imageFormat(resource.handle.name)!, flat);
+  flat.width = flat.height = 0;
   if (resource.handle instanceof GitHubFile) {
     const { repository, path } = resource.handle;
     const draft = repository.draft(path);
@@ -207,10 +208,6 @@ export async function saveImage(resource: DrawingResource, image: ImageDocument,
     if (latest.size !== resource.file.size || latest.lastModified !== resource.file.lastModified) throw new Error('the image changed outside the editor. reopen it before saving.');
     await writeResourceContent(resource.handle, resource.storage, [new Uint8Array(await content.arrayBuffer())]);
   }
-  const blob = await canvasBlob(await composite(image));
-  const preview = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader(); reader.onload = () => resolve(reader.result as string); reader.onerror = () => reject(reader.error); reader.readAsDataURL(blob);
-  });
   return { ...resource, file: await resource.handle.getFile(), image, preview,
     githubBasedOn: resource.handle instanceof GitHubFile ? await gitBlobSha(content) : resource.githubBasedOn };
 }

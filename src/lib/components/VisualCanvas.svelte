@@ -30,7 +30,7 @@
   type CanvasTool = 'brush' | 'eraser' | 'eyedropper' | 'lasso' | 'pan' | 'transform' | PaintTool;
 
   let { editor, name, documentMode = false, layered = true, folders = documentMode, page = false, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
-    onSave, onCommit, onExit, onDelete, onExport, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
+    onSave, onFinish, onCommit, onExit, onDelete, onExport, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
     editor: VisualEditor; name: string;
     /** Visual documents: vector layers, raw text, brush files. Plain images: raster layers only. */
     documentMode?: boolean; layered?: boolean;
@@ -42,6 +42,8 @@
     library?: BrushLibraryHost; missingBrushes?: string[];
     initialDraft?: boolean; stylusOnly: boolean; autosaveMs: number;
     onSave: (requestWrite: boolean) => Promise<void>;
+    /** After the save that ends editing (exit, or leaving for another page), saved or not: e.g. to refresh a preview. */
+    onFinish?: () => Promise<void>;
     onCommit?: () => Promise<void>; onExit?: () => void | Promise<void>; onDelete?: () => void | Promise<void>;
     onExport?: () => void; onRawText?: () => void; surfaceTarget?: HTMLElement; usingTools?: boolean; initialPoint?: Point;
   } = $props();
@@ -116,14 +118,30 @@
   const title = $derived(documentMode && layerTitle ? `${layerTitle} · ${name}` : name);
 
   function refreshDirty() { dirty = editor.dirty; }
+  /**
+   * Pen input changes the content on every sample (up to 240 a second). While a gesture is drawing, and while a
+   * reference photo is dragged, the interface follows at most once a frame: the canvas draws itself.
+   */
+  let contentFrame: number | undefined, referenceFrame: number | undefined;
+  function contentChanged() {
+    revision++;
+    if (page) fitPage();
+  }
   const off = editor.on((change) => {
-    if (change === 'history' || change === 'content') revision++;
+    if (change === 'content' && gesture) { contentFrame ??= requestAnimationFrame(() => { contentFrame = undefined; contentChanged(); }); return; }
+    if (change === 'references') {
+      referenceFrame ??= requestAnimationFrame(() => { referenceFrame = undefined; stateVersion++; refreshDirty(); schedule(); });
+      return;
+    }
+    if (change === 'history' || change === 'content') {
+      if (contentFrame !== undefined) { cancelAnimationFrame(contentFrame); contentFrame = undefined; }
+      contentChanged();
+    }
     if (change === 'history' && effectKind) previewEffect();
     if (change === 'layers') layersVersion++;
-    if (change === 'state' || change === 'brushes' || change === 'references') stateVersion++;
+    if (change === 'state' || change === 'brushes') stateVersion++;
     if (change === 'selection') selectionVersion++;
     if (change !== 'content' || !gesture) { refreshDirty(); schedule(); }
-    if (page && (change === 'content' || change === 'history')) fitPage();
   });
 
   /** The fixed keys go to the canvas that was used last. */
@@ -267,6 +285,7 @@
     input.options.panMode = space || panTool;
     input.options.smoothing = tool === 'brush' ? editor.currentBrush.smoothing : 0;
   }
+  let viewportRect: DOMRect | undefined;
   function pointer(event: PointerEvent, phase: 'down' | 'move' | 'up' | 'cancel') {
     if (!viewport) return;
     if (event.pointerType === 'pen') lastPenAt = Date.now();
@@ -283,9 +302,10 @@
       syncInputOptions();
     }
     if (phase === 'move' && (event.pointerType === 'pen' || (event.pointerType === 'touch' && !stylusOnly))) event.preventDefault();
-    const rect = viewport.getBoundingClientRect();
-    for (const sample of fromPointerEvents(event, rect, phase)) input.handle(sample);
-    if (phase !== 'move') pendingHandle = undefined;
+    // Reading the layout on every sample forces it to be recomputed: keep the rectangle from the pointer's down.
+    if (phase === 'down' || !viewportRect) viewportRect = viewport.getBoundingClientRect();
+    for (const sample of fromPointerEvents(event, viewportRect, phase)) input.handle(sample);
+    if (phase !== 'move') { pendingHandle = undefined; if (!gesture) viewportRect = undefined; }
   }
 
   // ------------------------------------------------------------------ tools
@@ -751,13 +771,23 @@
     if (onCommit) githubPending = true;
     waitingForPermission = false; lastSave = Date.now();
   }
-  async function save(exit = false, requestWrite = true, publish = true) {
+  let saved: Promise<boolean> | undefined;
+  /** `final`: this save ends editing (exit or leaving), so `onFinish` follows it. */
+  async function save(exit = false, requestWrite = true, publish = true, final = exit): Promise<boolean> {
+    // Exiting or leaving during an autosave waits for it, then saves what changed since.
+    if (saving && final && saved) { await saved; return save(exit, requestWrite, publish, final); }
     if (saving || publishing || gesture) return false;
+    const run = saveNow(exit, requestWrite, publish, final);
+    saved = run;
+    try { return await run; } finally { if (saved === run) saved = undefined; }
+  }
+  async function saveNow(exit: boolean, requestWrite: boolean, publish: boolean, final: boolean) {
     if (exit || requestWrite) { if (!await finishTransform()) return false; }
     else if (editor.transform) return false;
     saving = true; error = undefined; clearTimeout(timer);
     try {
       if (onCommit) await withDraft(() => snapshot(requestWrite)); else await snapshot(requestWrite);
+      if (final) await onFinish?.().catch((cause) => console.warn('notework: could not refresh the drawing preview.', cause));
       if (exit && onCommit && publish && githubPending) { publishing = true; await onCommit(); githubPending = false; }
       if (exit) await onExit?.();
       refreshDirty();
@@ -772,7 +802,7 @@
   export async function saveForNavigation(publish = true) {
     if (editor.transform) editor.commitTransformSession(true);
     transformTool = false;
-    if (!await save(false, false, false)) return false;
+    if (!await save(false, false, false, true)) return false;
     if (publish && onCommit) { try { await onCommit(); githubPending = false; } catch (cause) { error = cause; return false; } }
     return true;
   }
@@ -874,7 +904,9 @@
     // Test and automation hook: the engine behind this canvas.
     Object.assign(viewport!, { visualEditor: editor, visualView: view });
     return () => {
-      active = false; clearTimeout(timer); resize.disconnect(); theme.disconnect(); scheme.removeEventListener('change', followTheme); off(); renderer?.destroy();
+      active = false; clearTimeout(timer); resize.disconnect();
+      if (contentFrame !== undefined) cancelAnimationFrame(contentFrame);
+      if (referenceFrame !== undefined) cancelAnimationFrame(referenceFrame); theme.disconnect(); scheme.removeEventListener('change', followTheme); off(); renderer?.destroy();
       window.removeEventListener('keydown', keys, true); window.removeEventListener('keyup', release, true);
       window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', cancel, true);
       window.removeEventListener('blur', blur); window.removeEventListener('beforeunload', unload);
@@ -1006,7 +1038,7 @@
     {:else}
     <span class="visual-title" class:page-title={page} class:unsaved={dirty} title={statusText}><BoundedText text={title} limit={16} label={`editing ${title}`} /></span>
     <Control onclick={() => { usingTools = true; void editorMenu?.enter(); }} aria-label="editor" title="editor settings"><ToolIcon name="settings" /></Control>
-    {#if onExit}<Control persistent onclick={() => { void save(true); }} disabled={saving || publishing}>exit</Control>{/if}
+    {#if onExit}<Control persistent onclick={() => { void save(true); }} disabled={publishing}>exit</Control>{/if}
     {#each slots.slice(0, slotCount) as slot, index (index)}
       {@const label = slotCount > 1 ? `brush ${index + 1}` : 'brush'}
       <Control glide onclick={() => chooseSlot(index)} disabled={folderActive} aria-pressed={tool === 'brush' && activeSlot === index} aria-label={label}
@@ -1084,6 +1116,9 @@
               {#snippet tools()}
                 {#if folderActive && activeNode}<Control onclick={() => layerAction(() => editor.setFolded(activeNode.id, !activeFolded))}>{activeFolded ? 'unfold' : 'fold'}</Control>{/if}
                 {#if !rootActive}<Control onclick={() => layerAction(() => activeNode && editor.updateLayer(activeNode.id, { visible: !activeNode.entry.visible }))}>{activeEntry?.visible ? 'hide layer' : 'show layer'}</Control>{/if}
+                {#if activeEntry?.kind === 'vector' && activeLayer && !activeLayer.missing}
+                  <Control onclick={() => layerAction(() => { if (editor.rasterizeLayer(activeLayer.id)) notice = 'converted the layer to raster.'; })} title="paint this vector layer's strokes into a raster layer">to raster</Control>
+                {/if}
                 <!-- Everything about the chosen layer is here, above the outline, folding onto new lines. -->
                 {#if activeNode && !rootActive}
                   <span class="pair"><span class="stream-label">layer opacity</span><NumberBox resizePause bind:value={layerOpacity} min={0} max={100} step={1} width="4ch" label="layer opacity value" format={(value) => `${value}%`} /></span>

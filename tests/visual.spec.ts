@@ -528,3 +528,67 @@ test('undo and redo are icons for the pointer beside ⌘Z and ⌘⇧Z, and short
   await button(page, 'undo').click(); await expect.poll(() => alpha(canvas, 80, 100)).toBe(0);
   await button(page, 'redo').click(); await expect.poll(() => alpha(canvas, 80, 100)).toBe(255);
 });
+
+/** The color shown on the drawing canvas at a document point. */
+const shown = (canvas: Locator, x: number, y: number) => canvas.evaluate((node, [x, y]) => {
+  const hooked = node as unknown as { visualView: { toScreen(x: number, y: number): [number, number] } }, screen = node.querySelector('canvas')!;
+  const [sx, sy] = hooked.visualView.toScreen(x + 0.5, y + 0.5), scale = screen.width / screen.clientWidth;
+  return Array.from(screen.getContext('2d')!.getImageData(Math.floor(sx * scale), Math.floor(sy * scale), 1, 1).data);
+}, [x, y]);
+const isInk = (rgba: number[]) => rgba[0] < 90 && rgba[1] < 90 && rgba[3] === 255;
+
+test('the canvas shows each stroke and undo where it happened, zoomed out and zoomed in', async ({ page }) => {
+  await createVisual(page, 'screen');
+  const canvas = await openMain(page, 'screen');
+  await drag(page, canvas, [[40, 60], [160, 60]]);
+  await expect.poll(async () => isInk(await shown(canvas, 100, 60))).toBe(true);
+  expect(isInk(await shown(canvas, 100, 120))).toBe(false);
+  await drag(page, canvas, [[40, 120], [160, 120]]);
+  await expect.poll(async () => isInk(await shown(canvas, 100, 120))).toBe(true);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(async () => isInk(await shown(canvas, 100, 120))).toBe(false);
+  expect(isInk(await shown(canvas, 100, 60))).toBe(true);
+  // Zoomed in past the document's own resolution, layers are drawn directly.
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.wheel(0, -100);
+  await expect.poll(() => canvas.evaluate((node) => (node as unknown as { visualView: { zoom: number } }).visualView.zoom)).toBeGreaterThan(1.5);
+  const point = await canvas.evaluate((node) => {
+    const view = (node as unknown as { visualView: { toDocument(x: number, y: number): [number, number] } }).visualView;
+    return view.toDocument(node.clientWidth / 2, node.clientHeight / 2).map(Math.round);
+  });
+  await drag(page, canvas, [[point[0] - 10, point[1] + 5], [point[0] + 10, point[1] + 5]]);
+  await expect.poll(async () => isInk(await shown(canvas, point[0], point[1] + 5))).toBe(true);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(async () => isInk(await shown(canvas, point[0], point[1] + 5))).toBe(false);
+  // Fitting again shows the first stroke, which was drawn before zooming in.
+  await button(page, 'editor').click(); await button(page, 'fit canvas').click(); await page.keyboard.press('Escape');
+  await expect.poll(async () => isInk(await shown(canvas, 100, 60))).toBe(true);
+});
+
+test('to raster turns the chosen vector layer into a raster layer of the same strokes, as one undo step', async ({ page }) => {
+  await createVisual(page, 'convert');
+  const canvas = await openMain(page, 'convert');
+  await button(page, 'layer').click();
+  await layerTool(page, '+ vector layer').click();
+  // Raster layers have nothing to convert.
+  await expect(layerTool(page, 'to raster')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await drag(page, canvas, [[50, 80], [150, 80]]);
+  const kinds = () => canvas.evaluate((node) => (node as Hooked).visualEditor.layers.map((layer) => layer.entry.kind));
+  expect(await kinds()).toEqual(['raster', 'vector']);
+  await button(page, 'layer').click();
+  await layerTool(page, 'to raster').click();
+  await expect.poll(kinds).toEqual(['raster', 'raster']);
+  await expect(layerTool(page, 'to raster')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => alpha(canvas, 100, 80)).toBe(255);
+  await expect.poll(async () => isInk(await shown(canvas, 100, 80))).toBe(true);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(kinds).toEqual(['raster', 'vector']);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect.poll(kinds).toEqual(['raster', 'raster']);
+  // Saved as a PNG layer file, next to the first layer's.
+  await button(page, 'exit').click();
+  await button(page, '..').click();
+  await expect(button(page, 'convert.ink-2-2.png').or(button(page, 'convert.ink-2.png'))).toBeVisible();
+});

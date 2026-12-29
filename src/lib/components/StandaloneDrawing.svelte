@@ -59,7 +59,8 @@
           if (!active) return;
           releaseGitHubFile = handle.repository.retainFile(handle.path, file);
         }
-        const loaded = await loadDrawing(handle, node.storage, { workspace, node });
+        // The editor opens at once and draws the document itself: no preview picture is needed.
+        const loaded = await loadDrawing(handle, node.storage, { workspace, node }, { preview: false });
         if (active) resource = loaded;
       } catch (cause) {
         if (!active) return;
@@ -73,7 +74,7 @@
 
 {#if resource}
   {#if resource.visual}
-    <VisualDocumentEditor {initialPoint} bind:this={drawingEditor} {resource} {stylusOnly} {autosaveMs} {pdfMargins} {onExit} {onDelete} {onRawText} onSaved={(saved) => { resource = saved; }} />
+    <VisualDocumentEditor {initialPoint} bind:this={drawingEditor} {resource} preview={false} {stylusOnly} {autosaveMs} {pdfMargins} {onExit} {onDelete} {onRawText} onSaved={(saved) => { resource = saved; }} />
   {:else if resource.image}
     <ImageEditor {initialPoint} bind:this={drawingEditor} {resource} {node} {stylusOnly} {autosaveMs} {pdfMargins} {onExit} {onDelete} onSaved={(saved) => { resource = saved; }} />
   {:else}
