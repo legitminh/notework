@@ -1,6 +1,6 @@
 import { canvasSize, type CanvasSize } from './canvas-size';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
-import { BLEND_MODES, compositeOperation, decodeImage, encodePng, type BlendMode, type ExportNode, type ImportNode, type VisualEditor } from 'visual.editor';
+import { BLEND_MODES, compositeOperation, decodeImage, encodePng, encodePngOffThread, type BlendMode, type ExportNode, type ImportNode, type Layer, type VisualEditor } from 'visual.editor';
 
 export type ImageFormat = 'png' | 'jpeg' | 'heic' | 'ora';
 /** A layer (`png`) or a group of layers (`children`, top first, as OpenRaster lists them). */
@@ -50,15 +50,19 @@ export async function importLayers(layers: ImageLayer[]): Promise<ImportNode[]> 
     ...(layer.children ? { children: await importLayers(layer.children) } : { image: await decodeImage(layer.png!) })
   })));
 }
-/** An editor's tree (bottom first) as image layers (top first), each layer the size of the canvas. */
-export async function exportLayers(editor: VisualEditor, nodes = editor.root): Promise<ImageLayer[]> {
-  const out: ImageLayer[] = [];
-  for (const node of [...nodes].reverse()) {
+/** Encoded layers by their pixels' version, so saving again re-encodes only the layers that changed. */
+export type LayerPngCache = WeakMap<Layer, { version: number; png: Blob }>;
+/** An editor's tree (bottom first) as image layers (top first), each layer the size of the canvas. Layers are encoded in parallel off the main thread. */
+export async function exportLayers(editor: VisualEditor, nodes = editor.root, cache?: LayerPngCache): Promise<ImageLayer[]> {
+  return Promise.all([...nodes].reverse().map(async (node): Promise<ImageLayer> => {
     const props = { name: node.entry.name ?? (node.entry.kind === 'folder' ? 'folder' : 'layer'), visible: node.entry.visible, opacity: node.entry.opacity, ...(node.entry.blend ? { blend: node.entry.blend } : {}) };
-    if ('children' in node) out.push({ ...props, children: await exportLayers(editor, node.children) });
-    else out.push({ ...props, png: new Blob([await encodePng(editor.layerPixels(node)) as BlobPart], { type: 'image/png' }) });
-  }
-  return out;
+    if ('children' in node) return { ...props, children: await exportLayers(editor, node.children, cache) };
+    const version = editor.layerVersion(node), hit = cache?.get(node);
+    if (hit && hit.version === version) return { ...props, png: hit.png };
+    const png = new Blob([await encodePngOffThread(() => editor.layerPixels(node)) as BlobPart], { type: 'image/png' });
+    cache?.set(node, { version, png });
+    return { ...props, png };
+  }));
 }
 let heicSequence = 0;
 async function heic(type: 'decode' | 'encode', data: Uint8Array, width?: number, height?: number): Promise<{ data: Uint8Array; image: { width: number; height: number; data: Uint8Array } }> {
@@ -130,8 +134,9 @@ export async function readImage(file: File): Promise<ImageDocument> {
   return { width: canvas.width, height: canvas.height, layers: [{ name: 'image', png: await canvasBlob(canvas), visible: true, opacity: 1 }] };
 }
 const escapeXml = (text: string) => text.replace(/[<>&"']/g, (character) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[character]!);
-export async function encodeImage(document: ImageDocument, format: ImageFormat): Promise<Blob> {
-  const canvas = await composite(document);
+/** `flat` is the document's composite when the caller has it already (it is changed for JPEG). */
+export async function encodeImage(document: ImageDocument, format: ImageFormat, flat?: HTMLCanvasElement): Promise<Blob> {
+  const canvas = flat ?? await composite(document);
   if (format === 'ora') {
     const entries: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {
       mimetype: [strToU8('image/openraster'), { level: 0 }],
@@ -162,6 +167,20 @@ export async function encodeImage(document: ImageDocument, format: ImageFormat):
     const context = canvas.getContext('2d')!; context.globalCompositeOperation = 'destination-over'; context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height);
   }
   return canvasBlob(canvas, format === 'jpeg' ? 'image/jpeg' : 'image/png');
+}
+/** A data URL of a composite, at most `side` pixels on its longer side, for previews. */
+export async function previewOf(canvas: HTMLCanvasElement, side = 2048) {
+  const scale = Math.min(1, side / Math.max(canvas.width, canvas.height));
+  let small = canvas;
+  if (scale < 1) {
+    small = document.createElement('canvas'); small.width = Math.max(1, Math.round(canvas.width * scale)); small.height = Math.max(1, Math.round(canvas.height * scale));
+    const context = small.getContext('2d')!; context.imageSmoothingQuality = 'high'; context.drawImage(canvas, 0, 0, small.width, small.height);
+  }
+  const blob = await canvasBlob(small);
+  if (small !== canvas) small.width = small.height = 0;
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader(); reader.onload = () => resolve(reader.result as string); reader.onerror = () => reject(reader.error); reader.readAsDataURL(blob);
+  });
 }
 export async function blankImage(format: ImageFormat, size: CanvasSize = canvasSize()) {
   const canvas = imageCanvas(size.width, size.height);

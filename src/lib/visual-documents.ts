@@ -1,6 +1,6 @@
 import {
   VisualEditor, defaultDocument, serializeDocument, parseBrush, serializeBrush, importBrush, brushFileName, kritaBasicFiles,
-  encodePng, BRUSH_EXTENSION, VISUAL_EXTENSION, DEFAULT_BRUSH, DEFAULT_ERASER, type Brush
+  renderDocument, BRUSH_EXTENSION, VISUAL_EXTENSION, DEFAULT_BRUSH, DEFAULT_ERASER, type Brush
 } from 'visual.editor';
 import type { CanvasSize } from './canvas-size';
 import { DRAWING_COMPRESSION } from './drawing';
@@ -41,6 +41,8 @@ export interface VisualContext {
   /** Asset files deleted by a save. Undo can bring their layer back, which writes the file again. */
   deleted: Set<string>;
   catalog?: Promise<StateNode[]>;
+  /** The document as the preview just opened it, kept briefly so opening the editor does not decode every layer again. */
+  opened?: { text: string; editor: VisualEditor; timer: ReturnType<typeof setTimeout> };
 }
 
 export const isVisualName = (name: string) => name.toLowerCase().endsWith(VISUAL_EXTENSION);
@@ -190,12 +192,24 @@ export async function saveBrush(context: VisualContext, reference: string, brush
 
 export interface OpenedVisual { editor: VisualEditor; missingBrushes: string[]; library: LibraryBrush[] }
 
-export async function openVisualDocument(context: VisualContext): Promise<OpenedVisual> {
-  const text = await (await context.handle.getFile()).text();
+async function folderNames(context: VisualContext) {
   const existing: string[] = [];
   for await (const entry of context.folder.values()) existing.push(entry.name);
-  const editor = await VisualEditor.open(text, { read: (reference) => readReference(context, reference) },
-    { base: visualBase(context.handle.name), existing });
+  return existing;
+}
+/** Take the editor the preview opened, when the main file has not changed since. */
+function takeOpened(context: VisualContext, text: string) {
+  const opened = context.opened;
+  context.opened = undefined;
+  if (!opened) return undefined;
+  clearTimeout(opened.timer);
+  return opened.text === text ? opened.editor : undefined;
+}
+
+export async function openVisualDocument(context: VisualContext): Promise<OpenedVisual> {
+  const text = await (await context.handle.getFile()).text();
+  const editor = takeOpened(context, text) ?? await VisualEditor.open(text, { read: (reference) => readReference(context, reference) },
+    { base: visualBase(context.handle.name), existing: await folderNames(context) });
   editor.compression = DRAWING_COMPRESSION;
   context.assets = new Set(assetsOf(editor).map((asset) => asset.entry.file)); context.deleted.clear();
   const library = await listLibraryBrushes(context.workspace);
@@ -326,15 +340,35 @@ export async function createVisualFromImage(workspace: Workspace, parent: StateN
 /** Flattened preview used by navigation, inline pages and export. */
 export async function visualPreview(context: VisualContext): Promise<{ image: ImageDocument; preview: string }> {
   const text = await (await context.handle.getFile()).text();
-  const editor = await VisualEditor.open(text, { read: (reference) => readReference(context, reference) }, { base: visualBase(context.handle.name) });
-  return flattenToImage(editor);
+  const editor = await VisualEditor.open(text, { read: (reference) => readReference(context, reference) }, { base: visualBase(context.handle.name), existing: await folderNames(context) });
+  const result = await flattenToImage(editor);
+  // A preview is usually opened next: keep its layers for a few seconds (not longer: notes may preview many drawings).
+  if (context.opened) clearTimeout(context.opened.timer);
+  context.opened = { text, editor, timer: setTimeout(() => { if (context.opened?.editor === editor) context.opened = undefined; }, 8000) };
+  return result;
 }
 
+/** Previews are shown at most this wide (in CSS pixels on a high-density screen). */
+const PREVIEW_SIDE = 2048;
+const canvasPng = (canvas: HTMLCanvasElement) => new Promise<Blob>((resolve, reject) =>
+  canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('could not encode the drawing preview.')), 'image/png'));
+/**
+ * The drawing as one image, composited on the GPU: the full-size picture (export, PDF) and a smaller
+ * preview data URL for notes and navigation. Exports of the document itself still flatten exactly.
+ */
 export async function flattenToImage(editor: VisualEditor): Promise<{ image: ImageDocument; preview: string }> {
-  const flat = editor.flatten(undefined, editor.doc.config.background);
-  const png = new Blob([await encodePng(flat) as BlobPart], { type: 'image/png' });
+  const background = editor.doc.config.background;
+  const full = renderDocument(editor, { background }), png = await canvasPng(full);
+  const scale = Math.min(1, PREVIEW_SIDE / Math.max(editor.width, editor.height));
+  let small = full;
+  if (scale < 1) {
+    small = document.createElement('canvas'); small.width = Math.max(1, Math.round(editor.width * scale)); small.height = Math.max(1, Math.round(editor.height * scale));
+    const context = small.getContext('2d')!; context.imageSmoothingQuality = 'high'; context.drawImage(full, 0, 0, small.width, small.height);
+  }
+  const previewBlob = small === full ? png : await canvasPng(small);
+  full.width = full.height = small.width = small.height = 0;
   const preview = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader(); reader.onload = () => resolve(reader.result as string); reader.onerror = () => reject(reader.error); reader.readAsDataURL(png);
+    const reader = new FileReader(); reader.onload = () => resolve(reader.result as string); reader.onerror = () => reject(reader.error); reader.readAsDataURL(previewBlob);
   });
   return { image: { width: editor.width, height: editor.height, layers: [{ name: 'composite', png, visible: true, opacity: 1 }] }, preview };
 }
