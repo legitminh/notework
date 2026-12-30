@@ -42,6 +42,7 @@ export function readPageTools(): PageTools {
     const opacity = number(saved.brushOpacity, 0, 1); if (opacity !== undefined) state.brushOpacity = opacity;
     state.eraserSize = number(saved.eraserSize, 0.5, 5000) ?? 16;
     if (isShapeKind(saved.shape)) state.shape = saved.shape;
+    if (saved.shapeFill === true) state.shapeFill = true;
     const paints = saved.paints as Record<string, unknown> | undefined;
     for (const tool of PAINT_TOOLS) { const paint = paintFrom(paints?.[tool], tool); if (paint) (state.paints ??= {})[tool] = paint; }
     state.recentColors = colorList(saved.recentColors)?.slice(0, 12) ?? [];
@@ -64,7 +65,7 @@ export function readPageTools(): PageTools {
 }
 
 export function savePageTools(state: EditorState, palette: readonly string[]) {
-  const { color, brush, eraser, brushSize, brushOpacity, eraserSize, shape, paints, recentColors } = state;
-  try { localStorage.setItem(TOOLS_KEY, JSON.stringify({ color, brush, eraser, brushSize, brushOpacity, eraserSize, shape, paints, recentColors, palette })); }
+  const { color, brush, eraser, brushSize, brushOpacity, eraserSize, shape, shapeFill, paints, recentColors } = state;
+  try { localStorage.setItem(TOOLS_KEY, JSON.stringify({ color, brush, eraser, brushSize, brushOpacity, eraserSize, shape, shapeFill, paints, recentColors, palette })); }
   catch { /* Session only. */ }
 }

@@ -27,7 +27,7 @@ export interface DisplaySource {
 
 export interface TextRun { text: string; x: number; top: number; baseline: number; width: number; height: number; color: string; font: string }
 export interface PlacedImage { x: number; y: number; width: number; height: number; image: RasterImage }
-export interface PlacedPath { d: string; x: number; y: number; scale: number; color: string; opacity: number }
+export interface PlacedPath { d: string; x: number; y: number; scale: number; color: string; opacity: number; rule?: CanvasFillRule }
 export interface Box { x: number; y: number; width: number; height: number; color: string }
 /** Where a new printed page may start: before an embedded page, or a top-level heading. */
 export interface Breaks { embeds: number[]; headings: number[] }

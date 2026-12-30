@@ -39,17 +39,80 @@ test('new canvas dimensions use viewport initially, validate, remember, and keep
   await button(page,'exit').click();await button(page,'home').click();await create(page,'remember');
   await expect(page.getByLabel('width in pixels')).toHaveValue('400');await expect(page.getByLabel('height in pixels')).toHaveValue('200');
 });
-test('line and shape tools draw on a raster layer',async({page})=>{
+test('the shape tool draws lines, outlines and filled shapes on a raster layer',async({page})=>{
   await create(page,'figures');
   await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
   const canvas=await openVisual(page,'figures');
-  await button(page,'line').click();
-  expect(await canvas.evaluate(node=>{const editor=(node as unknown as {visualEditor:{state:{tool:string};activeLayer:{entry:{kind:string}}}}).visualEditor;return [editor.state.tool,editor.activeLayer.entry.kind];})).toEqual(['line','raster']);
+  await expect(button(page,'line')).toHaveCount(0);
+  // Lines are one of the shapes: the shape tool again opens its settings.
+  await button(page,'shape (rectangle)').click();await button(page,'shape (rectangle)').click();
+  await page.getByRole('button',{name:'line',exact:true}).click();await page.keyboard.press('Escape');
+  expect(await canvas.evaluate(node=>{const editor=(node as unknown as {visualEditor:{state:{tool:string;shape:string};activeLayer:{entry:{kind:string}}}}).visualEditor;return [editor.state.tool,editor.state.shape,editor.activeLayer.entry.kind];})).toEqual(['shape','line','raster']);
   await drag(page,canvas,[[40,50],[160,50]]);
   await expect.poll(()=>alpha(canvas,100,50)).toBeGreaterThan(0);
-  await button(page,'shape (rectangle)').click();await drag(page,canvas,[[220,40],[340,140]]);
+  await canvas.evaluate(node=>(node as unknown as {visualEditor:{setState(patch:object):void}}).visualEditor.setState({shape:'rectangle'}));
+  await drag(page,canvas,[[220,40],[340,140]]);
   await expect.poll(()=>alpha(canvas,220,90)).toBeGreaterThan(0);
   await expect.poll(()=>alpha(canvas,280,40)).toBeGreaterThan(0);
+  expect(await alpha(canvas,280,90)).toBe(0);
+  await button(page,'shape (rectangle)').click();
+  await button(page,'fill shape').click();await page.keyboard.press('Escape');
+  await expect(button(page,'shape (rectangle)')).toHaveAttribute('title',/filled/);
+  await drag(page,canvas,[[40,120],[160,190]]);
+  await expect.poll(()=>alpha(canvas,100,155)).toBeGreaterThan(0);
+});
+test('the bucket fills an enclosed area with the brush color, and again puts it away',async({page})=>{
+  await create(page,'bucket');
+  await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
+  const canvas=await openVisual(page,'bucket');
+  await canvas.evaluate(node=>{
+    const editor=(node as unknown as {visualEditor:{setState(patch:object):void;beginStroke(x:number,y:number,p:number,tool:string):boolean;strokeTo(x:number,y:number,p:number):void;endStroke():void}}).visualEditor;
+    editor.setState({shape:'rectangle',color:'#202733'});editor.beginStroke(100,40,1,'shape');editor.strokeTo(300,160,1);editor.endStroke();
+  });
+  await button(page,'bucket').click();
+  await expect(button(page,'bucket')).toHaveAttribute('aria-pressed','true');
+  const inside=await rasterPoint(canvas,200,100);await page.mouse.click(inside.x,inside.y);
+  await expect.poll(()=>alpha(canvas,200,100)).toBe(255);
+  expect(await alpha(canvas,20,20)).toBe(0);
+  await button(page,'bucket').click();
+  await expect(button(page,'bucket')).toHaveAttribute('aria-pressed','false');
+});
+test('flip mirrors the view only, and drawing lands where it is seen',async({page})=>{
+  await create(page,'flip');
+  await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
+  const canvas=await openVisual(page,'flip');
+  await button(page,'flip').click();
+  await expect(button(page,'flip')).toHaveAttribute('aria-pressed','true');
+  await expect(canvas.locator('canvas.visual-canvas')).toHaveClass(/flipped/);
+  // Screen-left of the canvas is document-right.
+  const point=await canvas.evaluate(node=>{const view=(node as unknown as {visualView:{toViewport(x:number,y:number):[number,number]}}).visualView,rect=node.getBoundingClientRect(),[x,y]=view.toViewport(300.5,100.5);return{x:rect.x+x,y:rect.y+y};});
+  await page.mouse.move(point.x,point.y);await page.mouse.down();await page.mouse.move(point.x+2,point.y,{steps:2});await page.mouse.up();
+  await expect.poll(()=>alpha(canvas,300,100)).toBeGreaterThan(0);
+  const drawn=await canvas.evaluate(node=>(node as unknown as {visualEditor:{undo():boolean}}).visualEditor.undo());
+  expect(drawn).toBe(true);
+  await button(page,'flip').click();
+  await expect(canvas.locator('canvas.visual-canvas')).not.toHaveClass(/flipped/);
+});
+test('the ruler keeps strokes out and opens its config bar when tapped',async({page})=>{
+  await create(page,'ruler');
+  await page.getByLabel('width in pixels').fill('400');await page.getByLabel('height in pixels').fill('200');await button(page,'create canvas').click();
+  const canvas=await openVisual(page,'ruler');
+  await button(page,'ruler').click();
+  const glass=canvas.locator('.ruler-glass');await expect(glass).toBeVisible();
+  // Lay it level across the middle, then draw down through it.
+  await canvas.evaluate(node=>{(node as unknown as {visualEditor:{ruler:object}}).visualEditor.ruler={kind:'straight',x:200,y:100,rx:150,ry:1,angle:0};});
+  const ruler=await canvas.evaluate(node=>(node as unknown as {visualEditor:{ruler:{rx:number;ry:number}}}).visualEditor.ruler);
+  expect(ruler.ry).toBeCloseTo(ruler.rx/16);
+  await drag(page,canvas,[[120,40],[120,100],[140,160]]);
+  await expect.poll(()=>alpha(canvas,120,60)).toBeGreaterThan(0);
+  expect(await alpha(canvas,130,100)).toBe(0);
+  expect(await alpha(canvas,140,150)).toBe(0);
+  await glass.click({position:{x:20,y:5}});
+  await expect(page.getByRole('slider',{name:'rotate',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'circle ruler',exact:true}).click();
+  await expect(canvas.locator('[data-ruler="circle"] .ruler-glass')).toBeVisible();
+  await button(page,'hide ruler').click();
+  await expect(glass).toHaveCount(0);await expect(button(page,'ruler')).toHaveAttribute('aria-pressed','false');
 });
 test('eyedropper is a momentary brush ability: hollow until it samples, it previews in a ring while held, gives the color to the brush on release, and samples where the brush settings say',async({page})=>{
   await create(page,'eyedropper');

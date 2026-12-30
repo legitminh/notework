@@ -3,7 +3,7 @@ import { Prec, StateEffect, StateField, countColumn, type EditorState, type Text
 import { BlockType, Decoration, EditorView, GutterMarker, ViewPlugin, WidgetType, lineNumberWidgetMarker, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { foldsChanged, insideFold } from './indent-folding';
 
-import { outlinePath } from 'visual.editor';
+import { fillRule, outlinePath } from 'visual.editor';
 import { DRAWING_WIDTH, DRAWING_PAGE_HEIGHT, drawingBottom, svgPagePattern, type Drawing } from './drawing';
 import { onlineUrl } from './online-resources';
 import { cssSize, lineVisuals, type VisualEmbed } from './visual-embeds';
@@ -29,7 +29,7 @@ function pageSvg(drawing: Drawing | undefined, image: Preview | undefined, indic
     const path = document.createElementNS(svgNamespace, 'path');
     path.setAttribute('d', outlinePath(stroke));
     path.setAttribute('fill', stroke.color);
-    path.setAttribute('fill-rule', 'nonzero');
+    path.setAttribute('fill-rule', fillRule(stroke));
     if (stroke.opacity !== 1) path.setAttribute('fill-opacity', String(stroke.opacity));
     svg.append(path);
   }

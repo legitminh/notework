@@ -573,7 +573,7 @@ test('SVG drawings share the visual document color wheel, palette and recent col
   await expect(page.getByRole('button', { name: 'palette slot 2: #0ca678', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('SVG straight line and shape tools sit beside the brush, with their own settings', async ({ page }) => {
+test('SVG shape tool sits beside the brush, with lines among its shapes, fills, and its own settings', async ({ page }) => {
   await create(page, 'shapes.svg', 'svg file'); await action(page, 'open').click();
   const tools = drawTools(page);
   const canvas = page.getByRole('img', { name: /^drawing canvas for / });
@@ -584,17 +584,23 @@ test('SVG straight line and shape tools sit beside the brush, with their own set
   // Only the brush slots draw freehand: there is no highlighter.
   await expect(tools.getByRole('button', { name: 'highlighter', exact: true })).toHaveCount(0);
 
-  // A straight line keeps only its two ends, however the pointer wanders.
-  await tools.getByRole('button', { name: 'line', exact: true }).click();
+  // A straight line is one of the shapes, and keeps only its two ends however the pointer wanders.
+  await expect(tools.getByRole('button', { name: 'line', exact: true })).toHaveCount(0);
+  await tools.getByRole('button', { name: 'shape (rectangle)', exact: true }).click();
+  await tools.getByRole('button', { name: 'shape (rectangle)', exact: true }).click();
+  await expect(page.getByRole('slider', { name: 'shape size', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'line', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'fill shape', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(tools.getByRole('button', { name: 'shape (line)', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await drawOnPage(page, canvas, [[40, 140], [120, 260], [240, 160]]);
   await expect.poll(count).toBe(1);
   expect(await points(0)).toEqual([[40, 140], [240, 160]]);
-  await tools.getByRole('button', { name: 'line', exact: true }).click();
-  await expect(page.getByRole('slider', { name: 'line size', exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
 
   // Shapes: choose square, rectangle, circle or oval in the shape settings.
-  await tools.getByRole('button', { name: 'shape (rectangle)', exact: true }).click();
+  await tools.getByRole('button', { name: 'shape (line)', exact: true }).click();
+  await page.getByRole('button', { name: 'rectangle', exact: true }).click();
+  await page.keyboard.press('Escape');
   await drawOnPage(page, canvas, [[40, 300], [240, 360]]);
   await expect.poll(count).toBe(2);
   expect(await points(1)).toEqual([[40, 300], [240, 300], [240, 360], [40, 360], [40, 300]]);
@@ -622,11 +628,23 @@ test('SVG straight line and shape tools sit beside the brush, with their own set
   await page.mouse.click(at.x, at.y);
   await expect.poll(count).toBe(4);
 
-  // Everything saves as ordinary SVG strokes and reopens.
+  // A filled shape is its inside; the bucket fills a closed area as a vector outline too.
+  await tools.getByRole('button', { name: 'shape (square)', exact: true }).click();
+  await page.getByRole('button', { name: 'fill shape', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await drawOnPage(page, canvas, [[600, 300], [700, 400]]);
+  await expect.poll(count).toBe(5);
+  await tools.getByRole('button', { name: 'bucket', exact: true }).click();
+  const inside = await pagePoint(canvas, 60, 330);
+  await page.mouse.click(inside.x, inside.y);
+  await expect.poll(async () => canvas.evaluate((node) => (node as unknown as { visualEditor: { layers: { vector: { strokes: { fill?: boolean }[] } }[] } }).visualEditor.layers[0].vector.strokes.filter((stroke) => stroke.fill).length)).toBe(2);
+  await expect.poll(count).toBe(6);
+
+  // Everything saves as ordinary SVG paths and reopens.
   await tools.getByRole('button', { name: 'exit', exact: true }).click();
-  await expect.poll(async () => fileStrokes(new TextDecoder().decode(new Uint8Array((await bytes(page, 'shapes.svg')) ?? []))).length).toBe(4);
+  await expect.poll(async () => new TextDecoder().decode(new Uint8Array((await bytes(page, 'shapes.svg')) ?? [])).match(/data-fill="1"/g)?.length).toBe(2);
   await action(page, 'open').click();
-  await expect.poll(count).toBe(4);
+  await expect.poll(count).toBe(6);
   // Tool settings persist in this browser.
   await page.reload(); await action(page, 'shapes.svg').click(); await action(page, 'open').click();
   await expect(drawTools(page).getByRole('button', { name: 'shape (square)', exact: true })).toBeVisible();

@@ -2,12 +2,11 @@
   import { onMount, tick, untrack } from 'svelte';
   import { get_input_frame, active_input_frame, min_box, HorizontalSlider, BoundedText, TextBox, NumberBox, HoldLayer, StaticButton, TreeEditor, type TreeMove, type TreeNode } from '@legitminh/keyflow';
   import { CanvasRenderer, InputController, BLEND_MODES, blendLabel, isFolder, ROOT_ID, type LayerEffect, type LayerEffectKind, type LayerNode, ViewTransform, fromPointerEvents, sanitizeBrush, BRUSH_IMPORT_EXTENSIONS,
-    INK, PAINT_TOOLS, SHAPE_KINDS, isPaintTool, type PaintTool, type ShapeKind,
+    INK, PAINT_TOOLS, SHAPE_KINDS, fillable, isPaintTool, type PaintTool, type ShapeKind, type Ruler,
     growQuad, nudgeQuad, quadAngle, rectQuad, translateQuad, turnQuad, moveCorner, moveEdge, edgeMidpoint,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
-  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, SnapKey, ToolPane, TransformTools, type ToolPaneController } from 'visual.editor/keyflow';
+  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, RulerBar, RulerTool, SnapKey, ToolIcon, ToolPane, TransformTools, type RulerToolExports, type ToolPaneController } from 'visual.editor/keyflow';
   import Control from './Control.svelte';
-  import ToolIcon from './ToolIcon.svelte';
   import ColorPalette, { fitPalette } from './ColorPalette.svelte';
   import BrushTypes from './BrushTypes.svelte';
   import BrushConfigure from './BrushConfigure.svelte';
@@ -27,7 +26,7 @@
     import(file: File): Promise<{ reference: string; brush: Brush }>;
     save(reference: string, brush: Brush): Promise<void>;
   }
-  type CanvasTool = 'brush' | 'eraser' | 'eyedropper' | 'lasso' | 'pan' | 'transform' | PaintTool;
+  type CanvasTool = 'brush' | 'eraser' | 'fill' | 'eyedropper' | 'lasso' | 'pan' | 'transform' | PaintTool;
 
   let { editor, name, documentMode = false, layered = true, folders = documentMode, page = false, library, missingBrushes = [], initialDraft = false, stylusOnly, autosaveMs,
     onSave, onFinish, onCommit, onExit, onDelete, onExport, onRawText, surfaceTarget, usingTools = $bindable(false), initialPoint }: {
@@ -55,6 +54,10 @@
   let canvas = $state<HTMLCanvasElement>(), viewport = $state<HTMLDivElement>(), toolbar = $state<HTMLDivElement>();
   let layerCanvas = $state<HTMLCanvasElement>(), layerViewport = $state<HTMLDivElement>();
   let referenceTool = $state<{ toggle(): void }>(), referencesShown = $state<boolean>();
+  /** The ruler (an editor aid, never saved) and whether the toolbar is its config bar. */
+  let rulerTool = $state<RulerToolExports>(), ruler = $state<Ruler>(), rulerEditing = $state(false);
+  /** Flip: the drawing shown mirrored, to look at it afresh. Only the view changes, so it costs no save. */
+  let flipped = $state(false);
   let brushMenu = $state<ToolPaneController>(), eraserMenu = $state<ToolPaneController>();
   let editorMenu = $state<ToolPaneController>(), layerMenu = $state<ToolPaneController>();
   let brushImport = $state<HTMLInputElement>();
@@ -73,7 +76,7 @@
   let transformTool = $state(false), allCanvas = $state(false);
   /** The eyedropper is a momentary ability of the brush or a paint tool: armed, it samples while the
    * pointer is down (previewing the color on its icon) and on release gives the color to that tool. */
-  let picking = $state<{ target: ColorTool; down: boolean; color?: string; at?: [number, number] }>();
+  let picking = $state<{ target: ColorTool; down: boolean; color?: string; at?: [number, number]; back?: 'fill' }>();
   /** Sampling reads cached tiles of the composite, and runs at most once a frame; the ring follows every move. */
   let sampleTile: ((x: number, y: number) => string | undefined) | undefined;
   let pickFrame: number | undefined, pickLatest: { p: [number, number]; at: [number, number] } | undefined;
@@ -81,7 +84,7 @@
   let layerViewOpen = $state(false);
   let outsidePrompt = $state<{ resolve: (keep: boolean | undefined) => void }>();
 
-  /** The drawing tools beside the brush slots: line and shape. The highlighter is left out (the brush slots cover it). */
+  /** The drawing tools beside the brush slots: the shape tool, lines among its shapes. The highlighter is left out (the brush slots cover it). */
   const TOOLBAR_PAINTS = PAINT_TOOLS.filter((kind) => kind !== 'highlighter');
   // A drawing last left on the highlighter opens on the brush.
   untrack(() => { if (editor.state.tool === 'highlighter') editor.setState({ tool: 'brush' }); });
@@ -113,7 +116,7 @@
   const activeFolded = $derived(activeEntry?.kind === 'folder' && !!activeEntry.folded);
   const rootActive = $derived(activeId === ROOT_ID);
   // Selecting a folder leaves the brush and eraser, which folders do not have, for the lasso.
-  $effect(() => { if (folderActive) untrack(() => { picking = undefined; const current = editor.state.tool; if (current === 'brush' || current === 'eraser' || isPaintTool(current)) editor.setState({ tool: 'lasso' }); }); });
+  $effect(() => { if (folderActive) untrack(() => { picking = undefined; const current = editor.state.tool; if (current === 'brush' || current === 'eraser' || current === 'fill' || isPaintTool(current)) editor.setState({ tool: 'lasso' }); }); });
   const layerTitle = $derived(activeNode ? nodeName(activeNode) : '');
   const title = $derived(documentMode && layerTitle ? `${layerTitle} · ${name}` : name);
 
@@ -163,12 +166,13 @@
   }
 
   // ------------------------------------------------------------------ input
-  type Gesture = { kind: 'paint' | 'pick' | 'lasso' | 'move' | 'resize' | 'quad'; origin: [number, number]; box?: Rect; corner?: string; quad?: Quad; handle?: string };
+  type Gesture = { kind: 'paint' | 'pick' | 'fill' | 'lasso' | 'move' | 'resize' | 'quad'; origin: [number, number]; box?: Rect; corner?: string; quad?: Quad; handle?: string };
   let gesture: Gesture | undefined;
   let pendingHandle: string | undefined;
   let pinchStart: { zoom: number; anchor: [number, number] } | undefined;
   const inside = ([x, y]: [number, number]) => x >= 0 && y >= 0 && x <= editor.width && y <= editor.height;
-  const docPoint = (x: number, y: number) => view.toDocument(x, y);
+  /** Pointers are in the viewport, which may show the canvas mirrored. */
+  const docPoint = (x: number, y: number) => view.fromViewport(x, y);
   function insideQuad(q: Quad, [x, y]: [number, number]) {
     let sign = 0;
     for (let i = 0; i < 4; i++) {
@@ -211,6 +215,7 @@
         picking = { ...picking, down: true, color: sampleAt(p), at: [point.x, point.y] }; gesture = { kind: 'pick', origin: p };
         return;
       }
+      if (current === 'fill') { if (inside(p)) gesture = { kind: 'fill', origin: p }; return; }
       if (current !== 'brush' && current !== 'eraser' && !isPaintTool(current)) return;
       if (!inside(p)) return;
       if (current === 'brush') ensureSlot();
@@ -223,7 +228,7 @@
     },
     strokeMove(point) {
       const p = docPoint(point.x, point.y);
-      if (!gesture) return;
+      if (!gesture || gesture.kind === 'fill') return;
       if (gesture.kind === 'paint') editor.strokeTo(p[0], p[1], point.pressure, shift);
       else if (gesture.kind === 'pick') movePick(p, [point.x, point.y]);
       else if (gesture.kind === 'lasso') { const last = trace.at(-1)!; if (Math.hypot(p[0] - last[0], p[1] - last[1]) * view.zoom >= 1) trace = [...trace, p]; }
@@ -236,6 +241,7 @@
       const p = docPoint(point.x, point.y);
       if (current.kind === 'paint') { editor.strokeTo(p[0], p[1], point.pressure, shift); editor.endStroke(); gestureCount++; }
       else if (current.kind === 'pick') { const color = sampleAt(p); stopPick(); finishPick(color); }
+      else if (current.kind === 'fill') { bucket(current.origin); }
       else if (current.kind === 'lasso') { editor.lasso(trace); trace = []; if (!editor.selection) notice = 'nothing selected: the lasso selects pixels, or strokes lying fully inside it.'; }
       else if (current.kind === 'quad') { dragQuad(current, p); gestureCount++; }
       else { resizeBox(current, p); editor.commitTransform(); gestureCount++; }
@@ -250,13 +256,13 @@
     },
     pan(dx, dy) {
       if (page) { if (scroller) scroller.scrollTop -= dy; syncPage(); redraw(); return; }
-      view.panBy(dx, dy); redraw();
+      view.panBy(flipped ? -dx : dx, dy); redraw();
     },
     pinch(phase, scale, x, y) {
-      if (phase === 'begin') pinchStart = { zoom: page ? pageRatio : view.zoom, anchor: view.toDocument(x, y) };
+      if (phase === 'begin') pinchStart = { zoom: page ? pageRatio : view.zoom, anchor: view.fromViewport(x, y) };
       // The row first under the fingers follows them, so two fingers also scroll the page.
       else if (phase === 'move' && pinchStart && page) pageZoom(pinchStart.zoom * scale, y, pinchStart.anchor[1]);
-      else if (phase === 'move' && pinchStart) { view.anchor(pinchStart.anchor[0], pinchStart.anchor[1], x, y, pinchStart.zoom * scale); redraw(); }
+      else if (phase === 'move' && pinchStart) { view.anchor(pinchStart.anchor[0], pinchStart.anchor[1], view.mirrorX(x), y, pinchStart.zoom * scale); redraw(); }
       else pinchStart = undefined;
     },
     undo, redo
@@ -361,12 +367,13 @@
   }
   /** Lifting the eyedropper: the sampled color goes to the tool it was armed from, which is active again. */
   function finishPick(color: string | undefined) {
-    const target = picking?.target ?? 'brush';
+    const target = picking?.target ?? 'brush', back = picking?.back ?? target;
     picking = undefined;
     if (color) { setPaletteColor(target, color); notice = `picked ${color}.`; }
     else notice = 'nothing to pick there.';
     if (target === 'brush') ensureSlot();
-    if (editor.state.tool !== target) editor.setState({ tool: target });
+    // Armed from the bucket, the color goes to the brush, which the bucket fills with; the bucket stays in hand.
+    if (editor.state.tool !== back) editor.setState({ tool: back });
     syncInputOptions();
   }
   async function chooseTool(next: CanvasTool) {
@@ -380,26 +387,26 @@
       if (!await finishTransform()) return;
       panTool = false;
       const current = editor.state.tool;
-      picking = { target: isPaintTool(current) ? current : 'brush', down: false };
+      picking = { target: isPaintTool(current) ? current : 'brush', down: false, back: current === 'fill' ? 'fill' : undefined };
       syncInputOptions(); return;
     }
     // Folders have no brush or eraser: they are drawn from their layers.
-    if ((next === 'brush' || next === 'eraser' || isPaintTool(next)) && !editor.activeLayer) { notice = 'folders have no drawing tools. choose a layer to draw on.'; return; }
+    if ((next === 'brush' || next === 'eraser' || next === 'fill' || isPaintTool(next)) && !editor.activeLayer) { notice = 'folders have no drawing tools. choose a layer to draw on.'; return; }
     if (next === 'brush') ensureSlot();
     if (isPaintTool(next) && paintPalette[next] !== undefined) applyColor(next, paletteColors[paintPalette[next]!]);
     // Re-selecting the active brush/eraser opens its panel; coming back from pan/transform only switches.
     const reselect = !wasPicking && !panTool && !transformTool && next === editor.state.tool;
     if (next === 'transform') {
       if (transformTool) return;
-      panTool = false;
+      panTool = false; rulerEditing = false;
       if (!editor.beginTransformSession(allCanvas)) { notice = allCanvas ? 'the canvas is empty.' : 'nothing to transform on this layer.'; return; }
       transformTool = true; notice = ''; redraw(); return;
     }
     if (!await finishTransform()) return;
     if (next === 'pan') { panTool = !panTool; syncInputOptions(); return; }
     panTool = false;
-    if (reselect && next === 'lasso') {
-      // Pressing Lasso again turns it off: back to the last brush or eraser (any selection stays).
+    if (reselect && (next === 'lasso' || next === 'fill')) {
+      // Pressing Lasso or the bucket again puts it away: back to the last brush or eraser (any selection stays).
       editor.setState({ tool: lastPaintTool });
     } else if (reselect && (next === 'brush' || next === 'eraser')) {
       usingTools = true; void (next === 'brush' ? brushMenu : eraserMenu)?.enter();
@@ -431,6 +438,23 @@
     if (outsidePrompt) { outsidePrompt.resolve(undefined); return; }
     if (await finishTransform()) { syncInputOptions(); await tick(); focusToolbar(); }
   }
+
+  /** The bucket fills in the brush's color and opacity, as the brush would paint. */
+  function bucket(at: [number, number]) {
+    ensureSlot();
+    const result = editor.fillAt(at[0], at[1]);
+    if (result === 'filled') gestureCount++;
+    else if (result === 'open') notice = 'the area runs off the canvas. close it with lines to fill it on a vector layer.';
+    else if (result === 'locked') notice = !editor.activeLayer ? 'a folder is selected. choose a layer to fill on.' : 'this layer is hidden, locked or missing.';
+    else notice = 'nothing to fill there.';
+  }
+  function toggleFlip() {
+    input.interrupt();
+    flipped = !flipped; view.mirrored = flipped;
+    notice = flipped ? 'showing the drawing flipped. the file is unchanged.' : 'showing the drawing as it is.';
+    redraw();
+  }
+  function toggleRuler() { input.interrupt(); rulerTool?.toggle(); }
 
   function zoomBy(factor: number) { if (page) { pageZoom(pageRatio * factor); return; } view.zoomAt(view.zoom * factor); redraw(); }
   function fit() { if (page) { pageZoom(1); return; } view.fit(); redraw(); }
@@ -573,6 +597,7 @@
   /** The eyedropper shows the color under the pointer only while sampling; otherwise its glass is hollow. */
   const eyedropperColor = $derived(picking?.down && picking.color ? (picking.color === INK ? inkPreview : picking.color) : undefined);
   const shapeKind = $derived(read(stateVersion, editor.state.shape ?? 'rectangle') as ShapeKind);
+  const shapeFill = $derived(read(stateVersion, !!editor.state.shapeFill));
   function chooseBrush(kind: 'brush' | 'eraser', reference: string) {
     const brush = editor.brushes.get(reference);
     if (!brush) return;
@@ -861,8 +886,8 @@
         return;
       }
       event.preventDefault(); input.interrupt();
-      if (event.ctrlKey || event.metaKey || !event.shiftKey) view.zoomAt(view.zoom * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * .01), event.clientX - rect.left, event.clientY - rect.top);
-      else view.panBy(-event.deltaX, -event.deltaY);
+      if (event.ctrlKey || event.metaKey || !event.shiftKey) view.zoomAt(view.zoom * Math.exp(-Math.max(-100, Math.min(100, event.deltaY)) * .01), view.mirrorX(event.clientX - rect.left), event.clientY - rect.top);
+      else view.panBy(flipped ? event.deltaX : -event.deltaX, -event.deltaY);
       redraw();
     };
     // Right button pans: keep the context menu away from the canvas.
@@ -920,7 +945,8 @@
 
   const selectionBox = $derived(read(selectionVersion, viewVersion, editor.floating?.box ?? selection?.rect));
   const quad = $derived(read(selectionVersion, viewVersion, revision, transformTool ? editor.transform?.quad : undefined));
-  const transformStyle = $derived(read(viewVersion, `translate(${view.panX}px,${view.panY}px) scale(${view.zoom})`));
+  // Overlays follow the canvas, mirrored with it.
+  const transformStyle = $derived(read(viewVersion, flipped ? `translate(${view.viewportWidth - view.panX}px,${view.panY}px) scale(${-view.zoom},${view.zoom})` : `translate(${view.panX}px,${view.panY}px) scale(${view.zoom})`));
   const handle = $derived(read(viewVersion, 7 / view.zoom));
 </script>
 
@@ -988,6 +1014,9 @@
       {#each SHAPE_KINDS as shape (shape)}
         <Control glide terminal onclick={() => editor.setState({ shape })} aria-pressed={shapeKind === shape} aria-label={shape}><ToolIcon name={shape} /></Control>
       {/each}
+      <!-- Filled shapes are their inside alone; lines have none. -->
+      <Control glide onclick={() => editor.setState({ shapeFill: shapeFill ? undefined : true })} aria-pressed={shapeFill && fillable(shapeKind)} disabled={!fillable(shapeKind)}
+        aria-label="fill shape" title={fillable(shapeKind) ? `fill · ${shapeFill ? 'on' : 'off'}` : 'lines have no inside to fill'}><ToolIcon name="shape-fill" /></Control>
       <span class="stream-break" aria-hidden="true"></span>
     {/if}
     <span class="pair"><span class="stream-label">{kind} size</span><NumberBox resizePause bind:value={() => paint.size, (size) => editor.setPaint(kind, { size })} min={1} max={300} step={1} width="4ch" label={`${kind} size value`} /></span>
@@ -1022,7 +1051,9 @@
 <div class="visual-bar drawing-bar" class:layer-view-open={layerViewOpen}>
   <div class="editor-controls drawing-controls drawing-tools visual-tools" role="group" aria-label={transformTool ? 'transform tools' : 'drawing toolbar'} tabindex="-1" bind:this={toolbar}
     use:preserveContentFocus={() => !usingTools && document.activeElement === viewport}>
-    {#if transformTool}
+    {#if rulerEditing}
+      <RulerBar bind:ruler registered={keyed} onexit={() => { rulerEditing = false; focusToolbar(); }} onhide={() => { rulerTool?.hide(); focusToolbar(); }} />
+    {:else if transformTool}
       <TransformTools registered={keyed} {angle} onturn={(to) => reshape((quad) => turnQuad(quad, to))} onsize={(axis, steps) => reshape((quad, from) => growQuad(from, quad, axis, steps, snaps))}
         onmove={(right, down) => reshape((quad) => nudgeQuad(quad, right, down, snaps))} snap={snaps} onsnap={() => { snapping = !snapping; }}
         onreset={() => reshape((_quad, from) => rectQuad(from))}
@@ -1044,21 +1075,23 @@
       <Control glide onclick={() => chooseSlot(index)} disabled={folderActive} aria-pressed={tool === 'brush' && activeSlot === index} aria-label={label}
         title={`${label} · ${slot.brush ? shortName(editor.brush(slot.brush)) : shortName(editor.brush())} · choose again for settings`}><SlotIcon color={paletteColors[slot.palette ?? index] ?? slot.color} /></Control>
     {/each}
-    {#if documentMode || page}
-      {#each TOOLBAR_PAINTS as kind (kind)}
-        <Control glide onclick={() => { void chooseTool(kind); }} disabled={folderActive} aria-pressed={tool === kind} aria-label={kind === 'shape' ? `shape (${shapeKind})` : kind}
-          title={`${kind === 'shape' ? `shape (${shapeKind})` : kind} · choose again for settings`}><ToolIcon name={kind === 'shape' ? shapeKind : kind} /></Control>
-      {/each}
-    {/if}
+    {#each TOOLBAR_PAINTS as kind (kind)}
+      <Control glide onclick={() => { void chooseTool(kind); }} disabled={folderActive} aria-pressed={tool === kind} aria-label={kind === 'shape' ? `shape (${shapeKind})` : kind}
+        title={`${kind === 'shape' ? `shape (${shapeKind}${shapeFill && fillable(shapeKind) ? ', filled' : ''})` : kind} · choose again for settings`}><ToolIcon name={kind === 'shape' ? shapeKind : kind} /></Control>
+    {/each}
+    <Control glide onclick={() => { void chooseTool('fill'); }} disabled={folderActive} aria-pressed={tool === 'fill'} aria-label="bucket" title="bucket · fill an area with the brush color"><ToolIcon name="fill" /></Control>
     <!-- While sampling, the eyedropper is a color preview, not a control. -->
     <Control glide onclick={() => { void chooseTool('eyedropper'); }} disabled={folderActive || !!picking?.down} aria-pressed={!!picking} aria-label="eyedropper"
       class={picking?.down ? 'eyedropper-control sampling' : 'eyedropper-control'} title="eyedropper · touch the canvas, then lift to give that color to the brush"><EyedropperIcon color={eyedropperColor} /></Control>
     <!-- Reference panes float over the drawing; this shows or hides them all. -->
     <Control glide onclick={() => referenceTool?.toggle()} aria-pressed={!!referencesShown} aria-label="reference"
       title="reference images · show or hide"><ReferenceIcon /></Control>
+    <!-- The ruler lies on the drawing; tap it to turn or size it. -->
+    <Control glide onclick={toggleRuler} aria-pressed={!!ruler} aria-label="ruler" title="ruler · show or hide; tap the ruler to set it"><ToolIcon name="ruler" /></Control>
     <Control glide onclick={() => { void chooseTool('eraser'); }} disabled={folderActive} aria-pressed={tool === 'eraser'} aria-label="eraser" title={`eraser · ${shortName(currentEraser)}`}><ToolIcon name="eraser" /></Control>
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
+    <Control glide onclick={toggleFlip} aria-pressed={flipped} aria-label="flip" title="flip · show the drawing mirrored, without changing it"><ToolIcon name="flip" /></Control>
     {#if selection}
       <Control onclick={clearSelection} disabled={saving || publishing} aria-label={activeLayer?.vector ? 'clear selected strokes' : 'clear selected pixels'}>clear</Control><Control onclick={() => editor.deselect()}>deselect</Control>
     {/if}
@@ -1092,13 +1125,11 @@
   <ToolPane persistent label="eraser settings" bind:this={eraserMenu} onclose={resumeEditing} disabled={publishing}>
     {#snippet children()}{@render brushPanel('eraser')}{/snippet}
   </ToolPane>
-  {#if documentMode || page}
-    {#each TOOLBAR_PAINTS as kind (kind)}
-      <ToolPane persistent label={`${kind} settings`} bind:this={paintMenus[kind]} onclose={resumeEditing} disabled={publishing}>
-        {#snippet children()}{@render paintPanel(kind)}{/snippet}
-      </ToolPane>
-    {/each}
-  {/if}
+  {#each TOOLBAR_PAINTS as kind (kind)}
+    <ToolPane persistent label={`${kind} settings`} bind:this={paintMenus[kind]} onclose={resumeEditing} disabled={publishing}>
+      {#snippet children()}{@render paintPanel(kind)}{/snippet}
+    </ToolPane>
+  {/each}
   {#if layered}
     <ToolPane label="layers" bind:this={layerMenu} onopen={openLayerView} onclose={closeLayerView} disabled={publishing} exitTrigger={layerMoving ? null : 'escape'}>
       {#snippet children()}
@@ -1180,7 +1211,7 @@
     style:touch-action={page && stylusOnly ? 'pan-y' : undefined} role="img" aria-label={`drawing canvas for ${name}`} tabindex="-1"
     onpointerdown={(event) => pointer(event, 'down')} onlostpointercapture={(event) => { if (!(event.buttons & 3) && !event.pressure) input.interrupt(); }}
     data-raster-revision={revision} data-raster-operations={gestureCount} data-raster-zoom={read(viewVersion, view.zoom)} data-visual-tool={tool}>
-    <canvas class="visual-canvas" bind:this={canvas}></canvas>
+    <canvas class="visual-canvas" class:flipped bind:this={canvas}></canvas>
     <svg class="raster-selection" width="100%" height="100%" aria-hidden="true">
       <g style:transform={transformStyle} style:transform-origin="0 0">
         {#if trace.length}
@@ -1214,13 +1245,14 @@
         </svg>
       </div>
     {/if}
+    <RulerTool bind:this={rulerTool} bind:ruler bind:editing={rulerEditing} {editor} {view} {viewVersion} disabled={saving || publishing} />
     <SharedReferenceTool bind:this={referenceTool} bind:visible={referencesShown} {editor} disabled={saving || publishing} onnotice={(message) => notice = message} />
   </div>
 {/snippet}
 <div class="drawing-surface raster-surface visual-surface" class:page-surface={page} class:layer-view-open={layerViewOpen} use:portal={surfaceTarget}>
   {#if layerViewOpen}
     <div class="layer-isolation-viewport" bind:this={layerViewport} role="img" aria-label={`active layer preview for ${name}`}>
-      <canvas class="layer-isolation-canvas" bind:this={layerCanvas}></canvas>
+      <canvas class="layer-isolation-canvas" class:flipped bind:this={layerCanvas}></canvas>
     </div>
   {/if}
   {#if page}
@@ -1261,6 +1293,8 @@
   .raster-viewport, .raster-viewport :global(*) { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   .raster-viewport { position: relative; flex: 1 1 auto !important; min-height: 64px; overflow: hidden; touch-action: none; overscroll-behavior: contain; background: color-mix(in srgb, var(--primary) 8%, var(--background)); isolation: isolate; }
   .visual-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  /* Flip mirrors only what is shown; the renderer draws as ever. */
+  .visual-canvas.flipped, .layer-isolation-canvas.flipped { transform: scaleX(-1); }
   .raster-selection { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
   /* Inner radius 2 min-box, ring 1 min-box wide: 8 segments alternate the color as is and the color over white. */
   .eyedropper-ring { position: absolute; width: calc(var(--min-box) * 6); height: calc(var(--min-box) * 6); translate: -50% -50%; pointer-events: none; z-index: 2; }

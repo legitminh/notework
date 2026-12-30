@@ -58,7 +58,7 @@ export async function readDrawing(file: File): Promise<Drawing> {
     const strokes = parseVector(text).strokes.map((stroke) => simplifyStroke(stroke, DRAWING_COMPRESSION));
     for (const stroke of strokes) {
       if (!validColor(stroke.color)) throw new Error('this drawing contains an invalid stroke color.');
-      if (![stroke.size, stroke.opacity, ...stroke.points].every(Number.isFinite) || stroke.size <= 0 || stroke.opacity < 0 || stroke.opacity > 1) throw new Error('this drawing contains an invalid stroke.');
+      if (![stroke.size, stroke.opacity, ...stroke.points].every(Number.isFinite) || (stroke.size <= 0 && !stroke.fill) || stroke.opacity < 0 || stroke.opacity > 1) throw new Error('this drawing contains an invalid stroke.');
     }
     return strokes;
   }

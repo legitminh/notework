@@ -5,7 +5,7 @@ import {
 } from 'pdf-lib';
 import { defaultExportOptions, type ExportOptions } from './export-preferences';
 import { expandEmbeds } from './expand-embeds';
-import { INK, outlinePath } from 'visual.editor';
+import { INK, fillRule, outlinePath } from 'visual.editor';
 import { DRAWING_WIDTH, DRAWING_PAGE_HEIGHT, drawingBottom, type Drawing } from './drawing';
 import { captureDisplay, mountDisplay, type Capture, type DisplaySource, type RasterImage } from './display-export';
 
@@ -25,7 +25,7 @@ const yieldTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 /** A drawing's strokes as vector paths at `width`; Notework's ink follows the theme. */
 function strokePaths(strokes: Drawing, width: number, style: ExportStyle, top = 0) {
   return strokes.filter((item) => item.points.length).map((item) => ({ d: outlinePath(item), x: 0, y: top, scale: width / DRAWING_WIDTH,
-    color: item.color === INK ? style.foreground : item.color, opacity: item.opacity }));
+    color: item.color === INK ? style.foreground : item.color, opacity: item.opacity, rule: fillRule(item) }));
 }
 
 /**
@@ -254,7 +254,7 @@ export async function createRaster(source: PdfSource, format: 'png' | 'jpeg', si
     context.save();
     context.fillStyle = path.color; context.globalAlpha = path.opacity;
     context.translate(path.x, path.y); context.scale(path.scale, path.scale);
-    context.fill(new Path2D(path.d), 'nonzero');
+    context.fill(new Path2D(path.d), path.rule ?? 'nonzero');
     context.restore();
   }
   context.textBaseline = 'alphabetic';
