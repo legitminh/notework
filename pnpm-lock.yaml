@@ -29,12 +29,9 @@ importers:
       '@codemirror/view':
         specifier: ^6.43.15
         version: 6.43.15
-      '@fontsource-variable/noto-sans':
-        specifier: 5.3.1
-        version: 5.3.1
       '@legitminh/keyflow':
-        specifier: github:legitminh/keyflow#88d90e29ce97d7dff5be27d153e3366dcfdd7ca4
-        version: https://codeload.github.com/legitminh/keyflow/tar.gz/88d90e29ce97d7dff5be27d153e3366dcfdd7ca4(svelte@5.57.3(@typescript-eslint/types@8.71.0))
+        specifier: github:legitminh/keyflow#9ceb135c78f7de15f8269392815bf62cbb2184b1
+        version: https://codeload.github.com/legitminh/keyflow/tar.gz/9ceb135c78f7de15f8269392815bf62cbb2184b1(svelte@5.57.3(@typescript-eslint/types@8.71.0))
       '@pdf-lib/fontkit':
         specifier: 1.1.1
         version: 1.1.1
@@ -114,9 +111,6 @@ packages:
   '@codemirror/view@6.43.15':
     resolution: {integrity: sha512-HHsfpqFeHyXLs983pSRe38Xajs0vFWZQ2BuX0m7Ki8w3jZ5iD8cuR3lBz2/5/X53Dhf32SBHKh6rtSTB6tKeGw==}
 
-  '@fontsource-variable/noto-sans@5.3.1':
-    resolution: {integrity: sha512-0gTcGz9cgdVkek5D/eg611+2tb+cksWMBU76i/FJZmBIUraTDUDJKRiyxWGneubCbOUY1aQURcNzvzMFJBvQug==}
-
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
 
@@ -133,9 +127,9 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/88d90e29ce97d7dff5be27d153e3366dcfdd7ca4':
-    resolution: {gitHosted: true, integrity: sha512-0przjz3m36CReCjp9VUdMMEHJgX/H9k6cNznJEebUl5J4mbt1ZRN4QQ7YCOJb7ui5cl+71/nerBI5ZKVWxAC4Q==, tarball: https://codeload.github.com/legitminh/keyflow/tar.gz/88d90e29ce97d7dff5be27d153e3366dcfdd7ca4}
-    version: 0.43.0
+  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/9ceb135c78f7de15f8269392815bf62cbb2184b1':
+    resolution: {gitHosted: true, tarball: https://codeload.github.com/legitminh/keyflow/tar.gz/9ceb135c78f7de15f8269392815bf62cbb2184b1}
+    version: 0.44.0
     engines: {node: '>=22'}
     peerDependencies:
       svelte: ^5.56.10
@@ -712,8 +706,6 @@ snapshots:
       style-mod: 4.1.4
       w3c-keyname: 2.2.8
 
-  '@fontsource-variable/noto-sans@5.3.1': {}
-
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
@@ -733,7 +725,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/88d90e29ce97d7dff5be27d153e3366dcfdd7ca4(svelte@5.57.3(@typescript-eslint/types@8.71.0))':
+  '@legitminh/keyflow@https://codeload.github.com/legitminh/keyflow/tar.gz/9ceb135c78f7de15f8269392815bf62cbb2184b1(svelte@5.57.3(@typescript-eslint/types@8.71.0))':
     dependencies:
       svelte: 5.57.3(@typescript-eslint/types@8.71.0)
 

@@ -1,21 +1,18 @@
-// Font settings: the app font and the text editor font. Either is Noto Sans (bundled,
-// the default), Noto Sans Mono (shipped with Keyflow), a font installed on this computer,
+// Font settings: the app font and the text editor font. Either is Noto Sans (the default) or
+// Noto Sans Mono, both shipped with Keyflow, a font installed on this computer,
 // or a font file the person uploaded. Keyflow applies the app font; uploaded fonts are kept in
 // this browser's IndexedDB and never leave the device.
-import { default_font_family, default_font_stack, font_stack, list_system_font_families, type KeyflowFont } from '@legitminh/keyflow';
+import { default_font_family, default_font_stack, mono_font_family, mono_font_stack, font_stack, list_system_font_families, type KeyflowFont } from '@legitminh/keyflow';
 import { isNativeApp, nativeSystemFonts } from './native-fs';
-import '@fontsource-variable/noto-sans';
 
 export type FontTarget = 'app' | 'editor';
 /** `default` (Noto Sans), `mono` (Noto Sans Mono), `system:<family>` or `uploaded:<id>`. */
 export type FontChoice = string;
 
-export const DEFAULT_FONT_NAME = 'Noto Sans';
+export const DEFAULT_FONT_NAME = default_font_family;
 export const DEFAULT_FONT_CHOICE: FontChoice = 'default';
-export const MONO_FONT_NAME = default_font_family;
+export const MONO_FONT_NAME = mono_font_family;
 export const MONO_FONT_CHOICE: FontChoice = 'mono';
-/** Keyflow takes a list with a comma verbatim, so Noto Sans falls back to sans-serif fonts. */
-const DEFAULT_STACK = `'Noto Sans Variable', '${DEFAULT_FONT_NAME}', system-ui, sans-serif`;
 export const FONT_KEYS: Record<FontTarget, string> = { app: 'notework:app-font', editor: 'notework:editor-font' };
 export const FONT_FILE_TYPES = '.ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2';
 
@@ -133,27 +130,27 @@ export class FontLibrary {
     try { localStorage.setItem(FONT_KEYS[target], choice); } catch { /* Applies in this tab. */ }
   }
 
-  /** The Keyflow font for a choice: a family name, the default's stack (also for unknown or deleted fonts), or null for Keyflow's Noto Sans Mono. */
+  /** The Keyflow font for a choice: a family name, Noto Sans Mono's stack, or null for Keyflow's default (also for unknown or deleted fonts). */
   family(choice: FontChoice): KeyflowFont {
-    if (choice === MONO_FONT_CHOICE) return null;
+    if (choice === MONO_FONT_CHOICE) return mono_font_stack;
     if (choice.startsWith('system:')) return choice.slice(7);
     if (choice.startsWith('uploaded:')) {
       const id = choice.slice(9);
       if (this.uploaded.some((font) => font.id === id)) return uploadedFamily(id);
     }
-    return DEFAULT_STACK;
+    return null;
   }
 
   /** The CSS font-family for a choice, falling back to the default. */
   stack(choice: FontChoice): string {
     const family = this.family(choice);
     if (family === null) return default_font_stack;
-    return family === DEFAULT_STACK ? DEFAULT_STACK : font_stack(family as string);
+    return family === mono_font_stack ? mono_font_stack : font_stack(family as string);
   }
 
   /** OpenType features for a choice: Noto Sans Mono uses the slashed zero, as in code. */
   features(choice: FontChoice): string {
-    return this.stack(choice) === default_font_stack ? '"zero"' : 'normal';
+    return this.stack(choice) === mono_font_stack ? '"zero"' : 'normal';
   }
 
   /** Menu choices: the bundled fonts, uploaded fonts, then installed fonts. The current choice stays listed. */

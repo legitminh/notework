@@ -5,12 +5,8 @@
     INK, PAINT_TOOLS, SHAPE_KINDS, fillable, isPaintTool, type PaintTool, type ShapeKind, type Ruler,
     growQuad, nudgeQuad, quadAngle, rectQuad, translateQuad, turnQuad, moveCorner, moveEdge, edgeMidpoint,
     type VisualEditor, type BlendMode, type Brush, type Rect, type Quad } from 'visual.editor';
-  import { EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, RulerBar, RulerTool, SnapKey, ToolIcon, ToolPane, TransformTools, type RulerToolExports, type ToolPaneController } from 'visual.editor/keyflow';
+  import { BrushConfigure, BrushTypes, ColorPalette, EyedropperIcon, ReferenceIcon, ReferenceTool as SharedReferenceTool, RulerBar, RulerTool, SlotIcon, SnapKey, ToolIcon, ToolPane, TransformTools, fitPalette, setControl, type RulerToolExports, type ToolPaneController } from 'visual.editor/keyflow';
   import Control from './Control.svelte';
-  import ColorPalette, { fitPalette } from './ColorPalette.svelte';
-  import BrushTypes from './BrushTypes.svelte';
-  import BrushConfigure from './BrushConfigure.svelte';
-  import SlotIcon from './SlotIcon.svelte';
   import { brushSlotSettings, brushSlots, saveBrushSlots, paintPalette, setPaintPalette, SLOT_COLORS, type BrushSlot } from '../brush-slots.svelte';
   import ChoiceMenu from './ChoiceMenu.svelte';
   import StorageNotice from './StorageNotice.svelte';
@@ -46,6 +42,8 @@
     onCommit?: () => Promise<void>; onExit?: () => void | Promise<void>; onDelete?: () => void | Promise<void>;
     onExport?: () => void; onRawText?: () => void; surfaceTarget?: HTMLElement; usingTools?: boolean; initialPoint?: Point;
   } = $props();
+  // The shared drawing panels use Notework's buttons, which follow its dialogs.
+  setControl(Control);
 
   const frame = get_input_frame(), withDraft = draftQueue();
   const view = new ViewTransform(editor.width, editor.height);
@@ -1092,13 +1090,14 @@
     <Control onclick={() => { void chooseTool('lasso'); }} aria-pressed={tool === 'lasso'} aria-label="lasso"><ToolIcon name="lasso" /></Control>
     <Control glide onclick={() => { void chooseTool('transform'); }} aria-pressed={tool === 'transform'} aria-label="transform"><ToolIcon name="transform" /></Control>
     <Control glide onclick={toggleFlip} aria-pressed={flipped} aria-label="flip" title="flip · show the drawing mirrored, without changing it"><ToolIcon name="flip" /></Control>
-    {#if selection}
-      <Control onclick={clearSelection} disabled={saving || publishing} aria-label={activeLayer?.vector ? 'clear selected strokes' : 'clear selected pixels'}>clear</Control><Control onclick={() => editor.deselect()}>deselect</Control>
-    {/if}
     <Control bare onclick={undo} disabled={!canUndo || saving || publishing} aria-label="undo"><ToolIcon name="undo" /></Control>
     <Control bare onclick={redo} disabled={!canRedo || saving || publishing} aria-label="redo"><ToolIcon name="redo" /></Control>
     {#if layered}<Control glide onclick={() => { usingTools = true; void layerMenu?.enter(); }} aria-label="layer" title={layerTitle ? `layers · ${layerTitle}` : 'layers'}><ToolIcon name="layer" /></Control>{/if}
     {#if onExport}<Control onclick={() => onExport?.()} disabled={saving || publishing} aria-label="export"><ToolIcon name="export" /></Control>{/if}
+    <!-- Contextual controls come last so they never move the shortcuts of the permanent tools. -->
+    {#if selection}
+      <Control onclick={clearSelection} disabled={saving || publishing} aria-label={activeLayer?.vector ? 'clear selected strokes' : 'clear selected pixels'}>clear</Control><Control onclick={() => editor.deselect()}>deselect</Control>
+    {/if}
     {/if}
     <span class="visually-hidden" role="status">{statusText}{notice ? ` · ${notice}` : ''}</span>
   </div>
@@ -1271,8 +1270,6 @@
   .drawing-tools :global(.eyedropper-control.sampling button) { opacity: 1; }
   .drawing-tools :global(.eyedropper-control.sampling svg) { transform: scale(1.2); }
   .outside-prompt { padding-inline: 6px; color: #c92a2a; }
-  /* The nested configure menu opens in place inside the brush panel. */
-  .brush-config :global(.brush-config-menu .subkeyframe-panel) { max-height: none !important; }
   /* Dense menus: keep panels short so most of the canvas stays reachable underneath. */
   .visual-missing { flex: none; border: 1px solid #c92a2a; border-radius: 4px; padding: 0 .5ch; font-size: calc(var(--min-box) * .8); line-height: var(--min-box); }
   .visual-missing p { margin: 0; }
