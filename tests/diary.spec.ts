@@ -104,8 +104,8 @@ test('the diary is added from extensions, logs from its chat box, and shows tagg
   await expect(pane.getByRole('navigation', { name: 'diary toolbar' })).toBeVisible();
   const timeline = pane.getByRole('region', { name: 'timeline' });
   await expect(timeline.locator('[data-source="longform"]')).toContainText('fireworks on the pier');
-  // Times show in the person's locale; a span ends at the time it was written with.
-  await expect(timeline.locator('[data-source="longform"] .diary-time')).toHaveText(/^(18:00|0?6:00\sPM)–(21:00|0?9:00\sPM)$/);
+  // Times show in the format from app settings; a span ends at the time it was written with, and no seconds are made up.
+  await expect(timeline.locator('[data-source="longform"] .diary-time')).toHaveText('18:00–21:00');
 
   const input = pane.getByPlaceholder('what are you doing?');
   await expect(input).toBeFocused();
@@ -115,12 +115,15 @@ test('the diary is added from extensions, logs from its chat box, and shows tagg
   await expect(timeline.locator('[data-source="autolog"]')).toContainText('you');
   await expect(input).toHaveValue('');
 
+  // A log written as it happened shows the second it was written.
+  await expect(timeline.locator('[data-source="autolog"] .diary-time')).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
+
   // A log for an earlier time, written as precisely as known.
   await button(page, 'set time').click();
   await pane.getByLabel('when (empty is now)').fill('2026-07');
   await input.fill('summer of travel');
   await input.press('Enter');
-  await expect(timeline.getByRole('region', { name: /July 2026/ })).toContainText('summer of travel');
+  await expect(timeline.getByRole('region', { name: '26/07', exact: true })).toContainText('summer of travel');
 
   const month = formatDiaryTime(new Date(), 'month');
   const saved = await readDocument(page, ['extension', 'diary', 'quicklog', `${month}.jsonl`]);

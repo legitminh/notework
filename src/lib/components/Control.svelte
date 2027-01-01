@@ -17,7 +17,7 @@
     terminal?: boolean;
     /** Only for the pointer: no key of its own and none shown, for what has a well-known shortcut elsewhere. */
     bare?: boolean;
-    /** Leaves a dialog that handles Escape itself: Keyflow's ⎋, only for the pointer. Name it with aria-label. */
+    /** Leaves a pane: Keyflow's ⎋, drawn with or without key labels. Name it with aria-label. Without `keys` it is only for the pointer, in a dialog that handles Escape itself. */
     exit?: boolean;
     class?: string;
     'aria-label'?: string;
@@ -69,7 +69,7 @@
 
 <span class={`control ${className}`} bind:this={host}>
   {#if exit}
-    <ExitButton keys={null} label={ariaLabel} disabled={disabled || !available} on_close={onclick} />
+    <ExitButton keys={keys ?? null} label={ariaLabel} disabled={disabled || !available} on_close={onclick} />
   {:else if bare}
     <Interactable registered={false} disabled={disabled || !available} on_close={onclick}>{@render children?.()}</Interactable>
   {:else if keys}

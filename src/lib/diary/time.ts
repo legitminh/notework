@@ -3,8 +3,10 @@
 // second (2026-12-19 14:05:30), in local time. `start..end` is a span; the end may give only
 // a time (2026-12-19 14:05..15:30) to stay on the start's day.
 
-export const PRECISIONS = ['year', 'month', 'day', 'hour', 'minute', 'second'] as const;
-export type Precision = (typeof PRECISIONS)[number];
+import { TIME_PRECISIONS, deviceWallTime, type TimePrecision, type WallTime } from '../datetime-format';
+
+export const PRECISIONS = TIME_PRECISIONS;
+export type Precision = TimePrecision;
 export interface DiaryTime {
   /** Milliseconds since the epoch: the start of the first period. */
   start: number;
@@ -59,9 +61,12 @@ export function parseDiaryTime(text: string): DiaryTime | undefined {
 
 const two = (value: number) => String(value).padStart(2, '0');
 
-/** Write a moment as a diary time with the given precision. */
-export function formatDiaryTime(at: Date, precision: Precision = 'minute') {
-  const parts = [String(at.getFullYear()), two(at.getMonth() + 1), two(at.getDate()), two(at.getHours()), two(at.getMinutes()), two(at.getSeconds())];
+/** Write a moment, as this device shows it, as a diary time with the given precision. */
+export const formatDiaryTime = (at: Date, precision: Precision = 'minute') => wallDiaryTime(deviceWallTime(at), precision);
+
+/** Write a clock reading as a diary time with the given precision. */
+export function wallDiaryTime(at: WallTime, precision: Precision = 'minute') {
+  const parts = [String(at.year), two(at.month), two(at.day), two(at.hour), two(at.minute), two(at.second)];
   const count = PRECISIONS.indexOf(precision) + 1;
   const date = parts.slice(0, Math.min(count, 3)).join('-');
   return count <= 3 ? date : `${date} ${parts.slice(3, count).join(':')}`;

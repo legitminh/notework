@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { Keyflow, Document, Icon, TreeEditor, TREE_BUDGET, tree_parent, type TreeMove, type TreeNode, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
+  import { Keyflow, Document, Icon, type IconName, TreeEditor, TREE_BUDGET, tree_parent, type TreeMove, type TreeNode, set_text_font, set_keypath_font, set_theme_id, min_box, state_viewport, lockstep_scrolling, key_presets, set_available_keys, keypath_visibility } from '@legitminh/keyflow';
   import { MovedResources, NavigationHistory } from '../lib/navigation-history';
   import FilePreview from '../lib/components/FilePreview.svelte';
   import type { PreviewLocation } from '../lib/preview-location';
@@ -71,6 +71,8 @@
   import { supportsFilesystem, explainError, isMissing, type LocalSelection, type LocalFile } from '../lib/filesystem';
   import { FontLibrary, FONT_FILE_TYPES } from '../lib/fonts.svelte';
   import AgentSettings from '../lib/components/AgentSettings.svelte';
+  import DateTimeSettings from '../lib/components/DateTimeSettings.svelte';
+  import { DATE_TIME_KEY, dateTime } from '../lib/datetime.svelte';
   import ExtensionSettings from '../lib/components/ExtensionSettings.svelte';
   import ModelConnections from '../lib/components/ModelConnections.svelte';
   import AssistantDialog from '../lib/components/AssistantDialog.svelte';
@@ -263,11 +265,15 @@
     current?.choose(value);
   }
   let panelElement = $state<HTMLDivElement>();
-  type SettingsSection = 'sources' | 'extensions' | 'appearance' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export' | 'models' | 'agents';
-  const settingsSections: { id: SettingsSection; label: string; description: string }[] = [
+  type SettingsSection = 'sources' | 'extensions' | 'appearance' | 'date-time' | 'time-zone' | 'time-format' | 'keyboard' | 'text-editor' | 'image-editor' | 'saving' | 'export' | 'models' | 'agents';
+  const settingsSections: { id: SettingsSection; label: string; description: string; icon?: IconName;
+    /** The category this screen belongs to; back returns there. */ parent?: SettingsSection }[] = [
     { id: 'sources', label: 'link resource', description: 'link a folder or file from this computer, a GitHub repository, Google Drive, or OneDrive, choose what home shows, and manage linked resources.' },
     { id: 'extensions', label: 'extensions', description: 'install and manage verified local support for additional file types.' },
     { id: 'appearance', label: 'appearance', description: 'color theme, type size, and fonts.' },
+    { id: 'date-time', label: 'date/time', icon: 'clock', description: 'time zone and how dates and times are shown. the diary uses these.' },
+    { id: 'time-zone', label: 'time zone', parent: 'date-time', description: 'which zone “now” and “today” are read in. times already logged stay as they were written.' },
+    { id: 'time-format', label: 'time display format', parent: 'date-time', description: 'pick a preset, or build your own below it.' },
     { id: 'keyboard', label: 'keyboard', description: 'key labels, shortcut keys, and the virtual keyboard.' },
     { id: 'text-editor', label: 'text editor', description: 'font, line display, Vim mode, wrapping, and pretty display.' },
     { id: 'image-editor', label: 'image editor', description: 'drawing input and brush slots.' },
@@ -279,6 +285,8 @@
   // App settings replace the home view as an in-page screen (no URL of its own), so
   // the page's native scroll stays the only scroll area.
   let settingsSection = $state<SettingsSection | null>(null);
+  const settingsParent = $derived(settingsSections.find((section) => section.id === settingsSection)?.parent ?? null);
+  const settingsBack = $derived(`back to ${settingsSections.find((section) => section.id === settingsParent)?.label ?? 'app settings'}`);
   let settingsElement = $state<HTMLDivElement>();
   let renameDialog: HTMLDialogElement;
   let convertDialog: HTMLDialogElement;
@@ -539,8 +547,8 @@
     const pruneInterval = setInterval(poll, 5000);
     const online = () => { sync.retry(); };
     window.addEventListener('online', online);
-    // Another window added, removed, or set up the diary.
-    const diaryStorage = (event: StorageEvent) => { if (event.key === 'notework:extension:diary') diary.reload(); };
+    // Another window added, removed, or set up the diary, or changed how times are shown.
+    const diaryStorage = (event: StorageEvent) => { if (event.key === 'notework:extension:diary') diary.reload(); if (event.key === DATE_TIME_KEY) dateTime.reload(); };
     window.addEventListener('storage', diaryStorage);
     window.addEventListener('focus', poll);
     document.addEventListener('visibilitychange', poll);
@@ -1345,7 +1353,7 @@
     if (place.kind === 'settings') {
       if (current) return 'home';
       if (panel !== 'settings') return panel === 'github' || panel === 'cloud' ? 'back to link resource' : 'app settings';
-      if (settingsSection !== null) return 'back to app settings';
+      if (settingsSection !== null) return settingsBack;
       return settingsSections.find((section) => section.id === place.section)?.label;
     }
     const target = guidePlaceId(place);
@@ -2401,7 +2409,7 @@
   {#if settingsSection}
     {@const section = settingsSections.find((item) => item.id === settingsSection)!}
     <div class="settings-controls">
-      <Action label="back to app settings" keys={relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { void showSettings(null, settingsSection); }} />
+      <Action label={settingsBack} keys={relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { void showSettings(settingsParent, settingsSection); }} />
       <Action label="close app settings" onSelect={() => { void closeSettings(); }} />
     </div>
     <section class="panel" aria-labelledby="settings-heading">
@@ -2459,6 +2467,8 @@
         <ChoiceMenu label="app font" value={fonts.choices.app} choices={fonts.menu('app')}
           onchange={(value) => fonts.choose('app', value)} />
         {@render fontLibrary()}
+      {:else if settingsSection === 'date-time' || settingsSection === 'time-zone' || settingsSection === 'time-format'}
+        <DateTimeSettings section={settingsSection} onSection={(section) => { void showSettings(section, settingsSection); }} />
       {:else if settingsSection === 'keyboard'}
         <Action label={`key labels: ${keypath_visibility.visible ? 'shown' : 'hidden'}`} onSelect={() => keypath_visibility.toggle()} />
         <p class="muted">shown by default on computers and hidden on phones and tablets. key colors stay, and shortcuts keep working while labels are hidden.</p>
@@ -2554,8 +2564,8 @@
     <Action label="close app settings" keys={relocateTarget || navMoving ? undefined : 'esc'} onSelect={() => { void closeSettings(); }} />
     <section class="panel" aria-labelledby="settings-heading">
       <h1 id="settings-heading">app settings</h1>
-      {#each settingsSections as section (section.id)}
-        <Action label={section.label} onSelect={() => { void showSettings(section.id); }} />
+      {#each settingsSections.filter((section) => !section.parent) as section (section.id)}
+        <Action label={section.label} onSelect={() => { void showSettings(section.id); }}>{#if section.icon}&nbsp;<Icon name={section.icon} />{/if}</Action>
       {/each}
       {#if guideIndex === null}
         <Action label="start guide" onSelect={() => goToGuideStep(0)} disabled={busy || loading} />

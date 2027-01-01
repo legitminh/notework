@@ -7,6 +7,7 @@
   import { chatModel, type ChatMessage } from '../model-gateway';
   import { retrieveKnowledge, type KnowledgeResult } from '../knowledge-retrieval';
   import { writeLearnedEntry } from '../assistant-memory';
+  import { dateTime } from '../datetime.svelte';
   import { diary } from '../diary-config.svelte';
   import { wikiCatalog } from '../wiki';
   import { withoutNtw } from '../notework-files';
@@ -80,13 +81,13 @@
     if (!folder) return;
     diaryAbort?.abort(); const controller = new AbortController(); diaryAbort = controller;
     try {
-      const local = `${at.toString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+      const local = dateTime.describe(at);
       const system = `you are a secondary diary process. current local date and time: ${local}. decide whether the person reports something they are doing, did, experienced, or a concrete ongoing personal/work fact. questions and requests for information—including questions about what happened today—are not diary events. do not log the assistant's actions or answers. if there is a real user activity, return only {"log":true,"summary":"a brief lowercase activity summary"}; otherwise return only {"log":false}.`;
       const result = diaryPlan(await chatModel(selected, [{ role: 'system', content: system }, { role: 'user', content: `person's message:\n${userText}\n\nassistant's answer (context only):\n${answer}` }], controller.signal));
       if (controller.signal.aborted || !diary.config.installed || !result.log || !result.summary) return;
-      const { formatDiaryTime } = await import('../diary/time');
+      const { wallDiaryTime } = await import('../diary/time');
       const { newRecord, writeRecord } = await import('../diary/store');
-      await writeRecord(workspace, folder, newRecord(result.summary, formatDiaryTime(at, 'minute'), 'assistant'));
+      await writeRecord(workspace, folder, newRecord(result.summary, wallDiaryTime(dateTime.wall(at), 'minute'), 'assistant'));
       document.dispatchEvent(new CustomEvent('notework-diary-changed'));
     } catch (cause) {
       if (!controller.signal.aborted) error = `diary: ${cause instanceof Error ? cause.message : String(cause)}`;
@@ -101,7 +102,7 @@
     try {
       sources = [];
       const learning = config.learn === false ? '' : `\nwhen the person shares durable knowledge about their work, life, people, or a project—not when merely asking—end with <notework-learn>{"learn":true,"source":1}</notework-learn> using the best source. otherwise use {"learn":false}. never mention this marker.`;
-      const local = `${askedAt.toString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+      const local = dateTime.describe(askedAt);
       const assistantName = config.name?.trim() || 'assistant', identity = `your name is ${JSON.stringify(assistantName)}. you are the person's assistant inside Notework. you are not the person and must never claim to be them, use their name as your own, or speak as though their biography is yours. the current local date and time is ${local}; use it to interpret today, yesterday, and other relative dates.`;
       const routing = `${identity} answer directly when the conversation and current date/time are sufficient. do not search Notework for general knowledge, greetings, writing help, calculations, or current date/time. only when the request depends on the person's files or the person shares durable knowledge that should update them, return exactly <notework-retrieve>a concise search query</notework-retrieve> and nothing else. never invent personal facts.`;
       status = selected.provider === 'ollama' ? 'asking the local model…' : `sending the question and ${sources.length} retrieved passage${sources.length === 1 ? '' : 's'} to ${selected.name}…`;
@@ -166,7 +167,7 @@
 
 <InputFrame {active} name="assistant"><section class="assistant-pane" aria-label="assistant">
   <nav class="assistant-toolbar" aria-label="assistant toolbar">
-    <Action label="return to nav" keys="esc" onSelect={onClose} />
+    <Action label="return to nav" exit keys="esc" onSelect={onClose} />
     {#if config.connections.length}<ChoiceMenu label="agent" trigger={connection?.name ?? 'agent'} value={connectionId} choices={agents} onchange={(id) => { connectionId = id; void persistConfig({ default: id }); }} disabled={busy} />{/if}
     <Action label={`scope: ${scope ? workspace.label(scope) : 'home'}`} onSelect={onPickScope} disabled={busy} />
     <ChoiceMenu label="load" trigger="load" value="" choices={history} onchange={(id) => { void load(id); }} disabled={busy} />

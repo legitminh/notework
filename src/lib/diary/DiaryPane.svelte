@@ -1,14 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { InputFrame } from '@legitminh/keyflow';
+  import { Icon, InputFrame } from '@legitminh/keyflow';
   import Action from '../components/Action.svelte';
   import Control from '../components/Control.svelte';
   import { submitOnEnter } from '../form-shortcuts';
   import { loadAssistantConfig, type ModelConnection } from '../assistant-config';
   import { chatModel } from '../model-gateway';
+  import { dateTime } from '../datetime.svelte';
   import { diary } from '../diary-config.svelte';
   import { filterEntries, loadTimeline, newRecord, writeRecord, type DiaryEntry } from './store';
-  import { dayKey, formatDiaryTime } from './time';
+  import { PRECISIONS, dayKey, formatDiaryTime, wallDiaryTime } from './time';
   import type { StateNode, Workspace } from '../workspace';
 
   let { workspace, active = true, onOpen, onSetup, onClose }: {
@@ -35,22 +36,28 @@
     return result;
   });
   /** The last entry that has begun: the timeline opens there, with anything planned after it below. */
-  const nowKey = $derived(shown.findLast((entry) => entry.time.start <= Date.now())?.key);
+  const nowKey = $derived(shown.findLast((entry) => entry.time.start <= dateTime.now().getTime())?.key);
 
   function groupLabel(key: string, date: Date, precision: DiaryEntry['time']['precision']) {
     if (precision === 'year') return key;
-    if (precision === 'month') return date.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-    const today = dayKey(Date.now()), yesterday = dayKey(Date.now() - 86_400_000);
-    const day = date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+    if (precision === 'month') return dateTime.formatDay(date, 'month') || key;
+    const now = dateTime.now(), today = dayKey(now.getTime()), yesterday = dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime());
+    const day = dateTime.formatDay(date);
     return key === today ? `today · ${day}` : key === yesterday ? `yesterday · ${day}` : day;
   }
-  const clock = (at: number, seconds = false) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}) });
-  function timeLabel({ time, stamp }: DiaryEntry) {
-    if (time.span) return time.precision !== 'year' && time.precision !== 'month' && time.precision !== 'day' && dayKey(time.start) === dayKey(time.until ?? time.start) ? `${clock(time.start)}–${clock(time.until ?? time.end)}` : stamp;
-    if (time.precision === 'second') return clock(time.start, true);
-    if (time.precision === 'minute') return clock(time.start);
-    if (time.precision === 'hour') return `~${clock(time.start)}`;
-    return time.precision === 'day' ? 'all day' : '';
+  const clock = (at: number, known: DiaryEntry['time']['precision']) => dateTime.formatTime(new Date(at), known) || formatDiaryTime(new Date(at), known).slice(11);
+  function timeLabel({ time, stamp, logged }: DiaryEntry) {
+    const { precision, start } = time, timed = PRECISIONS.indexOf(precision) > 2;
+    if (time.span) {
+      const until = time.until ?? time.end;
+      const write = (at: number) => [dateTime.formatDay(new Date(at), precision), ...(timed ? [clock(at, precision)] : [])].join(' ');
+      if (precision === 'year') return stamp;
+      return timed && dayKey(start) === dayKey(until) ? `${clock(start, precision)}–${clock(until, precision)}` : `${write(start)}–${write(until)}`;
+    }
+    // A log written as it happened is stamped to the minute, and its record knows the second.
+    if (precision === 'minute' && logged && logged.slice(0, 16).replace('T', ' ') === stamp) return clock(start + Number(logged.slice(17, 19)) * 1000, 'second');
+    if (precision === 'hour') return `~${clock(start, precision)}`;
+    return timed ? clock(start, precision) : precision === 'day' ? 'all day' : '';
   }
   function sourceLabel(entry: DiaryEntry) {
     if (entry.source === 'autolog') return entry.by ? `you · via ${entry.by}` : 'you';
@@ -97,17 +104,26 @@
     finally { busy = false; await tick(); input?.focus({ preventScroll: true }); }
   }
 
+  /** An answer heads the timeline, so it scrolls with it. */
+  async function revealAnswer() { await tick(); list?.scrollTo({ top: 0 }); }
+  async function toggleAsk() {
+    asking = !asking;
+    if (asking) return;
+    filter = ''; answer = '';
+    await tick(); revealNow();
+  }
   async function ask() {
     const value = question.trim();
     if (!value || busy) return;
-    if (!connection) { filter = value; answer = `no model is connected, so the timeline shows entries that contain “${value}”.`; return; }
+    if (!connection) { filter = value; answer = `no model is connected, so the timeline shows entries that contain “${value}”.`; await revealAnswer(); return; }
     askAbort?.abort(); const controller = new AbortController(); askAbort = controller;
     busy = true; error = ''; answer = '';
     try {
       const context = entries.slice(-400).map((entry) => `[${entry.stamp}] (${sourceLabel(entry)}) ${entry.text}`).join('\n') || '(the diary is empty)';
-      const local = `${new Date().toString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+      const local = dateTime.describe();
       const system = `you answer questions about the person's diary inside Notework. the current local date and time is ${local}. answer only from these time-stamped entries, oldest first; mention the times you rely on, and say so when the diary does not tell. keep it short and lowercase.\n\ndiary entries:\n${context}`;
       answer = (await chatModel(connection, [{ role: 'system', content: system }, { role: 'user', content: value }], controller.signal)).trim();
+      await revealAnswer();
     } catch (cause) { if (!controller.signal.aborted) error = cause instanceof Error ? cause.message : String(cause); }
     finally { if (askAbort === controller) askAbort = undefined; busy = false; }
   }
@@ -115,10 +131,10 @@
 
 <InputFrame {active} name="diary"><section class="diary-pane" aria-label="diary">
   <nav class="diary-toolbar" aria-label="diary toolbar">
-    <Action label="return to nav" keys="esc" onSelect={onClose} />
-    <Action label={asking ? 'close ask' : 'ask the diary'} onSelect={() => { asking = !asking; if (!asking) { filter = ''; answer = ''; } }} />
-    <Action label="refresh" onSelect={() => { void refresh(true); }} disabled={busy} />
-    <Action label="diary setup" onSelect={onSetup} />
+    <Action label="return to nav" exit keys="esc" onSelect={onClose} />
+    <Action label={asking ? 'close ask' : 'ask the diary'} onSelect={() => { void toggleAsk(); }} />
+    <Action label="refresh" iconOnly onSelect={() => { void refresh(true); }} disabled={busy}><Icon name="refresh" /></Action>
+    <Action label="diary setup" iconOnly onSelect={onSetup}><Icon name="settings" /></Action>
   </nav>
   {#if asking}
     <form class="diary-ask" use:submitOnEnter onsubmit={(event) => { event.preventDefault(); void ask(); }}>
@@ -126,17 +142,17 @@
         <input bind:value={question} placeholder="what did I do last week?" autocomplete="off" disabled={busy} /></label>
       <Control onclick={() => { void ask(); }} disabled={busy || !question.trim()}>ask</Control>
       {#if filter}<Control onclick={() => { filter = ''; answer = ''; }}>show everything</Control>{/if}
-      {#if answer}<p class="diary-answer" role="status">{answer}</p>{/if}
     </form>
   {/if}
   <section class="diary-timeline" bind:this={list} aria-label="timeline" aria-busy={loading}>
+    {#if answer}<p class="diary-answer" role="status">{answer}</p>{/if}
     {#if loading}<p class="muted" role="status">reading the diary…</p>
     {:else if !shown.length}<p class="muted">{filter ? 'no entries match.' : 'nothing logged yet. write what you are doing below and press Enter.'}</p>{/if}
     {#each groups as group (group.key)}
       <section class="diary-day" aria-label={group.label}>
         <h2>{group.label}</h2>
         {#each group.entries as entry (entry.key)}
-          <article class="diary-entry" class:diary-planned={entry.time.start > Date.now()} data-entry={entry.key} data-source={entry.source}>
+          <article class="diary-entry" class:diary-planned={entry.time.start > dateTime.now().getTime()} data-entry={entry.key} data-source={entry.source}>
             <span class="diary-time">{timeLabel(entry)}</span>
             <div class="diary-body">
               <p>{entry.text}</p>
@@ -153,7 +169,7 @@
   <form class="diary-composer" use:submitOnEnter onsubmit={(event) => { event.preventDefault(); void log(); }}>
     {#if showTime}
       <label class="field diary-when"><span>when (empty is now)</span>
-        <input bind:value={time} placeholder={formatDiaryTime(new Date(), 'minute')} autocomplete="off" disabled={busy} /></label>
+        <input bind:value={time} placeholder={wallDiaryTime(dateTime.wall(), 'minute')} autocomplete="off" disabled={busy} /></label>
     {/if}
     <div class="diary-compose-row">
       <label class="diary-message"><span class="visually-hidden">log</span>
@@ -166,24 +182,30 @@
 </section></InputFrame>
 
 <style>
-  .diary-pane { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: .5rem; overflow: hidden; }
-  .diary-toolbar { flex: none; display: flex; flex-wrap: wrap; gap: .35rem; padding-block: .35rem; background: var(--background); border-bottom: 1px solid var(--tertiary); }
-  .diary-ask { flex: none; }
-  .diary-answer { font-size: .6em; line-height: 1.55; white-space: pre-wrap; border-inline-start: 2px solid var(--primary); padding-inline: .7rem; margin-block: .4rem; }
-  .diary-timeline { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; padding-bottom: 1rem; }
-  .diary-day { margin-block-end: .9rem; }
-  .diary-day h2 { position: sticky; top: 0; z-index: 1; background: var(--background); font-size: .55em; color: var(--tertiary); margin: 0; padding-block: .3rem; border-bottom: 1px solid var(--tertiary); }
-  .diary-entry { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: .8rem; padding-block: .35rem; font-size: .65em; line-height: 1.5; }
+  /* One text size for the whole pane, the app's own; the timeline is its only scroll area. */
+  .diary-pane { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; line-height: 1.5; }
+  .diary-pane :global(:is(.muted, .notice, .field)) { font-size: inherit; line-height: inherit; }
+  .diary-toolbar { flex: none; display: flex; flex-wrap: wrap; column-gap: calc(var(--min-box) / 2); background: var(--background); border-bottom: 1px solid var(--tertiary); }
+  .diary-ask { flex: none; border-bottom: 1px solid var(--tertiary); }
+  .diary-answer { white-space: pre-wrap; border-inline-start: 2px solid var(--primary); padding-inline: .5em; margin-block: .25em; }
+  .diary-timeline { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch;
+    display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); column-gap: .6em; align-content: start; }
+  .diary-timeline > :global(*) { grid-column: 1 / -1; }
+  .diary-day, .diary-entry { display: grid; grid-template-columns: subgrid; }
+  .diary-day > * { grid-column: 1 / -1; }
+  .diary-day { margin-block-end: .5em; }
+  .diary-day h2 { position: sticky; top: 0; z-index: 1; background: var(--background); color: var(--tertiary); margin: 0; border-bottom: 1px solid var(--tertiary); }
+  .diary-entry { padding-block: .15em; }
   .diary-entry + .diary-entry { border-top: 1px dashed color-mix(in srgb, var(--tertiary) 50%, transparent); }
   .diary-planned { opacity: .7; }
   .diary-time { color: var(--tertiary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .diary-body { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-  .diary-body p { margin: 0; }
-  .diary-source { font-size: .8em; color: var(--tertiary); }
-  .diary-entry[data-source='botlog'] .diary-body { border-inline-start: 2px solid var(--tertiary); padding-inline-start: .5rem; }
-  .diary-body :global(.action) { min-height: 0; font-size: .85em; }
-  .diary-composer { flex: none; padding-block: .5rem; background: var(--background); border-top: 1px solid var(--tertiary); }
-  .diary-compose-row { display: flex; align-items: center; gap: .35rem; }
-  .diary-message { flex: 1 1 auto; min-width: 0; }
-  .diary-when { margin-block: 0 .4rem; }
+  .diary-body { min-width: 0; overflow-wrap: anywhere; }
+  .diary-body p { margin: 0; white-space: pre-wrap; }
+  .diary-source { color: var(--tertiary); }
+  .diary-entry[data-source='botlog'] .diary-body { border-inline-start: 2px solid var(--tertiary); padding-inline-start: .5em; }
+  .diary-composer { flex: none; padding-top: .25em; background: var(--background); border-top: 1px solid var(--tertiary); }
+  .diary-compose-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: calc(var(--min-box) / 2); }
+  .diary-message { flex: 1 1 8em; min-width: 0; }
+  .diary-message input, .diary-when input { padding-block: .2em; }
+  .diary-when { margin-block: 0 .25em; }
 </style>

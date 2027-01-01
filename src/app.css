@@ -30,6 +30,8 @@ main { padding: calc(var(--min-box) / 4); padding-bottom: calc(var(--min-box) * 
   min-height: 0; overflow: hidden; overscroll-behavior: none; padding: calc(var(--min-box) / 4);
   background: var(--background); z-index: 10;
 }
+/* A full screen over the page scrolls its own list, so the page behind it does not scroll as well. */
+[data-keyflow-scroll-viewport]:has(> [data-keyflow-scroll-world] > main > .assistant-screen:not([hidden])) { overflow: hidden; }
 .action { min-height: var(--min-box); max-width: 100%; }
 .action button { max-width: 100%; vertical-align: top; }
 .action .content { min-width: 0; overflow-wrap: anywhere; }

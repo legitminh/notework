@@ -14,7 +14,8 @@ import { hasKnownExtension, isMainName, withoutNtw } from '../notework-files';
 import { ROOT, nodeId, parentId, type StateNode, type Workspace } from '../workspace';
 import type { LocalFile } from '../filesystem';
 import { DEFAULT_AUTOLOG, DEFAULT_BOTLOG, DEFAULT_LONGFORM, DIARY_FOLDER, type DiaryConfig } from '../diary-config.svelte';
-import { formatDiaryTime, parseDiaryTime } from './time';
+import { dateTime } from '../datetime.svelte';
+import { parseDiaryTime, wallDiaryTime } from './time';
 import { diaryTags, firstLine, lineAt, parseRecords, type DiaryEntry, type DiaryRecord } from './entries';
 
 export { filterEntries, diaryTags, parseRecords, type DiaryEntry, type DiaryRecord, type DiarySource } from './entries';
@@ -180,13 +181,12 @@ export function writeRecord(workspace: Workspace, folderId: string, record: Diar
 export function newRecord(text: string, time?: string, by?: string): DiaryRecord {
   const value = text.trim();
   if (!value) throw new Error('the log is empty.');
-  const now = new Date();
-  const stamp = time?.trim() || formatDiaryTime(now, 'minute');
+  // Now is read in the time zone chosen in app settings.
+  const now = new Date(), wall = dateTime.wall(now);
+  const stamp = time?.trim() || wallDiaryTime(wall, 'minute');
   if (!parseDiaryTime(stamp)) throw new Error(`“${stamp}” is not a diary time. write it like 2026-12-19 14:05, as precisely as you know it.`);
   // `logged` keeps the local offset, so its month matches the person's calendar.
-  const offset = -now.getTimezoneOffset(), sign = offset < 0 ? '-' : '+', abs = Math.abs(offset);
-  const local = new Date(now.getTime() + offset * 60_000).toISOString().slice(0, 19);
-  const logged = `${local}${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
+  const logged = `${wallDiaryTime(wall, 'second').replace(' ', 'T')}${dateTime.offset(now)}`;
   return { time: stamp, text: value, logged, ...(by ? { by } : {}) };
 }
 
