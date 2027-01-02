@@ -1,9 +1,8 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { Icon, InputFrame } from '@legitminh/keyflow';
+  import { Icon, InputFrame, LineTextBox, type TextBoxController } from '@legitminh/keyflow';
   import Action from '../components/Action.svelte';
   import Control from '../components/Control.svelte';
-  import { submitOnEnter } from '../form-shortcuts';
   import { loadAssistantConfig, type ModelConnection } from '../assistant-config';
   import { chatModel } from '../model-gateway';
   import { dateTime } from '../datetime.svelte';
@@ -20,7 +19,7 @@
   let text = $state(''), time = $state(''), showTime = $state(false);
   let asking = $state(false), question = $state(''), answer = $state(''), filter = $state('');
   let connection = $state<ModelConnection>();
-  let list = $state<HTMLElement>(), input = $state<HTMLInputElement>();
+  let list = $state<HTMLElement>(), input = $state<TextBoxController>(), timeBox = $state<TextBoxController>(), askBox = $state<TextBoxController>();
   let loadAbort: AbortController | undefined, askAbort: AbortController | undefined;
 
   const shown = $derived(filter ? filterEntries(entries, { text: filter }) : entries);
@@ -81,13 +80,25 @@
     if (target) target.scrollIntoView({ block: 'center' });
     else list?.scrollTo({ top: list.scrollHeight });
   }
+  // The diary opens ready to type, each time it opens.
+  $effect(() => { if (active) void tick().then(() => input?.enter()); });
+
+  // Enter sends what a box holds; leaving it any other way only leaves it.
+  let sent = false;
+  function typed(event: KeyboardEvent) { sent = event.key === 'Enter' && !event.isComposing; }
+  function leave(send: () => void) { if (sent) { sent = false; send(); } }
+  async function toggleTime() {
+    showTime = !showTime;
+    if (!showTime) time = '';
+    await tick(); await (showTime ? timeBox : input)?.enter();
+  }
+
   onMount(() => {
     void refresh(true);
     void loadAssistantConfig(workspace).then(({ config }) => { connection = config.connections.find(({ id }) => id === config.default) ?? config.connections[0]; }).catch(() => {});
     const changed = () => { void refresh(); };
     document.addEventListener('notework-agent-changed', changed);
     document.addEventListener('notework-diary-changed', changed);
-    void tick().then(() => input?.focus({ preventScroll: true }));
     return () => { document.removeEventListener('notework-agent-changed', changed); document.removeEventListener('notework-diary-changed', changed); loadAbort?.abort(); askAbort?.abort(); };
   });
 
@@ -101,14 +112,14 @@
       text = ''; time = ''; showTime = false; message = `logged in ${workspace.label(node)}.`;
       await refresh(true);
     } catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
-    finally { busy = false; await tick(); input?.focus({ preventScroll: true }); }
+    finally { busy = false; await tick(); await input?.enter(); }
   }
 
   /** An answer heads the timeline, so it scrolls with it. */
   async function revealAnswer() { await tick(); list?.scrollTo({ top: 0 }); }
   async function toggleAsk() {
     asking = !asking;
-    if (asking) return;
+    if (asking) { await tick(); await askBox?.enter(); return; }
     filter = ''; answer = '';
     await tick(); revealNow();
   }
@@ -137,12 +148,14 @@
     <Action label="diary setup" iconOnly onSelect={onSetup}><Icon name="settings" /></Action>
   </nav>
   {#if asking}
-    <form class="diary-ask" use:submitOnEnter onsubmit={(event) => { event.preventDefault(); void ask(); }}>
-      <label class="field"><span>{connection ? `ask ${connection.name} about your diary` : 'search your diary'}</span>
-        <input bind:value={question} placeholder="what did I do last week?" autocomplete="off" disabled={busy} /></label>
+    {@const label = connection ? `ask ${connection.name} about your diary` : 'search your diary'}
+    <div class="diary-ask">
+      <span>{label}</span>
+      <LineTextBox class="diary-box" bind:this={askBox} bind:value={question} {label} placeholder="what did I do last week?" autocomplete="off" disabled={busy}
+        onkeydown={typed} onexit={() => leave(() => { void ask(); })} />
       <Control onclick={() => { void ask(); }} disabled={busy || !question.trim()}>ask</Control>
       {#if filter}<Control onclick={() => { filter = ''; answer = ''; }}>show everything</Control>{/if}
-    </form>
+    </div>
   {/if}
   <section class="diary-timeline" bind:this={list} aria-label="timeline" aria-busy={loading}>
     {#if answer}<p class="diary-answer" role="status">{answer}</p>{/if}
@@ -166,19 +179,21 @@
     {/each}
     {#each errors as item}<p class="notice">{item}</p>{/each}
   </section>
-  <form class="diary-composer" use:submitOnEnter onsubmit={(event) => { event.preventDefault(); void log(); }}>
+  <div class="diary-composer">
     {#if showTime}
-      <label class="field diary-when"><span>when (empty is now)</span>
-        <input bind:value={time} placeholder={wallDiaryTime(dateTime.wall(), 'minute')} autocomplete="off" disabled={busy} /></label>
+      <div class="diary-when"><span>when (empty is now)</span>
+        <LineTextBox class="diary-box" bind:this={timeBox} bind:value={time} label="when (empty is now)" placeholder={wallDiaryTime(dateTime.wall(), 'minute')} autocomplete="off" disabled={busy}
+          onkeydown={typed} onexit={() => leave(() => { if (text.trim()) void log(); else void input?.enter(); })} /></div>
     {/if}
     <div class="diary-compose-row">
-      <label class="diary-message"><span class="visually-hidden">log</span>
-        <input bind:this={input} bind:value={text} placeholder="what are you doing?" autocomplete="off" maxlength="4000" disabled={busy} /></label>
-      <Action label={showTime ? 'log now' : 'set time'} onSelect={() => { showTime = !showTime; if (!showTime) time = ''; }} disabled={busy} />
+      <div class="diary-message">
+        <LineTextBox class="diary-box" bind:this={input} bind:value={text} label="log entry" placeholder="what are you doing?" autocomplete="off" maxlength={4000} disabled={busy}
+          onkeydown={typed} onexit={() => leave(() => { void log(); })} /></div>
+      <Action label={showTime ? 'log now' : 'set time'} onSelect={() => { void toggleTime(); }} disabled={busy} />
       <Action label="log" onSelect={() => { void log(); }} disabled={busy || !text.trim()} />
     </div>
     {#if error}<p class="notice" role="alert">{error}</p>{:else if message}<p class="muted" role="status">{message}</p>{/if}
-  </form>
+  </div>
 </section></InputFrame>
 
 <style>
@@ -206,6 +221,8 @@
   .diary-composer { flex: none; padding-top: .25em; background: var(--background); border-top: 1px solid var(--tertiary); }
   .diary-compose-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: calc(var(--min-box) / 2); }
   .diary-message { flex: 1 1 8em; min-width: 0; }
-  .diary-message input, .diary-when input { padding-block: .2em; }
+  .diary-pane :global(.diary-box) { --textbox-width: 100%; display: block; }
+  .diary-pane :global(.diary-box .text-entry) { width: 100%; }
+  .diary-pane :global(.diary-box .preview) { white-space: pre-wrap; }
   .diary-when { margin-block: 0 .25em; }
 </style>

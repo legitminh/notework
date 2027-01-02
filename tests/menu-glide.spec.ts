@@ -160,6 +160,9 @@ test('recent colors list only colors that were drawn with, leaving out the curre
   // Releasing a glide on a recent color sets the selected slot to it and closes the list.
   await page.keyboard.press('Escape');
   await press(page, button(page, 'recent colors'));
+  await expect(recent).toBeVisible();
+  // The list may open with the color under the cursor, which is not gliding onto it: move off it first.
+  const at = await center(recent); await page.mouse.move(at.x, at.y + 60, { steps: 5 });
   await glideTo(page, recent);
   await page.mouse.up();
   await expect(recent).toHaveCount(0);

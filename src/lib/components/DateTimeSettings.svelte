@@ -57,7 +57,7 @@
   }
   const boxes = [{ part: 'day', label: 'day format' }, { part: 'time', label: 'time format' }] as const;
   const controllers = $state<Record<keyof DateTimeFormat, TextBoxController | undefined>>({ day: undefined, time: undefined });
-  let target = $state<keyof DateTimeFormat>('day'), typing = $state(false);
+  let target = $state<keyof DateTimeFormat>('day'), typing = false;
   /** Where each closed text box was last edited; undefined is its end. */
   const carets: Record<keyof DateTimeFormat, number | undefined> = { day: undefined, time: undefined };
   function insert(text: string) {
@@ -94,11 +94,7 @@
     <h2>builder</h2>
     <p class="quiet">[ ] holds a variable, and anything else shows as written. choose one to add it to the {target} format.</p>
     <div class="format-words" role="toolbar" aria-label="variables" data-keyflow-textbox-keep-open>
-      {#each FORMAT_WORDS as word (word.label)}
-        <!-- Keyflow's controls rest while its text box takes the keys, so a click then goes to a plain button. -->
-        {#if typing}<button type="button" tabindex="-1" onpointerdown={(event) => event.preventDefault()} onclick={() => insert(word.insert)}>{word.label}</button>
-        {:else}<Control onclick={() => insert(word.insert)}>{word.label}</Control>{/if}
-      {/each}
+      {#each FORMAT_WORDS as word (word.label)}<Control onclick={() => insert(word.insert)}>{word.label}</Control>{/each}
     </div>
     {#each boxes as { part, label } (part)}
       <div class="format-box">

@@ -153,7 +153,7 @@ test.describe('diary', () => {
         const { overflowX, overflowY } = getComputedStyle(element);
         return (/auto|scroll/.test(overflowY) && element.scrollHeight > element.clientHeight) || (/auto|scroll/.test(overflowX) && element.scrollWidth > element.clientWidth);
       }).map((element) => element.className.split(' ')[0]);
-      const sizes = new Set([...document.querySelectorAll('.diary-pane *')].filter((element) => element.matches('input') || [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent!.trim()))
+      const sizes = new Set([...document.querySelectorAll('.diary-pane *')].filter((element) => !element.closest('.editor-status') && (element.matches('input, textarea') || [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent!.trim())))
         .map((element) => getComputedStyle(element).fontSize));
       return { scrolls, sizes: sizes.size };
     });
@@ -171,11 +171,32 @@ test.describe('diary', () => {
     const exit = button(page, 'return to nav');
     await expect(exit).not.toContainText('return to nav');
     await expect(exit).toHaveAttribute('aria-label', 'return to nav');
+    const typing = page.locator('.diary-pane textarea:focus');
+    await expect(typing).toBeVisible();
+    // Typing hides the text of the other buttons' keypaths, and changes nothing else about them.
+    const buttons = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.diary-pane button:not(.text-entry)')].map((element) => {
+      const { x, width, height } = element.getBoundingClientRect(), part = (selector: string) => { const node = element.querySelector(selector); return node && getComputedStyle(node).backgroundColor; };
+      return { name: element.getAttribute('aria-label'), box: [x, width, height].map(Math.round), opacity: getComputedStyle(element).opacity, color: getComputedStyle(element).color, content: part('.content'), keypath: part('.pending_route, .reserved_route') };
+    }));
+    const refresh = button(page, 'refresh');
+    await page.mouse.move(0, 0);
+    await expect(refresh.locator('.pending_route')).toHaveCount(0);
+    const whileTyping = await buttons();
+    await page.screenshot({ path: info.outputPath('diary-typing.png') });
+    await page.keyboard.press('Escape');
+    await expect(typing).toHaveCount(0);
+    await expect(refresh.locator('.pending_route')).not.toBeEmpty();
+    await expect.poll(buttons).toEqual(whileTyping);
+    await page.screenshot({ path: info.outputPath('diary-resting.png') });
+    await page.locator('.diary-pane').getByRole('button', { name: 'log entry', exact: true }).click();
+    await expect(typing).toBeVisible();
+    // One click leaves, also while typing.
     await exit.click();
     await button(page, 'app settings').click(); await button(page, 'keyboard').click();
     await button(page, 'key labels: shown').click();
     await button(page, 'close app settings').click(); await button(page, 'diary').click();
     await expect(exit.locator('.keyflow-exit-symbol')).toBeVisible();
+    await expect(typing).toBeVisible();
     await exit.click();
     await expect(button(page, 'diary')).toBeVisible();
   });

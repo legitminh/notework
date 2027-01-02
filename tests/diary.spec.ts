@@ -119,8 +119,13 @@ test('the diary is added from extensions, logs from its chat box, and shows tagg
   await expect(timeline.locator('[data-source="autolog"] .diary-time')).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
 
   // A log for an earlier time, written as precisely as known.
+  // Tools work by mouse while a box is edited, and set time opens its own box.
   await button(page, 'set time').click();
-  await pane.getByLabel('when (empty is now)').fill('2026-07');
+  const when = pane.getByRole('textbox', { name: 'when (empty is now)' });
+  await expect(when).toBeFocused();
+  await when.fill('2026-07');
+  await when.press('Enter');
+  await expect(input).toBeFocused();
   await input.fill('summer of travel');
   await input.press('Enter');
   await expect(timeline.getByRole('region', { name: '26/07', exact: true })).toContainText('summer of travel');
@@ -132,13 +137,22 @@ test('the diary is added from extensions, logs from its chat box, and shows tagg
     { time: '2026-07', text: 'summer of travel' }
   ]);
 
+  // What is typed can be logged with its button too, in one tap.
+  await expect(input).toBeFocused();
+  await input.fill('by button');
+  await button(page, 'log').click();
+  await expect(timeline.locator('.diary-entry')).toHaveCount(4);
+  await expect(input).toBeFocused();
+
   // Asking without a model searches the timeline.
   await button(page, 'ask the diary').click();
-  await pane.getByLabel('search your diary').fill('pier');
-  await pane.getByLabel('search your diary').press('Enter');
+  const search = pane.getByRole('textbox', { name: 'search your diary' });
+  await expect(search).toBeFocused();
+  await search.fill('pier');
+  await search.press('Enter');
   await expect(timeline.locator('.diary-entry')).toHaveCount(1);
   await pane.getByRole('button', { name: 'show everything' }).click();
-  await expect(timeline.locator('.diary-entry')).toHaveCount(3);
+  await expect(timeline.locator('.diary-entry')).toHaveCount(4);
 
   // Tagged documents open from the timeline.
   await button(page, 'open trip').click();
@@ -177,7 +191,17 @@ test('removing the diary keeps its logs, and the assistant logs activities to au
   await button(page, 'return to nav').click();
   await button(page, 'diary').click();
   await expect(page.locator('[data-source="autolog"]')).toContainText('you · via assistant');
-  await button(page, 'return to nav').last().click();
+  // Escape leaves the box, then the diary; it opens ready to type again.
+  const entry = page.getByPlaceholder('what are you doing?');
+  await expect(entry).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(entry).toBeHidden();
+  await page.keyboard.press('Escape');
+  await button(page, 'diary').click();
+  await expect(entry).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(entry).toBeHidden();
+  await page.keyboard.press('Escape');
 
   await button(page, 'app settings').click();
   await button(page, 'extensions').click();
